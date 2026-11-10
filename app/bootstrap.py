@@ -18,6 +18,7 @@ from pathlib import Path
 from app import db, migrate
 from app.config import Paths
 from app.logging import get_logger
+from app.security import aead as field_crypto
 from app.security import keys as key_files
 
 __all__ = ["BootstrapError", "BootstrapResult", "bootstrap"]
@@ -87,6 +88,13 @@ def bootstrap(
             )
         except (key_files.KeyFileError, OSError) as exc:
             raise BootstrapError(f"密钥校验失败：{exc}") from None
+
+    # fail-fast（先于任何 DB/迁移/首次写密文）：字段级 AEAD 后端必须已就绪。
+    # 检查无文件/网络/日志副作用；错误消息不包含密钥或库内部细节。
+    try:
+        field_crypto.require_aead_backend()
+    except field_crypto.AEADError:
+        raise BootstrapError("字段加密后端不可用：cryptography AES-GCM 未就绪") from None
 
     try:
         conn = db.connect(paths.db_path)

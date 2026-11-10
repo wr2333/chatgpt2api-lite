@@ -4,11 +4,13 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from app import bootstrap
 from app.config import Paths
+from app.security import aead as aead_module
 from app.security import keys as key_files
-from tests.support import bootstrap_for_tests
+from tests.support import HAS_CRYPTOGRAPHY, bootstrap_for_tests
 
 MAIN_SOURCE = Path(__file__).resolve().parent.parent / "app" / "main.py"
 
@@ -29,12 +31,13 @@ class BootstrapKeyValidationTests(unittest.TestCase):
         return path
 
     def test_new_keys_are_created_and_validated(self) -> None:
+        # 本机缺 cryptography：此用例只验证目录/密钥/迁移；AES 后端探测被显式 patch。
         result = bootstrap_for_tests(self.paths)
         self.assertEqual(set(result.created_keys), {"field_encryption", "media_signing"})
         for name in (key_files.FIELD_ENCRYPTION_KEY, key_files.MEDIA_SIGNING_KEY):
             path = self.paths.secrets_dir / name
             self.assertEqual(len(path.read_bytes()), key_files.KEY_LENGTH)
-        self.assertEqual(result.current_version, 1)
+        self.assertEqual(result.current_version, 2)
 
     def test_existing_short_field_key_blocks_startup(self) -> None:
         self._write_existing_key(key_files.FIELD_ENCRYPTION_KEY, b"\x01" * 16)
@@ -70,7 +73,40 @@ class BootstrapKeyValidationTests(unittest.TestCase):
                     bootstrap.bootstrap(self.paths)
                 # 以当前进程 UID 为 app 运行 UID 时，0400 才能通过
                 os.chmod(self.paths.secrets_dir / key_files.FIELD_ENCRYPTION_KEY, 0o400)
-                bootstrap.bootstrap(self.paths)
+                bootstrap_for_tests(self.paths)
+
+    def test_missing_aead_backend_blocks_startup_before_db(self) -> None:
+        # 密钥校验已通过后，AES 后端不可用必须阻止打开数据库。
+        with mock.patch(
+            "app.bootstrap.field_crypto.require_aead_backend",
+            side_effect=aead_module.AEADError("backend missing"),
+        ):
+            with self.assertRaises(bootstrap.BootstrapError) as ctx:
+                bootstrap.bootstrap(
+                    self.paths, allow_non_posix=os.name != "posix"
+                )
+        self.assertIn("加密后端", str(ctx.exception))
+        self.assertNotIn("backend missing", str(ctx.exception))
+        self.assertFalse(self.paths.db_path.exists())
+
+    def test_backend_probe_detects_missing_dependency(self) -> None:
+        with mock.patch.object(aead_module, "AESGCM", None):
+            self.assertFalse(aead_module.has_aead_backend())
+            with self.assertRaises(aead_module.AEADError):
+                aead_module.require_aead_backend()
+
+    def test_backend_probe_detects_broken_backend(self) -> None:
+        broken = mock.Mock()
+        broken.side_effect = RuntimeError("backend broken")
+        with mock.patch.object(aead_module, "AESGCM", broken):
+            self.assertFalse(aead_module.has_aead_backend())
+
+    @unittest.skipUnless(
+        HAS_CRYPTOGRAPHY, "本机未安装 cryptography（禁止联网安装）"
+    )
+    def test_real_aead_backend_allows_bootstrap(self) -> None:
+        result = bootstrap_for_tests(self.paths, check_crypto_backend=True)
+        self.assertEqual(result.current_version, 2)
 
     def test_error_message_never_contains_key_material(self) -> None:
         marker = b"SECRET-MARKER-0123456789abcdef"

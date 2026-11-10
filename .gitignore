@@ -1,5 +1,6 @@
 # Secrets / account credentials — MUST stay ignored (keep first)
 accountFile/
+accountFile
 
 # Local environment
 .env
@@ -12,6 +13,17 @@ env/
 # Runtime data & secrets
 data/
 secrets/
+
+# Local key material / certificates / DB copies
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+*.db
+*.sqlite
+*.sqlite3
 
 # Python caches
 __pycache__/

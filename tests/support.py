@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import os
 from pathlib import Path
+from unittest import mock
 
 from app import bootstrap as bootstrap_module
 from app.config import Settings
@@ -40,7 +41,18 @@ def settings_for(tmp: Path, **overrides: str) -> Settings:
     return Settings.from_environment(env_for(tmp, **overrides))
 
 
-def bootstrap_for_tests(paths, **kwargs):
-    """本机 fake-data 单测显式放宽非 POSIX 权限校验；生产路径绝不这样调用。"""
+def bootstrap_for_tests(paths, *, check_crypto_backend: bool = False, **kwargs):
+    """本机 fake-data 单测显式放宽非 POSIX 权限校验；生产路径绝不这样调用。
+
+    本机未安装 ``cryptography``（禁止联网安装）时，默认把 bootstrap 的 AES
+    后端探测 patch 成通过，以免与密钥/迁移无关的用例被环境阻塞；这不代表
+    真实后端已验证。若依赖可用（或传入 ``check_crypto_backend=True``）则走
+    真实探测；真实后端用例配合 ``HAS_CRYPTOGRAPHY`` 显式 skip。
+    """
     kwargs.setdefault("allow_non_posix", os.name != "posix")
-    return bootstrap_module.bootstrap(paths, **kwargs)
+    if check_crypto_backend or HAS_CRYPTOGRAPHY:
+        return bootstrap_module.bootstrap(paths, **kwargs)
+    with mock.patch(
+        "app.bootstrap.field_crypto.require_aead_backend", return_value=None
+    ):
+        return bootstrap_module.bootstrap(paths, **kwargs)

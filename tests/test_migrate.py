@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -35,18 +36,26 @@ class MigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
 
-        self.assertEqual(first, (1,))
+        self.assertEqual(first, (1, 2))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1,))
-        self.assertEqual(state.current_version, 1)
+        self.assertEqual(state.applied, (1, 2))
+        self.assertEqual(state.current_version, 2)
         self.assertTrue(state.up_to_date)
-        self.assertEqual([(row[0], row[1]) for row in rows], [(1, "init")])
+        self.assertEqual([(row[0], row[1]) for row in rows], [(1, "init"), (2, "accounts")])
 
-    def test_initial_schema_only_has_phase0_tables(self) -> None:
+    def test_phase0_only_migrations_have_no_business_tables(self) -> None:
+        # 只复制 0001 到临时目录，断言 Phase 0 基础库本身不含任何业务表。
+        migrations_dir = Path(self._tmp.name) / "phase0_migrations"
+        migrations_dir.mkdir()
+        shutil.copyfile(
+            migrate.MIGRATIONS_DIR / "0001_init.sql",
+            migrations_dir / "0001_init.sql",
+        )
         with db.open_db(self.db_path) as conn:
-            migrate.run_migrations(conn)
+            applied = migrate.run_migrations(conn, migrations_dir)
             tables = _table_names(conn)
 
+        self.assertEqual(applied, (1,))
         self.assertLessEqual({"app_meta", "settings", "schema_migrations"}, tables)
         for forbidden in (
             "accounts",
@@ -58,6 +67,15 @@ class MigrationTests(unittest.TestCase):
             "audit_log",
         ):
             self.assertNotIn(forbidden, tables)
+
+    def test_all_migrations_include_phase1_business_tables(self) -> None:
+        with db.open_db(self.db_path) as conn:
+            migrate.run_migrations(conn)
+            tables = _table_names(conn)
+        self.assertLessEqual(
+            {"accounts", "account_secrets", "audit_log"},
+            tables,
+        )
 
     def test_settings_table_accepts_row(self) -> None:
         with db.open_db(self.db_path) as conn:
@@ -111,8 +129,8 @@ class MigrationTests(unittest.TestCase):
             migrate.run_migrations(conn)
         with db.open_db(self.db_path, read_only=True) as conn:
             state = migrate.state(conn, read_only=True)
-            self.assertEqual(state.applied, (1,))
-            self.assertEqual(state.current_version, 1)
+            self.assertEqual(state.applied, (1, 2))
+            self.assertEqual(state.current_version, 2)
             self.assertTrue(state.up_to_date)
 
     def test_read_only_applied_versions_on_empty_db_raises_without_creating(self) -> None:

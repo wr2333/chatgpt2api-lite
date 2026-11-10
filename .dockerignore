@@ -5,6 +5,17 @@ accountFile/
 secrets/
 data/
 
+# Local key material / certificates / DB copies
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+*.db
+*.sqlite
+*.sqlite3
+
 # VCS / local environment / caches
 .git/
 .gitignore
