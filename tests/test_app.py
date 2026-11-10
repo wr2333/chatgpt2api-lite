@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+import functools
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests.support import HAS_FASTAPI, settings_for
+
+if HAS_FASTAPI:
+    from fastapi.testclient import TestClient
+
+    from app import bootstrap
+    from app.main import create_app
+
+
+@unittest.skipUnless(HAS_FASTAPI, "本机未安装 fastapi/httpx（禁止联网安装）")
+class AppSkeletonTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.settings = settings_for(Path(self._tmp.name))
+        # 生产 create_app 不传 allow_non_posix；本机 Windows fake-data 单测显式放宽。
+        patcher = mock.patch(
+            "app.main.bootstrap",
+            functools.partial(bootstrap.bootstrap, allow_non_posix=os.name != "posix"),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.app = create_app(self.settings)
+
+    def test_docs_redoc_openapi_disabled(self) -> None:
+        self.assertIsNone(self.app.docs_url)
+        self.assertIsNone(self.app.redoc_url)
+        self.assertIsNone(self.app.openapi_url)
+        with TestClient(self.app) as client:
+            for path in ("/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"):
+                self.assertEqual(client.get(path).status_code, 404, msg=path)
+
+    def test_no_business_or_probe_routes(self) -> None:
+        # Phase 0 不注册任何路由（含 healthz / v1 / admin）
+        self.assertEqual(len(self.app.routes), 0)
+        with TestClient(self.app) as client:
+            for path in ("/healthz", "/health", "/v1/models", "/admin", "/admin/login", "/"):
+                self.assertEqual(client.get(path).status_code, 404, msg=path)
+
+    def test_startup_runs_phase0_bootstrap(self) -> None:
+        with TestClient(self.app) as client:
+            self.assertEqual(client.get("/").status_code, 404)
+        paths = self.settings.paths
+        for directory in paths.required_dirs():
+            self.assertTrue(directory.is_dir(), msg=str(directory))
+        for key_name in ("field-encryption.key", "media-signing.key"):
+            key_path = paths.secrets_dir / key_name
+            self.assertTrue(key_path.is_file())
+            self.assertEqual(len(key_path.read_bytes()), 32)
+        self.assertTrue(paths.db_path.is_file())
+        self.assertIsNotNone(self.app.state.bootstrap)
+        self.assertEqual(self.app.state.bootstrap.current_version, 1)
+
+    def test_bootstrap_is_idempotent_across_restarts(self) -> None:
+        with TestClient(self.app):
+            pass
+        first = {
+            name: (self.settings.paths.secrets_dir / name).read_bytes()
+            for name in ("field-encryption.key", "media-signing.key")
+        }
+        with TestClient(self.app):
+            pass
+        second = {
+            name: (self.settings.paths.secrets_dir / name).read_bytes()
+            for name in ("field-encryption.key", "media-signing.key")
+        }
+        self.assertEqual(first, second)
+        self.assertEqual(self.app.state.bootstrap.applied_migrations, ())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,29 @@
+# Caddy 只做 TLS 终止与反向代理，不含业务逻辑、不做鉴权、不做业务健康探测。
+# 环境占位使用 Caddy 变量语法 {$VAR}（等价于 ${VAR} 风格），由 compose 注入 DOMAIN / MAX_BODY_BYTES。
+# 需要 Caddy >= 2.7（request_body 指令）。
+
+{
+	# 容器内无运行时控制需求，关闭 admin API
+	admin off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+# 自动 HTTPS：Caddy 为 {$DOMAIN} 申请并续期证书
+{$DOMAIN} {
+	encode zstd gzip
+
+	# 请求体上限，与 app 的 MAX_BODY_BYTES 保持一致（默认 26214400 = 25 MiB）
+	request_body {
+		max_size {$MAX_BODY_BYTES:26214400}
+	}
+
+	# 唯一上游：内部网络中的 app:8080（app 不发布宿主端口）
+	reverse_proxy app:8080 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+	}
+
+	# 不配置 log 指令：Caddy 默认不写访问日志（仅错误日志走 stderr）
+}

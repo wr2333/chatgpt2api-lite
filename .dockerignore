@@ -1,0 +1,39 @@
+# Secrets / account credentials — never ship into an image (keep first)
+accountFile/
+.env
+.env.*
+secrets/
+data/
+
+# VCS / local environment / caches
+.git/
+.gitignore
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Build artifacts
+build/
+dist/
+*.whl
+node_modules/
+
+# SQLite temp files
+*-journal
+*-wal
+*-shm
+
+# Tests and local docs not needed at runtime
+tests/
+docs/
+.github/
+design.md
+IMPLEMENTATION_PLAN.md
+.DS_Store

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}登录{% endblock %}
+{% block content %}
+<section class="card auth">
+  <h1 class="subheading">登录</h1>
+  <form class="form" method="post">
+    <label class="label" for="username">账号</label>
+    <input class="input" id="username" name="username" type="text" autocomplete="username" required>
+    <label class="label" for="password">密码</label>
+    <input class="input" id="password" name="password" type="password" autocomplete="current-password" required>
+    <button class="button" type="submit">登录</button>
+  </form>
+</section>
+{% endblock %}

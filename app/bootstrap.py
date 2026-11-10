@@ -1,0 +1,118 @@
+"""Phase 0 启动引导：目录 → 密钥（生成 + 校验）→ SQLite + 迁移。
+
+只做骨架，不建业务表、不写业务记录、不初始化管理员、不启动调度器。
+密钥在 ensure 之后必须通过生产规则校验（32 字节 + POSIX ``0400`` + 属主 app UID）；
+校验失败立即阻止启动，且先于打开数据库。
+失败时抛出的异常消息只含路径名/规则，绝不含密钥内容。
+
+``allow_non_posix=True`` 仅为本机（Windows）fake-data 单测显式放宽非 POSIX 主机
+的权限校验；``app.main`` 绝不传入该参数，生产不存在静默放宽路径。
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from app import db, migrate
+from app.config import Paths
+from app.logging import get_logger
+from app.security import keys as key_files
+
+__all__ = ["BootstrapError", "BootstrapResult", "bootstrap"]
+
+logger = get_logger("app.bootstrap")
+
+DIR_MODE = 0o750
+SECRETS_DIR_MODE = 0o700
+
+
+class BootstrapError(RuntimeError):
+    """引导失败（消息安全，不含密钥/凭据）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class BootstrapResult:
+    paths: Paths
+    field_key_path: Path
+    media_key_path: Path
+    created_keys: tuple[str, ...]
+    applied_migrations: tuple[int, ...]
+    current_version: int
+
+
+def _ensure_dir(path: Path, mode: int) -> None:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise BootstrapError(f"目录创建失败：{path.name}（{exc.strerror or 'error'}）") from None
+    if os.name == "posix":
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            # 权限收紧失败不致命（entrypoint 已负责），但不静默改动其他属性
+            logger.warning("目录权限设置失败：%s", path.name)
+
+
+def bootstrap(
+    paths: Paths,
+    *,
+    allow_non_posix: bool = False,
+    uid: int | None = None,
+    gid: int | None = None,
+) -> BootstrapResult:
+    for path in paths.required_dirs():
+        mode = SECRETS_DIR_MODE if path == paths.secrets_dir else DIR_MODE
+        _ensure_dir(path, mode)
+
+    key_paths = key_files.key_paths(paths.secrets_dir)
+    created: list[str] = []
+    for name, key_path in key_paths.items():
+        try:
+            if key_files.ensure_key(key_path):
+                created.append(name)
+        except OSError as exc:
+            raise BootstrapError(
+                f"密钥文件生成失败：{key_path.name}（{exc.strerror or 'error'}）"
+            ) from None
+        # fail-fast：新建或已存在的密钥都必须符合生产规则。
+        # load_key 只读取并校验，错误消息不含密钥内容。
+        try:
+            key_files.load_key(
+                key_path,
+                allow_non_posix=allow_non_posix,
+                uid=uid,
+                gid=gid,
+            )
+        except (key_files.KeyFileError, OSError) as exc:
+            raise BootstrapError(f"密钥校验失败：{exc}") from None
+
+    try:
+        conn = db.connect(paths.db_path)
+    except Exception as exc:  # sqlite3.Error 等；消息里不含密钥
+        raise BootstrapError(f"数据库打开失败：{paths.db_path.name}（{type(exc).__name__}）") from None
+
+    try:
+        applied = migrate.run_migrations(conn)
+        current = migrate.state(conn).current_version
+    except migrate.MigrationError as exc:
+        raise BootstrapError(str(exc)) from None
+    finally:
+        conn.close()
+
+    logger.info(
+        "bootstrap 完成：目录=%d 密钥新建=%d 迁移应用=%d 当前版本=%d",
+        len(paths.required_dirs()),
+        len(created),
+        len(applied),
+        current,
+    )
+    return BootstrapResult(
+        paths=paths,
+        field_key_path=key_paths["field_encryption"],
+        media_key_path=key_paths["media_signing"],
+        created_keys=tuple(created),
+        applied_migrations=applied,
+        current_version=current,
+    )

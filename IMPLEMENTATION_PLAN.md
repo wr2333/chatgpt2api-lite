@@ -1,0 +1,715 @@
+# chatgpt2api-lite 实施计划（冻结指导文档）
+
+> 状态：**v1.6 已冻结**。本文档是后续开发的唯一实施基线；任何偏离（新增端点、新增功能、放宽安全约束、扩大范围）必须由 Master 显式批准，并先升版本、再改代码。
+> v1.6 变更：Phase 0 最后加固——①bootstrap 在密钥 ensure 后**必须按生产规则校验**（32 字节 + POSIX `0400` + 属主 app UID），既有坏长度/不合规权限同样阻止启动；仅本机 fake-data 单测可显式 `allow_non_posix=True`，main 绝不传；②entrypoint 既有密钥文件明确为**归一化属主/模式至 app UID + 0400，绝不修改内容**；readiness 不再声称绝对零文件影响（SQLite 只读 WAL 打开可能产生自身 `-wal`/`-shm`）；③AEAD `from_dict` 的 `key_version` 仅接受真正 int；④只读 DB URI 用 `Path.as_uri()` 百分号编码；⑤Dockerfile 移除 `--forwarded-allow-ips "*"`，Phase 4 再按 Caddy 网络收紧可信代理；⑥静态校验新增上述约束。业务范围未变。
+> v1.5 变更：Phase 0 骨架按独立审查定格——app 增加**仅出站**的 `egress` 网络（上游图片请求未来需直连，app 同时连 `internal`+`egress`，仍无宿主端口）、密钥规则收紧为**唯一 0400 + 属主 app 运行 UID**（不再接受 0440 组读）、readiness **完全无副作用**（只读迁移状态、不建表、不写 probe 文件）、`RESULT_MAX_BYTES` 贯通 compose/.env/config；业务范围未变。
+> v1.4 变更：Phase 0 已定格应用栈（Python 3.12 slim + FastAPI/Uvicorn 单 worker + Jinja2/原生 JS + 标准库 `sqlite3` + forward-only SQL 迁移 + AES-256-GCM + Caddy 2.8 + exec 就绪命令），详见 §3.4；业务范围未变。
+> 语言与风格：界面文案中文，代码/字段名英文。视觉遵循 `design.md` 的企业简洁风。
+> 本文档**不包含任何凭据值、示例文件名或真实账号信息**；只描述字段名、结构与规则。
+
+---
+
+## 1. 文档状态与范围
+
+### 1.1 目标
+
+一个精简版的 ChatGPT 网页端图片能力反向代理，部署目标 **Debian 12**（宿主只装 Docker Engine + Compose Plugin）：
+
+- 对外只提供 **OpenAI Images 兼容 API**；
+- 对内只提供一个**轻量单管理员管理面**；
+- 当前实际调用方是 Deeix，但契约按**通用 OpenAI Images 客户端**设计，不绑定单一客户端特性。
+
+### 1.2 范围内（In Scope）
+
+| 类别 | 内容 |
+|---|---|
+| API | `GET /v1/models`、`POST /v1/images/generations`、`POST /v1/images/edits`（全部要求 API Key） |
+| 媒体交付 | `GET /media/images/{id}?exp=...&sig=...`：短期签名图片读取路径，**不属于 API 操作面**，签名本身是唯一凭据 |
+| 管理面 | 单管理员登录、`/admin/accounts`、`/admin/images`、`/admin/settings`；图片下载走管理员会话路径 |
+| 账号 | 额度/恢复时间/状态/轮换、手动刷新、受控自动重新认证、本地文件导入 |
+| 存储 | SQLite（WAL）、私有媒体目录、具名持久卷 |
+| 部署 | Docker Compose 两容器（app + Caddy）、自动 HTTPS、备份与升级回滚流程 |
+
+### 1.3 明确不在范围内（Out of Scope，硬性）
+
+- `GET /healthz` 或任何无需鉴权的公开探测端点；
+- 任何未鉴权的 `/v1/*` 端点，包括挂在该前缀下的图片文件路径（图片读取只走 §5.5 的媒体交付路径）；
+- `POST /v1/chat/completions`、`POST /v1/responses`、Anthropic 兼容层；
+- 网络搜索、聊天对话、PPT/PSD 生成、可视化生成工作台；
+- 对外 SSE / 流式响应（仅返回最终 JSON）；
+- 多用户、RBAC、团队、计费、配额售卖；
+- 远程连接已有 Sub2API 实例（只做**本地文件上传**导入）；
+- 验证码识别、MFA/2FA 自动化、邮箱取码自动化或任何验证绕过；
+- 原始 Token 导出 / 复制 / 展示；
+- Redis、Celery、外部队列、持久化任务队列、浏览器自动化（无 headless browser）；
+- 宿主侧 Python/Node/Nginx/Postgres/Redis 依赖。
+
+### 1.4 读者
+
+实施者（worker/reviewer）、部署者（Master）。阶段验收以本文第 11 节的退出标准为准。
+
+---
+
+## 2. 安全门槛（开发前必须先完成，Phase 0 阻断项）
+
+1. 仓库中 `accountFile/` 目录存放**未脱敏的真实凭据样本**。
+2. 开发前**必须**：
+   - 将其加入 `.gitignore`；
+   - 将其加入 `.dockerignore`；
+   - 确认 Dockerfile **绝不 `COPY` 该目录**，镜像构建上下文不包含它；
+   - 确认任何脚本/CI 不上传、不打包、不打印该目录内容。
+3. 该目录在实际实施中**只能用于本地格式确认**（字段名与结构），不得被程序读取、不得落库、不得进入测试夹具。测试一律使用构造的假数据。
+4. 违反以上任一条即视为**阻断**：停止开发，先修门槛。
+
+---
+
+## 3. 架构
+
+### 3.1 拓扑
+
+```
+Internet ──► Caddy (80/443, 自动 HTTPS, 仅反代) ──► app (internal 网络, 无宿主端口)
+                                                     ├─ HTTP API  (/v1/*，全部要求 API Key)
+                                                     ├─ 媒体交付  (/media/images/*，签名校验，非 API 操作面)
+                                                     ├─ 管理面    (/admin/*，会话鉴权)
+                                                     ├─ 模板 + 原生 JS 静态资源
+                                                     ├─ 单 worker 调度器（进程内队列）
+                                                     └─ SQLite (WAL) + 私有媒体目录
+
+app ──► egress 网络（非 internal，仅 app 接入）──► 上游直连出站（未来图片请求）
+Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（访问 app:8080）
+```
+
+网络边界（v1.5 定格）：`internal` 为 `internal: true`（无外网出口，Caddy↔app）；`edge` 承载 Caddy 公网入站/ACME；`egress` 为非 internal bridge，**只连接 app**，仅用于出站，不暴露任何入口、无代理。
+
+### 3.2 组件约束
+
+- **app**：单进程单 worker 单体应用，包含 HTTP 服务、服务端模板渲染、静态资源、调度器、SQLite 访问、清理任务。**不使用 React/Next/Node 前端**；页面为服务端模板 + 原生 JavaScript + 少量 CSS。
+- **Caddy**：只做 TLS 终止与反向代理，不做业务逻辑、不做鉴权、不落业务数据。
+- **app 不映射宿主端口**（compose 中仅 `expose`，由 Caddy 通过内部网络访问）。
+- **app 网络**：同时接入 `internal`（与 Caddy 通信）与 `egress`（仅出站，非 internal bridge）；`egress` 只连接 app，不发布端口、不提供入口、不配代理。Caddy 只接入 `edge` + `internal`，**不得**接入 `egress`。
+- **SQLite**：WAL 模式、单写者；迁移由应用启动时执行；写操作串行化。
+- 运行时与框架**已在 Phase 0 定格**（见 §3.4）：Python 3.12（`python:3.12-slim-bookworm`）+ FastAPI + Uvicorn 单 worker；Jinja2 服务端模板 + 原生 JavaScript/CSS；标准库 `sqlite3` + forward-only SQL 迁移；字段级 AEAD 为 AES-256-GCM；容器内 exec 型就绪检查 `python -m app.readiness`。定格结果同时记入项目 memory。
+
+### 3.3 模块划分（逻辑）
+
+| 模块 | 职责 |
+|---|---|
+| `api` | `/v1/*` 路由、API Key 鉴权、OpenAI 兼容错误格式、速率/队列回压 |
+| `admin` | 登录/会话/CSRF、账号/图片/设置页面与表单处理 |
+| `oauth` | 官方授权会话（state/PKCE）、回调 URL 手工兑换 |
+| `import` | 上传临时区、格式探测与 adapter、预览、确认入库、临时文件清理 |
+| `accounts` | 账号状态机、额度、轮换、刷新、重新认证 |
+| `crypto` | 字段级 AEAD、主密钥加载、Key Version 轮换 |
+| `images` | 结果私有存储、签名 URL、保留策略、清理与水位检查 |
+| `queue` | 进程内小内存 FIFO、并发控制、超时与取消 |
+| `storage` | SQLite schema/迁移、备份、磁盘水位 |
+| `logging` | 结构化日志与脱敏 |
+
+### 3.4 定格技术选型（v1.4 / Phase 0 结论）
+
+| 维度 | 定格结果 | 约束 |
+|---|---|---|
+| 运行时 | Python 3.12，基础镜像 `python:3.12-slim-bookworm`，非 root 运行 | 非 Node；镜像内无浏览器与编译器工具链 |
+| Web 框架 | FastAPI + Uvicorn，`--workers 1` | 单进程单 worker；仅 Caddy 反代到 `app:8080` |
+| 页面 | Jinja2 服务端模板 + 原生 JS + 少量 CSS | 无 React/Next/Node、无前端构建链 |
+| 数据库 | 标准库 `sqlite3`，WAL | `foreign_keys=ON`、`busy_timeout=5000` |
+| 迁移 | forward-only SQL 文件 + `schema_migrations` | `app/migrations/NNNN_name.sql`；每个迁移单事务执行并记录版本；启动时执行、可重入 |
+| 字段级加密 | AES-256-GCM，12 字节随机 nonce，带 `key_version` | AAD 固定绑定 field/record_type/record_id/key_version |
+| 反向代理 | Caddy 2.8（固定版本 tag，非 `latest`） | 只做 TLS 与反代，不做业务健康探测 |
+| 就绪检查 | 容器内 exec `python -m app.readiness` | 不监听 HTTP、不生成密钥、不写业务记录；**本服务不建表、不写 probe 或业务数据**；SQLite 只读 WAL 打开可能产生自身 `-wal`/`-shm` 辅助文件 |
+| 资源上限 | `MAX_BODY_BYTES` + `RESULT_MAX_BYTES` | compose 显式传入（默认 8388608 = 8 MiB）；`.env.example` 仅为非敏感默认值 |
+| 交互式文档 | 关闭 | 不暴露 schema 文档端点 |
+
+> 仍未定格的是**上游协议细节、请求/结果上限的最终取值、正式镜像 digest**，保留在 §12。
+
+---
+
+## 4. 功能清单
+
+### 4.1 API
+
+- 文生图（JSON）与图片编辑（multipart）；
+- 鉴权：`Authorization: Bearer <key>` 或 `x-api-key: <key>`；
+- 响应支持 `b64_json` 与短时效签名 URL 两种形式：显式 `b64_json` 返回 base64，显式 `url` 返回签名 URL；未指定时按模型目录声明的默认格式处理（Phase 0 定格，建议默认 `url`）；
+- 队列满/过载回压（`429` + `Retry-After`）；
+- 统一 OpenAI 风格错误体。
+
+### 4.2 管理面
+
+- 单管理员登录（会话 Cookie + CSRF），登出；
+- 账号页：指标卡、筛选、分页表、批量操作、导入弹窗（本地文件 + OAuth）、简洁进度；
+- 图片库：预览、下载、单删/批删、按时间筛选；
+- 设置页：并发、队列、保留策略、API Key、模型别名。
+
+### 4.3 后台任务（低频）
+
+- 过期图片清理；
+- 账号额度/状态刷新与轮换；
+- 导入临时文件 TTL 清理；
+- SQLite 备份（迁移前与定期）。
+
+---
+
+## 5. API 契约
+
+所有 `/v1/*` 端点均要求鉴权，未通过返回 `401` + OpenAI 风格错误体。API 操作端点仅三个：`GET /v1/models`、`POST /v1/images/generations`、`POST /v1/images/edits`。
+
+图片读取不属于 `/v1/*`：它走独立的**媒体交付路径** `GET /media/images/{id}?exp=...&sig=...`，签名与过期时间即唯一凭据，不要求 API Key，也不构成 API 操作面。
+
+### 5.1 鉴权
+
+- 请求头二选一：`Authorization: Bearer <api_key>` 或 `x-api-key: <api_key>`。
+- 同时提供且不一致 → `401`。
+- 服务端只保存 API Key 的**哈希 + 前缀**用于比对与展示，明文仅在创建时展示一次。
+- 管理面接口不使用 API Key，使用会话 Cookie + CSRF 令牌。
+
+### 5.2 `GET /v1/models`
+
+返回 OpenAI 兼容列表，内容来自设置页的模型别名表与内置映射：
+
+```json
+{
+  "object": "list",
+  "data": [
+    { "id": "<model-alias>", "object": "model", "created": 0, "owned_by": "chatgpt2api-lite" }
+  ]
+}
+```
+
+- 只列出已启用/可路由的模型；
+- 不暴露上游内部模型名、账号、额度等敏感信息。
+
+### 5.3 `POST /v1/images/generations`
+
+`Content-Type: application/json`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `model` | string | 否 | 必须命中别名表或默认映射，否则 `400` |
+| `prompt` | string | 是 | 非空，长度上限待核实（见 §12） |
+| `n` | int | 否 | 默认 `1`，上限受设置与上游能力约束（默认 1–4） |
+| `size` | string | 否 | 透传上游支持的尺寸集合（见 §12） |
+| `quality` | string | 否 | 若上游不支持则忽略并记录 |
+| `response_format` | string | 否 | 显式 `b64_json` → base64；显式 `url` → 短时效签名 URL；未指定 → 按模型目录声明的默认格式（Phase 0 定格，建议默认 `url` 以减小 API 响应内存）。绝不虚构上游默认 |
+| `stream` | bool | 否 | 传 `true` 直接 `400`（不支持流式） |
+
+未知字段：忽略（不报错），但**不得**透传为上游敏感参数。
+
+### 5.4 `POST /v1/images/edits`
+
+`Content-Type: multipart/form-data`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `image` | file（可重复） | 是 | 重复字段名 `image`，或使用 `image[]` |
+| `mask` | file | 否 | 可选遮罩，尺寸须与首图一致 |
+| `prompt` | string | 是 | — |
+| `model` | string | 否 | 同文生图 |
+| `n` | int | 否 | — |
+| `size` | string | 否 | — |
+| `response_format` | string | 否 | 同文生图：显式 `b64_json` / 显式 `url` / 未指定时按模型目录默认格式 |
+| `stream` | bool | 否 | `true` → `400` |
+
+约束：
+
+- 同时支持重复 `image` 与 `image[]` 两种写法；
+- **最多 16 张图**，超出 → `400`；
+- 单文件大小上限与支持格式（MIME 白名单）在 Phase 0 定格并写入设置默认值（见 §12）；
+- 输入图与遮罩写入媒体卷 `tmp` 子目录或等价持久受限目录，任务结束（成功/失败/超时/取消）一律删除；启动时清理陈旧临时文件。
+
+### 5.5 响应
+
+```json
+{
+  "created": 0,
+  "data": [
+    { "b64_json": "<base64>" }
+  ]
+}
+```
+
+或
+
+```json
+{
+  "created": 0,
+  "data": [
+    { "url": "<signed-url>" }
+  ]
+}
+```
+
+- `url` 为**短期签名 URL**：`/media/images/{id}?exp=<unix>&sig=<hmac>`，绝对路径基于必填的 `public_base_url` 生成；默认有效期与上限在设置中可配（默认值见 §12）；签名密钥来自密钥卷，不落库明文。
+- **媒体交付路径不是 API 操作面**：它不挂在 `/v1/*` 下，不校验 API Key，签名与过期时间即唯一凭据；后台/管理面下载走管理员会话鉴权路径，不依赖签名 URL。
+- 签名 URL 一经过期即不可访问；不得提供不带签名的图片读取入口。
+- `public_base_url` 为设置/部署必填项，须与 Caddy 域名及 TLS 一致；**不得**从请求的不可信 `Host`/`X-Forwarded-Host` 头推导。
+- 不返回上游原始响应中的任何凭据、账号、请求 ID 等内部信息。
+
+### 5.6 错误格式
+
+```json
+{ "error": { "message": "...", "type": "invalid_request_error", "param": null, "code": null } }
+```
+
+| 场景 | HTTP | 备注 |
+|---|---|---|
+| 缺少/错误凭据 | 401 | `authentication_error` |
+| 参数非法（含 >16 图、非法 mask、`stream=true`） | 400 | `invalid_request_error` |
+| 模型未映射 | 400 | 指明可用模型别名 |
+| 队列满 | 429 | 必须带 `Retry-After`（秒，建议 5–30） |
+| 磁盘水位低于阈值 | 429 或 507 | 明确"磁盘空间不足"语义，**不**删除永久图片 |
+| 请求体或单任务结果超过上限 | 413 或 400 | 明确错误信息；若客户端允许 `url` 则仅交付签名 URL，不无界缓冲结果 |
+| 无可用账号 | 503 | 附 `Retry-After` |
+| 上游失败 | 502/504 | 不泄露上游凭据与内部堆栈 |
+
+### 5.7 不提供的端点
+
+`/healthz`、`/v1/chat/completions`、`/v1/responses`、任何 Anthropic 形状端点、任何 SSE 端点，以及任何未鉴权的 `/v1/*` 图片读取路径。
+
+就绪检查只用容器内 **exec 型诊断命令**（Phase 0 定格为 `python -m app.readiness`），不监听 HTTP 端口；Docker `restart` 只依赖主进程退出；Caddy **不做**业务健康探测。
+
+---
+
+## 6. 管理面
+
+### 6.1 登录与会话
+
+- 单管理员账号；首次启动**幂等**初始化：若无管理员凭据，则生成随机初始密码并写入密钥卷内的初始化文件（密钥卷文件统一按 §9 第 3 条：`0400` 且属主为 app 运行 UID；组与其他用户均不可读），**日志只提示文件路径，不打印明文**；首次登录后强制修改。
+- 会话：`HttpOnly` + `Secure` + `SameSite=Lax` Cookie，服务端保存会话（短期 + 滑动过期）。
+- CSRF：所有非 GET 请求校验令牌（同步令牌或双提交），校验失败 → `403`。
+- 登录失败限速（简单计数 + 退避），不锁定到不可恢复。
+- `/admin/logout` 清除会话。
+
+### 6.2 页面与信息架构
+
+视觉遵循 `design.md`（`#1e40af` 主蓝、`#f8fafc` 画布、白卡 + 1px 描边 + 12px 圆角、焦点环带 offset、动效 ≤200ms）。复用上游账号页的**信息架构**，但实现为服务端模板 + 原生 JS，不引入前端框架。界面只保留必要文字，不加解释性段落。
+
+**`/admin/accounts`**
+
+- 指标卡：账号总数、可用、额度受限/耗尽、待人工 OAuth、异常；
+- 筛选：状态、来源类型（CPA / Sub2API / 通用 JSON / txt / Session / Codex / OAuth）、关键词（邮箱掩码或标签）；
+- 分页表：账号标识（掩码）、类型、状态、额度、恢复时间、上次刷新、操作；
+- 行操作：刷新、启用/禁用、重新认证（OAuth）、删除；
+- 批量操作：批量刷新、批量启用/禁用、批量删除（二次确认）；
+- 导入弹窗：两个入口——「本地文件导入」「OAuth 授权导入」，附简洁进度（短轮询内部 JSON，不用 SSE）；
+- 本地文件导入**必须**提供解析模式选择：「自动识别」/「CPA」/「Sub2API」/「通用账号 JSON」。自动识别**只**决定展示来源与默认映射，实际每条记录仍走 §7.2 的统一白名单规范化；管理员能在导入前看到来源/有效/重复/无效计数，**不显示任何凭据值**；
+- 表格中**只显示掩码信息**，无原始 Token 展示/复制/导出。
+
+**`/admin/images`**
+
+- 列表/网格：缩略图预览、尺寸、大小、创建时间、保留状态（仅展示由全局规则派生的到期时间或“永久”）；
+- 操作：预览、下载（经会话鉴权）、单删、批量删除（二次确认）；
+- **内容路由**：预览与下载只走管理面内部路由 `GET /admin/images/{id}/content`（`mode=inline` 预览 / `mode=attachment` 下载，响应带 `Content-Disposition` 与 `X-Content-Type-Options: nosniff`），要求有效管理会话；GET 不靠 CSRF 令牌（§6.1 只校验非 GET），改用**会话绑定的一次性下载令牌**（短 TTL、单次有效、绑定 `image_id` 与模式）防跨站链接盗取内容；该路由与对外签名路径 `GET /media/images/{id}?exp=...&sig=...` **严格区分**：前者需管理会话、不出现在 API 输出，后者不要求会话、签名即唯一凭据；
+- 筛选：时间范围、保留状态。
+
+**`/admin/settings`**
+
+- 全局并发：1–4；
+- 队列：容量、最大等待时间；
+- 图片保留：**仅一个全局策略**（保留 N 天 / 永久），默认规则只影响新图；不提供单图“设为永久”或每图 override；「重算历史」是**唯一**能把既有永久图重新纳入全局到期规则的显式管理员操作，按钮需**二次确认**并先显示将影响的数量；
+- API Key：创建（明文仅显示一次）、吊销、最近使用时间；
+- 模型别名：别名 → 上游模型映射，启用/禁用；
+- 签名 URL 有效期、必填 `public_base_url`（须与 Caddy 域名/TLS 一致，不从 `Host` 头推导）、磁盘水位阈值、导入条数/文件大小上限；
+- 保存即生效（不需要重启），并写入 `settings` 表。
+
+### 6.3 OAuth 导入流程（人工完成验证）
+
+**正式前置条件**：仅使用官方允许的 OAuth/PKCE `client_id` 与 `redirect_uri`。若它们不可配置或官方流不适用，**禁用 OAuth 标签**，不伪造、不猜测任何 OAuth 参数；管理员退回到已授权的 Token / Session / Codex / 账号 JSON 本地导入。
+
+1. 管理员在弹窗点「开始授权」→ 服务端创建 OAuth 会话：生成 `state` + PKCE，短 TTL（默认 10 分钟，可配），仅存服务端（内存或短期表）。
+2. 返回**官方授权 URL**，前端 `window.open` 打开官方窗口。
+3. 管理员在官方页面完成**任何**登录/MFA/验证（本项目不参与）。
+4. 管理员把浏览器最终回调 URL（或其中的 raw `code`）**手工粘贴**回原弹窗。
+5. 若粘贴完整 callback URL：校验 `state` 与会话有效期；若仅有 raw `code`：只能绑定已认证管理员当前的**一次性本地会话**，**不能**声称可从 raw code 校验 `state`。校验通过后用 `code` + PKCE 兑换 token → 字段级加密入库 → 会话置为已消费并删除敏感临时数据。
+6. 前端展示导入结果（成功/失败原因），关闭弹窗。
+
+硬性约束：
+
+- **无独立回调路由**，不在公网暴露 OAuth redirect 端点；
+- **不读取、不控制、不注入**官方弹窗内容；
+- **无**验证码识别、MFA 自动化、邮箱取码、任何绕过；
+- `state`/PKCE verifier 短期有效，一次性使用，兑换后立即清除；
+- `client_id` / `redirect_uri` 无法配置或官方流不适用时，直接禁用 OAuth 入口，不得猜测参数；
+- 若自动恢复（refresh）过程中遇到人工验证挑战，账号状态转为 **待人工 OAuth**，停止自动尝试并退避，等待管理员手工走上述流程。
+
+---
+
+## 7. 导入格式契约（本地上传）
+
+### 7.1 流程（固定顺序）
+
+1. 上传到**媒体卷的 `tmp` 子目录或等价持久受限目录**（随机文件名、权限 `0600`、TTL 到期强制删除；单文件与总大小受限）。启动时清理陈旧临时文件；因队列不恢复，重启可安全清掉未完成任务遗留的临时文件。
+2. 解析 → 统一 account candidate extractor（§7.2）→ 来源识别（仅用于展示与默认映射）→ 显式白名单映射。
+3. **预览**：分三类展示——可导入 / 重复（含重复依据）/ 无效（含原因）；另显示来源与有效/重复/无效计数，不含凭据。
+4. 管理员**勾选确认**（默认不覆盖已有凭据）。
+5. 加密写入 DB（事务）。
+6. **立即删除**上传文件；取消或失败同样立即删除。
+
+预览阶段不落库、不记录字段值到日志。数量与大小上限在设置中可配（默认值见 §12）。
+
+### 7.2 统一候选提取与 adapter 清单（v1.3）
+
+**契约（硬性）**
+
+1. **CPA 与 Sub2API 两个本地上传入口都必须同时支持扁平与嵌套 JSON 形态**。不得按文件名、扩展名或固定顶层格式分流（即：不假设 CPA 一定是扁平对象、Sub2API 一定是封套）。
+2. 提取统一由一个**受限、可审计**的 account candidate extractor 完成，支持：
+   - 单个扁平对象（该对象本身即一个候选账号）；
+   - 顶层数组（每个元素为一个候选）；
+   - 已知封套数组：`accounts` / `items` / `data`（**仅**这三个显式键，不递归其他任意键）；
+   - 账号对象的**根凭据**（凭据字段在对象根）或 `credentials{}` **嵌套凭据**；
+   - 以上结构**允许混合出现在同一文件**（例如同一文件既含 `accounts[]`，元素内又含 `credentials{}`）。
+   - 容器遍历**必须**有最大深度与最大候选数上限（具体值仍待定格，见 §12 第 6 项）；**禁止**无界递归或任意深度/任意键扫描。
+3. **凭据最小接受条件**：记录必须含**非空** `access_token` 或 `accessToken`；不满足者预览标为**无效**。**不得**从任意模糊字段猜 token（不得把 `token`、`auth`、`key`、`session`、cookie 串或 `id_token` 猜成 access token）。
+4. 已知字段 alias/映射**必须**是显式白名单（逐字段列出，见 §7.3/§7.4）；未来新格式需新增 adapter 与测试，**不得**放宽为任意键探测。
+
+**adapter 清单**
+
+| adapter | 输入形态（两种形态都要支持） | 说明 |
+|---|---|---|
+| CPA adapter | 扁平对象；或封套/数组/嵌套 `credentials{}` 形态 | 扁平形态上游通用 parser 可用，本项目仍单独实现以保证白名单与去重；**也必须**接受封套/嵌套形态 |
+| Sub2API adapter | 封套（`accounts[]` / `items` / `data`）；或扁平对象 | `credentials{}` / `extra{}` 为已知结构，仍按白名单映射；**也必须**接受无封套的扁平对象 |
+| Generic JSON adapter | 顶层单对象 / 数组 / 已知封套数组 / 上述混合 | 原服务通用账号 JSON；与 CPA/Sub2API 共用同一 extractor 与白名单 |
+| txt token | 每行一个凭据字符串 | 仅作 access token 导入；通常无 refresh token，**不能保证自动重登**；令牌失效后转人工 OAuth 或重新导入（确切行格式见 §12） |
+| Session JSON | 单对象 | 按通用字段别名解析（见 §12 待核实） |
+| Codex JSON | 单对象/数组 | 按通用字段别名解析（见 §12 待核实） |
+
+#### 7.2.1 解析模式与预览（UI 契约）
+
+- 解析模式：`自动识别` / `CPA` / `Sub2API` / `通用账号 JSON`。
+- `自动识别` **仅**决定展示来源与默认映射；实际每条记录仍走统一白名单规范化，去重与丢弃规则完全一致（不因模式不同而改变）。
+- 选择具体模式时也**不改变**规范化路径：模式只影响来源标签与默认映射选择，不构成格式白名单之外的新探测。
+- 预览必须显示：来源、总数、有效、重复（含依据 account_id / sub / email）、无效（含原因）；**不显示**任何凭据值。
+
+### 7.3 CPA 形态（只写字段名与结构）
+
+扁平对象，可能出现字段（同一记录的同样字段也可能被承载在 `credentials{}` 内，白名单相同）：
+
+- 保留并加密：`access_token`、`refresh_token`、`id_token`、`account_id`、`email`、`password`、`expired`、`last_refresh`、`plan_type`、`disabled`、`high_quota`、`type`；
+- **必须丢弃**：`2fa`、`email_client_id`、`email_refresh_token`（验证/邮件访问相关），以及任何未列出的未知字段。
+
+### 7.4 Sub2API 形态（只写字段名与结构）
+
+封套形态：`exported_at`、`proxies`、`accounts[]`（也接受 `items` / `data` 封套键）；扁平形态：直接是单个账号对象，无封套。每个账号：
+
+- `name`、`platform`、`type`、`concurrency`、`priority`、`credentials{}`、`extra{}`；
+- `credentials` 可能出现：`access_token`、`refresh_token`、`id_token`、`chatgpt_account_id`、`chatgpt_user_id`、`organization_id`、`email`、`plan_type`、`expires_at`、`expires_in`；
+- `extra` 可能出现：`email`、`email_key`、`last_refresh`。
+
+映射与丢弃规则：
+
+| 源字段 | 处置 |
+|---|---|
+| `credentials.access_token` / `refresh_token` / `id_token` | 保留（加密） |
+| `credentials.chatgpt_account_id` | → 内部 `account_id`（去重主键候选） |
+| `credentials.chatgpt_user_id`、`organization_id` | 保留为元数据（加密或哈希，非必需） |
+| `credentials.email` 或 `extra.email` | 规范化后作为辅助去重键（加密存储） |
+| `credentials.plan_type` | 保留 |
+| `credentials.expires_at` | 保留 |
+| `credentials.expires_in` | **丢弃** |
+| `extra.email_key` | **丢弃**（邮件访问凭据） |
+| `extra.last_refresh` | **丢弃**（由本系统维护刷新时间） |
+| `proxies`、`concurrency`、`priority`、`name`、`platform`、`type` | **丢弃** |
+| 其他未列字段 | **丢弃** |
+
+冲突与优先级（固定）：同一条记录中若根字段与 `credentials{}` 承载同一逻辑字段，以 `credentials{}` 为准；两者都缺失该字段则视为未提供。**不得**跨记录或跨容器模糊合并字段。
+
+### 7.5 去重优先级（固定，不得调整顺序）
+
+1. **account ID**（`chatgpt_account_id` / `account_id`）；
+2. **JWT `sub`**（仅在本地解码 payload 取 `sub`，不记录、不落库、不打印其他 claims）；
+3. **规范化 email**（`trim` + 小写；入库为密文，另存不可逆哈希用于比对）。
+
+约束：
+
+- **绝不**以 access token 作为主键或去重依据；
+- 默认行为：重复项**跳过**并在预览中标注依据来源（account_id / sub / email）；
+- 仅当管理员显式执行「更新已有凭据」并二次确认时，才允许覆盖对应账号的加密凭据字段；其余字段（状态、额度、图片）不被覆盖。
+
+### 7.6 凭据安全（与导入直接相关）
+
+- 敏感字段 `access_token`、`refresh_token`、`id_token`、授权用 `email`/`password` 等一律**字段级 AEAD 加密**后入库；
+- 主密钥来自独立具名卷 `chatgpt2api_secrets`（挂载到 app 固定路径），不写入 DB、镜像、git、日志、环境变量明文；Compose **不使用** Swarm/Compose secrets 作为此持久主密钥来源；
+- 即使本地样本中出现 2FA 种子、邮件客户端/取码刷新凭据或邮件访问 Key，**也不得保存或使用**：导入即丢弃，仅统计丢弃条数（不记录值）；
+- 不提供原始 Token 的导出、复制、明文展示接口或数据库视图。
+
+---
+
+## 8. 账号与调度
+
+### 8.1 账号状态机
+
+`active`（可用）→ `quota_exhausted`（额度受限，带恢复时间）→ `active`；
+`active` → `pending_manual_oauth`（遇到人工验证/授权失效需人工）；
+任意 → `disabled`（管理员禁用）；
+任意 → `error`（连续失败，带退避）。
+
+规则：
+
+- 额度与恢复时间来自上游返回与本地刷新结果，具体语义见 §12；
+- 轮换：同账号并发固定 1；选择顺序为可用 → 额度较早恢复 → 最久未使用；
+- 刷新：手动（行操作/批量）与受控自动（定时 + 失败退避）；
+- 状态变更写审计日志（不含敏感值）。
+
+### 8.2 调度与资源
+
+| 项 | 规则 |
+|---|---|
+| 全局并发 | 1–4，设置页可调，默认值见 §12 |
+| 账号并发 | **固定 1**，同一账号不并行 |
+| 队列 | 进程内**小内存 FIFO**，容量与最大等待（队列超时）可配 |
+| 满载 | 立即 `429` + `Retry-After`，不无限排队 |
+| 请求体/结果上限 | Caddy 与 app 各自强制请求体上限且保持一致；单任务结果/响应字节上限在 Phase 0 定格，超限返回明确错误 |
+| 内存 | app 与 Caddy 均设可配置内存限制；base64 会膨胀内存，禁止无界缓冲 |
+| 超时 | 单任务超时后取消并释放账号槽位，返回 `504` |
+| 重启 | **不恢复**在途任务；启动时把遗留"进行中"标记为中断，绝不重复提交上游 |
+| 禁止 | Redis / Celery / 外部或持久化任务队列 / 多 worker |
+
+### 8.3 图片留存
+
+- **临时**：输入图与 mask 位于媒体卷 `tmp` 子目录或等价持久受限目录，任务结束（含失败/超时/取消）删除；启动时清理陈旧临时文件；
+- **结果**：私有保存于媒体卷，路径使用随机 ID，不可枚举；只允许两条读取路径——管理面内部路由 `GET /admin/images/{id}/content`（会话 + 一次性下载令牌，见 §6.2）或对外签名 URL `GET /media/images/{id}?exp=...&sig=...`；
+- **保留策略**：V1 仅支持**一个全局保留策略**（保留 N 天或永久），默认规则只影响**新图**；不提供单图“设为永久”或每图 override（如未来需扩展，须经 Master 批准并升版本文档）；
+- **展示**：图片库只展示由全局规则派生的过期状态，不提供每图策略编辑；
+- **重算历史**：单独按钮 + 二次确认，先展示将删除/保留数量，再执行；这是**唯一**可将既有永久图重新纳入全局到期规则的显式管理员操作（未执行前永久图永不自动删除）；全局策略选择永久时，不参与该批量的自动删除；
+- **清理**：定时低频（单 worker，游标分批），只删已过期且非永久记录（“永久”仅由全局策略产生）；
+- **磁盘水位**：低于阈值时**拒绝新请求**（429/507）并告警，**绝不**为腾空间删除永久或未过期图片；
+- 删除记录与文件的操作可重入（DB 标记 + 文件删除失败重试）。
+
+---
+
+## 9. 凭据安全（全局不变式）
+
+1. 字段级 AEAD：**已定格为 AES-256-GCM**（12 字节随机 nonce，密文带 `key_version`，AAD 绑定字段名 + 记录类型 + 记录 ID + key version）。
+2. 密文封装：`key_version` + `nonce` + `ciphertext`；AAD 绑定字段名 + 记录类型 + 记录 ID + key version。
+3. 主密钥：存放在独立具名卷 `chatgpt2api_secrets` 挂载到 app 的固定路径；文件由首启幂等生成或管理员提供，权限/属主由最小 init/entrypoint 步骤初始化后，app 以非 root 用户**只读**打开，进程内仅内存持有；entrypoint 会把密钥目录内**所有既有文件**的属主/模式**归一化**为 app 运行 UID + `0400`（只改元数据，**绝不修改文件内容**），随后 bootstrap 在 ensure 之后再按同一生产规则**校验一次**，校验失败立即阻止启动；权限规则**唯一且可执行**：文件必须为 `0400` 且**属主为 app 运行 UID**；其他任何权限/属主（含 `0440`、`0644`、`0664`、`o+r`、组可读）以及长度不为 32 字节一律判不合规，组与其他用户均不可读；root 仅在 init 阶段执行 `chown`/`chmod`，之后进程不再以 root 运行；支持 key version 以便轮换（旧版本可解密，新写入用当前版本）。该卷不进入镜像、DB、环境变量、普通日志或备份明文；Compose **不使用** Swarm/Compose secrets 作为此持久主密钥来源。
+4. 严禁：密钥/明文凭据进入 DB、镜像层、git、日志、错误响应、崩溃转储、备份之外的通道。
+5. 备份：DB 备份**不含**密钥时无法解密，文档与备份脚本必须注明"密钥需单独安全备份"。
+6. 日志脱敏：token/password/email/URL 查询串统一掩码；永不记录请求体中的凭据、base64 图片、multipart 原始内容。
+7. 无 Token 下行：管理面无导出、无复制按钮、无明文 API；DB 中无明文列。
+
+---
+
+## 10. 部署（Docker Compose）
+
+### 10.1 组成
+
+- `compose.yaml` 两服务：
+  - `app`：运行时 + 单 worker + API + 管理面 + SQLite；**不发布宿主端口**，仅内部网络暴露；接入 `internal` + `egress`（`egress` 非 internal，仅出站、只连 app，不暴露入口、无代理）；可配置内存限制与日志轮转；
+  - `caddy`：80/443，自动 HTTPS，仅反向代理到 `app`，挂载 `caddy_data` / `caddy_config`；接入 `edge` + `internal`（**不接入 egress**）；可配置内存限制，强制请求体上限并与 app 保持一致；**不做业务健康探测**。
+- Docker 日志轮转：两个服务均配置 `max-size` / `max-file`（默认值 Phase 0 定格）。
+- 宿主只需 **Docker Engine + Compose Plugin**；可选安装脚本负责检查/安装（安装动作需 Master 明确批准后执行）。
+
+### 10.2 具名持久卷（必须全部为具名卷，不得用匿名卷）
+
+| 卷（建议名） | 挂载点用途 | 内容 |
+|---|---|---|
+| `chatgpt2api_db` | 数据库目录 | SQLite 主库 + WAL + SHM |
+| `chatgpt2api_media` | 媒体目录 | 生成的图片（私有） |
+| `chatgpt2api_config` | 运行配置 | 非敏感运行配置（域名外无关项、初始化标记） |
+| `chatgpt2api_secrets` | 密钥目录（固定挂载路径） | 主密钥、签名密钥、管理员初始化文件（初始化后按 §9：`0400`+属主 app 运行 UID；组与其他用户不可读） |
+| `chatgpt2api_backup` | 备份目录 | 带 manifest 的升级/定期快照（SQLite + 媒体） |
+| `caddy_data` | Caddy 数据 | 证书与 ACME 状态 |
+| `caddy_config` | Caddy 配置 | 自动生成的运行时配置 |
+
+要求：
+
+- `chatgpt2api_secrets` 为独立具名卷，挂载到 app 的固定路径；由首启幂等步骤或管理员提供密钥文件，init/entrypoint 完成权限与属主初始化后，app 以非 root 用户**只读**访问；entrypoint 对既有文件的处理是**归一化属主/模式至 app UID + 0400，绝不修改内容**，app 启动时再校验一次；
+- 该卷内容不进入镜像、DB、环境变量、普通日志或备份明文；Compose **不使用** Swarm/Compose secrets 作为此持久主密钥来源；
+- 每次升级/迁移生成的**同一快照**至少包含 SQLite 备份、媒体目录快照和 manifest（版本、时间、文件清单/校验和），不得只备份 SQLite；
+- **停止服务 → 拉新镜像 → 启动新版本后，以上数据必须仍然存在**；
+- **绝不**执行 `docker compose down -v`、`docker volume prune`、`docker system prune --volumes`；文档与 README 显著标注；
+- 卷名与镜像名不在此文档臆造：卷名按此表落地；基础镜像已定格为 `python:3.12-slim-bookworm` 与 `caddy:2.8.4-alpine`，**app 镜像仓库地址与最终 tag/digest 仍待确定**，一律使用**固定 digest 或固定版本 tag**（禁用 `latest` 浮动）；
+- CI 构建 **multiarch（linux/amd64 + linux/arm64）**。
+
+### 10.3 首次启动（幂等）
+
+应用启动时按顺序执行，任一步已存在则跳过：
+
+1. 以最小 init/entrypoint 步骤确保目录结构、卷目录创建与属主/权限初始化（`$DATA_DIR` 根与各一级目录 `0750` + app UID:GID；入口脚本 `umask 077`，**不对媒体等大卷做递归 `chown -R`**），并把密钥目录内**所有既有文件**的属主/模式**归一化**为 §9 的唯一规则（`0400`+属主 app 运行 UID；组与其他用户不可读），**只改元数据、绝不修改密钥内容**；随后 app 丢弃权限、以非 root 用户运行；
+2. 若密钥文件不存在则幂等生成（主密钥、签名密钥）；无论新建还是既有，bootstrap 都会按 §9 规则**再校验长度与权限**，任一不合规立即阻止启动；
+3. 打开/创建 SQLite，设置 WAL；
+4. 执行迁移（若需迁移：**先自动备份**到备份卷，保留最近 K 份）；
+5. 初始化管理员（不存在时生成并写入初始化文件）；
+6. 写入默认设置（仅缺失项）；
+7. 启动调度器与清理任务。
+
+### 10.4 升级流程（顺序固定：先停写 → 再快照 → 后换镜像）
+
+1. **先停止 app**：`compose stop app`（Caddy 可继续运行，但此时无上游可代理）。V1 **选择停止 app** 以获得严格停写维护态，不做在线快照；
+2. **同一静止点**（app 已停止、新镜像尚未启动）创建**同一升级快照**：SQLite 文件族一致性副本（主库 + WAL/SHM 按同一时点处理）+ 媒体目录快照 + manifest（版本、时间、文件清单/校验和），存于备份卷；建议手动再触发一次快照作为第二份；
+3. 拉取新镜像（固定 digest/tag）；
+4. `compose up -d`；
+5. 容器内 **exec 型就绪检查**（不监听 HTTP）；
+6. 验证：登录管理面、列表可读、一次最小生成/编辑请求成功。
+
+**明确**：该快照是**停机静止点快照**，不是在线备份，也**不是**一份可能在时点上互相不一致的 DB+媒体混合备份——DB 记录与媒体文件必须取自同一时点。若跳过第 1 步、在 app 运行中分别抓取 DB 与媒体，视为违反 §14.1 第 15 条。
+
+### 10.5 回滚流程
+
+1. 出问题时先 `compose stop app`；
+2. 恢复上一版本镜像 tag/digest；
+3. **若 schema 已变更**：恢复同一升级快照中的 SQLite **与媒体目录**（手动确认覆盖），不得只恢复 DB；该快照是升级前的**静止点时点**，回滚即回到那一刻——快照之后在新版本中产生的图片与其他变更**不会**被合并恢复（会丢失），恢复前必须在管理/运维流程中**显示确认提示**，列出快照时间点与该影响，管理员确认后才执行；
+4. **密钥卷绝不随版本回滚/重建**（只增不换，旧 key version 保留以解密历史数据）；
+5. 启动并执行 10.4 第 6 步验证；
+6. 恢复后执行孤儿媒体/缺失记录校验：文件无记录、记录无文件均需报告并按策略处理；
+7. 回滚提示固定包含："回滚到升级前快照会回到该快照时点，快照之后在新版本产生的图片/变更不会被合并恢复"。
+
+---
+
+## 11. 数据模型（最小集）
+
+| 表 | 关键列（不含明文凭据） |
+|---|---|
+| `accounts` | `id`、`account_id`、`jwt_sub`、`email_hash`、`source_type`、`status`、`plan_type`、`quota_snapshot`、`quota_reset_at`、`last_refresh_at`、`disabled`、`consecutive_failures`、`created_at`、`updated_at` |
+| `account_secrets` | `account_id`、`field`、`key_version`、`nonce`、`ciphertext`、`updated_at`（每字段一行） |
+| `images` | `id`、`account_id`、`size`、`format`、`bytes`、`sha256`、`path`、`created_at`、`expires_at`（NULL=永久）、`deleted_at` |
+| `settings` | `key`、`value_json`、`updated_at` |
+| `api_keys` | `id`、`name`、`key_hash`、`prefix`、`created_at`、`last_used_at`、`revoked_at` |
+| `oauth_sessions` | `id`、`state_hash`、`pkce_verifier_ciphertext`、`created_at`、`expires_at`、`consumed_at` |
+| `import_sessions` | `id`、`kind`、`status`、`counts_json`、`created_at`、`expires_at` |
+| `audit_log` | `id`、`actor`、`action`、`target_ref`、`ip`、`created_at`（无敏感值） |
+
+约束：`accounts.account_id`、`email_hash` 建唯一/普通索引用于去重；`images.expires_at` 建索引用于清理。
+
+---
+
+## 12. 尚待实现前核实（不构成承诺）
+
+以下项目在写代码前必须核实并回填本文档（标注结论与出处），**不得凭记忆假设**：
+
+1. **上游网页图片协议**：生成/编辑的请求形状、鉴权头、模型与尺寸集合、`n` 上限、错误与额度语义——上游为未受支持的非公开接口，**可能随时变动，本文档不承诺其永久稳定**；需设计可替换的 adapter 层与明确的失败降级。另需在模型目录中声明每个模型的默认 `response_format`（Phase 0 定格，建议默认 `url`），绝不虚构上游默认。
+2. **multipart 细节**：单文件大小上限、支持的 MIME 白名单、`mask` 尺寸/透明度要求、Caddy 与 app 一致的总请求体上限，以及单任务结果/响应字节上限（base64 会膨胀内存，必须定格上限）。
+3. **签名 URL 与媒体交付**：默认有效期与最大上限、签名算法参数、`GET /media/images/{id}` 的签名校验细节，以及必填 `public_base_url`（须与 Caddy 域名/TLS 一致，不得从 `Host` 头推导）。
+4. **队列**：默认容量、默认最大等待、`Retry-After` 默认值。
+5. **保留策略、备份与水位**：默认保留天数、磁盘水位阈值默认值、清理频率、备份保留份数（K）；同一升级快照的 DB + 媒体 + manifest 组成与恢复校验。
+6. **导入**：默认单文件大小、单次条数上限；**候选提取器的最大容器遍历深度与最大候选数上限（尚未定格）**；`txt token` 行的确切格式；`Session JSON` / `Codex JSON` 的确切 schema；JWT 中 `sub` 缺失时的降级路径。
+7. **OAuth（正式前置条件）**：仅使用官方允许的 OAuth/PKCE `client_id` 与 `redirect_uri`；需核实官方授权 URL、PKCE 参数、回调 URL 的解析方式（`code` + `state` 是否总在查询串）、`state` TTL、刷新失败分类映射。若它们不可配置或官方流不适用，禁用 OAuth 标签并退回本地导入，不伪造/猜测参数；完整 callback URL 可校验 `state`，仅 raw code 时只能绑定已认证管理员的一次性本地会话，不能声称可校验 `state`。
+8. **额度/恢复时间**：字段来源与计算方式、时区与精度。
+9. **部署**：镜像仓库名与最终固定 tag/digest、CI 平台与 multiarch 构建方式、域名与 TLS 配置的注入方式（由部署者提供，不入库）；app/Caddy 内存限制、Docker 日志轮转 `max-size`/`max-file` 默认值；必填 `public_base_url` 与 Caddy 域名/TLS 的一致性。
+10. **管理员初始化**：初始密码的交付方式（文件路径 + 首次登录强制修改）在部署文档中的表述。
+11. **上游非公开接口的法律/条款合规**：上线前由 Master 确认。
+12. **密钥卷运维**：`chatgpt2api_secrets` 的首启生成、管理员提供文件时的权限校验（entrypoint 归一化属主/模式至 0400+app UID 且不改内容，bootstrap 启动时再校验长度/权限），以及 app 容器重建后历史密文仍可解密的验收命令。
+
+> 已定格项（应用栈、模板引擎、AEAD 算法、迁移方案、就绪检查命令）已移入 §3.4，不再列为待核实。
+
+---
+
+## 13. 分阶段实施与验收
+
+每个阶段结束都要：跑该阶段相关核心检查（不做无差别全量测试）、更新项目 memory、报告验证命令与实际结果。
+
+### Phase 0 — 门槛与骨架（阻断后续）
+
+- 若尚无 git 仓库：先 `git init` 建立版本控制；最迟在创建 Docker build context **之前**创建 `.gitignore` 与 `.dockerignore`（本项目 `accountFile/` 当前**实际存在敏感凭据**）；完成 §2 安全门槛（Dockerfile 不 COPY）；
+- Phase 0 已完成的定格：运行时（Python 3.12 slim）、Web 框架（FastAPI/Uvicorn 单 worker）、页面（Jinja2 + 原生 JS）、AEAD（AES-256-GCM）、迁移（标准库 `sqlite3` + forward-only SQL）、就绪检查（`python -m app.readiness`）、反向代理（Caddy 2.8），详见 §3.4；仍待定格：镜像仓库名/tag/digest、请求体与单任务结果上限最终值、各模型默认 `response_format`、**导入候选提取器的最大遍历深度与最大候选数上限**；
+- Phase 0 已建骨架：`app/config.py`（环境校验，含 `MAX_BODY_BYTES` / `RESULT_MAX_BYTES`）、`app/bootstrap.py`（目录→密钥生成+**生产规则校验**→迁移，失败 fail-fast）、`app/db.py`（WAL/外键/busy_timeout/百分号编码只读 URI 连接）、`app/migrate.py` + `app/migrations/0001_init.sql`（仅 `app_meta`/`settings`；迁移状态支持显式 `read_only`，**不发 DDL**）、`app/security/keys.py`（唯缺即建、0400）、`app/security/aead.py`（nonce/ciphertext 强制 bytes，`key_version` 拒绝 bool/str/float）、`app/logging.py`（脱敏）、`app/readiness.py`（只读检查，不建表/不写 probe）、`app/main.py`（无业务路由、文档端点全关、不传 `allow_non_posix`）、模板/静态占位；`scripts/entrypoint.sh`（`umask 077`、只初始化根/一级目录权限、密钥既有文件归一化为 0400 + app UID 且不改内容）；
+- 网络与上限：app 接入 `internal` + 仅出站 `egress`（无宿主 ports）；`RESULT_MAX_BYTES` 由 compose 显式传入并贯通 `.env.example` / `app/config.py`；
+- 目录骨架、配置加载、密钥生成、SQLite 打开 + WAL、迁移框架、结构化脱敏日志、**容器内 exec 型就绪检查命令**（不监听 HTTP、不建表、不写 probe 文件）；
+- **验收**：`accountFile/` 不在构建上下文；空库启动幂等（连续两次启动不重复初始化）；日志无敏感值；`.gitignore` / `.dockerignore` 生效；密钥文件权限**仅为** `0400` + 属主 app 运行 UID（`0440`/组读/其他用户可读一律拒绝），既有坏长度/不合规权限密钥必须导致启动失败，app 以非 root 只读打开；app 无 ports、同时接入 internal/egress，Caddy 仅 edge+internal；`RESULT_MAX_BYTES` 在 compose/.env/配置中一致；就绪命令不建表、不写 probe 或业务数据（SQLite 只读 WAL 打开可能产生自身 `-wal`/`-shm`）且可重复执行。
+
+### Phase 1 — 账号模型与加密
+
+- `accounts` / `account_secrets` / `settings` schema 与迁移；字段级 AEAD + key version；状态机；额度与刷新（手动）；审计日志；
+- **验收**：加解密往返测试（假数据）；DB 中无明文凭据；禁用/状态迁移正确；日志抽查无 token。
+
+### Phase 2 — 导入（本地文件）
+
+- 临时上传区 + TTL 清理；统一 account candidate extractor（§7.2）+ CPA / Sub2API / Generic / txt / Session / Codex adapter；
+- CPA 与 Sub2API 入口都必须覆盖扁平与嵌套形态，不按文件名或固定顶层格式分流；解析模式（自动识别 / CPA / Sub2API / 通用账号 JSON）只影响来源展示与默认映射；
+- 预览（来源 + 有效/重复/无效计数与依据）、确认入库、去重优先级、显式"更新已有凭据"；
+- 丢弃列表（2FA、邮件凭据、邮件 key、proxies、concurrency、priority、expires_in 等）单测覆盖；
+- **验收（计划，非已实现）**：构造 **fake fixture 测试矩阵**，CPA 与 Sub2API 各自覆盖：单个扁平对象、顶层数组、`accounts`/`items`/`data` 封套、`credentials{}` 嵌套凭据、同文件 mixed valid/invalid 记录、duplicates（三种去重依据）；
+- **验收**：解析对最大深度与最大候选数的限制生效（超限明确报错/截断并有计数，不无界遍历）；缺少非空 `access_token`/`accessToken` 的记录预览为无效；日志中无凭据值（含 token 片段）；上传文件在确认/取消/异常后均被删除；DB 无明文。
+
+### Phase 3 — OAuth 与待人工状态
+
+- OAuth 会话（state/PKCE/TTL）、官方 URL 生成、手工粘贴回调兑换、加密入库；仅在官方允许的 `client_id` / `redirect_uri` 可配置时启用，否则禁用 OAuth 标签并退回本地导入；
+- 无回调路由、无弹窗读取、无自动化验证；refresh 遇挑战 → `pending_manual_oauth` + 退避；完整 callback URL 可校验 `state`，仅 raw code 时只绑定已认证管理员的一次性会话；
+- **验收**：TTL 过期与重复消费被拒；失败原因可展示；确认代码中不存在验证码/MFA/邮件自动化路径；无 OAuth 参数猜测或伪造。
+
+### Phase 4 — 调度与 API
+
+- 进程内 FIFO + 全局并发 1–4 + 账号并发 1 + 超时/取消 + 满载 429/Retry-After；
+- `/v1/models`、`/v1/images/generations`、`/v1/images/edits`（重复 `image` 与 `image[]`、≤16、可选 mask）；
+- Bearer + `x-api-key`；`b64_json` + 签名 URL；未指定 `response_format` 时按模型目录默认；统一错误体；重启不恢复在途；签名 URL 基于 `public_base_url` 生成；
+- **验收**：并发上限与队列回压可观测；16/17 图边界；`stream=true` 返回 400；错误体与状态码符合 §5.6。
+
+### Phase 5 — 图片留存与管理面图片库
+
+- 临时文件生命周期（媒体卷 `tmp` 子目录 + 启动清理）；私有结果存储；签名 URL；单个全局保留策略 + 重算历史（二次确认）；定时清理；磁盘水位拒绝新请求；
+- `/admin/images` 预览/下载/单删/批删（预览/下载只经 `GET /admin/images/{id}/content` + 会话/一次性下载令牌）；仅展示全局规则派生的过期状态；
+- **验收**：过期清理不触碰永久图；水位低于阈值时新请求被拒且数据未删；签名过期后不可访问；启动后陈旧临时文件被清；`/admin/images/{id}/content` 无会话被拒、下载令牌重复使用被拒，且与 `/media` 签名路径互不代偿；未执行“重算历史”时永久图无任何自动删除路径，重算需二次确认。
+
+### Phase 6 — 管理面其余页面与部署
+
+- 登录/会话/CSRF、`/admin/accounts`（指标卡/筛选/分页/批量/导入弹窗/进度）、`/admin/settings`；按 `design.md` 落地样式与焦点/减少动效处理；
+- Compose 两服务 + 具名卷 + 固定 digest/tag + multiarch CI + 首启幂等 + 迁移前备份 + 升级/回滚文档；
+- **验收**：CSRF 缺失被拒；指标卡与批量操作正确；`docker compose down`（**不带 `-v`**）→ `up -d` 后 DB/媒体/配置/密钥/证书仍在；`stop` → **同一静止点快照** → 换镜像 → `up` 后数据仍在（快照必须发生在 app 停止之后）；重建 app 容器后历史密文仍可解密且密钥文件权限仍为 §9 唯一规则（`0400`+属主 app 运行 UID；同一密钥卷；组与其他用户不可读）；升级快照含 SQLite + 媒体 + manifest 且可读取；Caddy 与 app 请求体上限一致；日志轮转与内存限制生效；`down -v` / `volume prune` 未被文档或脚本使用。
+
+### Phase 7 — 收尾
+
+- 安全回归（§9 不变式逐条自查）、日志抽查、备份/恢复演练一次、部署文档与运维注意事项；
+- **验收**：§9 每条不变式均有对应的检查记录；用**旧镜像 + 同一升级快照**恢复 DB + media 的实测通过，恢复后孤儿媒体/缺失记录校验有输出；回滚流程显示了“回到快照时点、快照后变更不合并恢复”的确认提示；`down`（无 `-v`）后 up 数据仍在；密钥卷未随回滚重建；媒体卷确实纳入备份。
+
+---
+
+## 14. 风险与不变式
+
+### 14.1 硬不变式（任何 PR 违反即拒绝）
+
+1. `accountFile/` 不进 git、不进构建上下文、不被程序读取或落库。
+2. 敏感凭据只以字段级 AEAD 密文存在于 DB；主密钥只在密钥卷与进程内存中。
+3. 无公开 `/healthz`，无 chat/responses/Anthropic/搜索/聊天/PPT/PSD/工作台端点。
+4. 对外 API 无 SSE/流式；只返回最终 JSON。
+5. app 不发布宿主端口；只有 Caddy 对公网开放 80/443。app 仅接入 `internal` 与仅出站的 `egress`（egress 不提供入口、不配代理、不接 Caddy）。
+6. 无原始 Token 导出/复制/展示；日志与错误响应不含凭据。
+7. 去重顺序固定为 account ID → JWT `sub` → 规范化 email；access token 永不作主键。
+8. 导入不保存、不使用 2FA 种子、邮件凭据或邮件访问 Key；MFA 只能人工完成。
+9. 无 OAuth 回调路由、无弹窗控制/读取、无验证码/MFA/邮箱取码自动化。
+10. 全局并发 ≤4 且账号并发固定 1；无 Redis/Celery/持久队列；重启不重放在途任务。
+11. 永久图片与未过期图片**永不**因磁盘水位或清理任务被删除；唯一例外是管理员显式执行“重算历史”（二次确认）将永久图重新纳入全局到期规则。
+12. 任何删除卷的操作（`down -v` / `volume prune`）在文档中被明确禁止。
+13. `/v1/*` 仅三个操作端点且全部要求 API Key；对外图片读取只经 `/media/images/{id}?exp=...&sig=...` 签名路径，不挂在 `/v1` 下，签名即唯一凭据；管理面预览/下载只走会话鉴权的内部路由 `GET /admin/images/{id}/content`（一次性下载令牌），两者不得混用。
+14. 主密钥仅在独立具名卷 `chatgpt2api_secrets` 与进程内存；不进入镜像/DB/环境变量/普通日志，Compose 不使用 Swarm/Compose secrets；密钥卷绝不随版本回滚或重建；密钥文件权限**唯一为** `0400` + 属主 app 运行 UID（拒绝 0440/组读）；entrypoint 归一化属主/模式但绝不改内容，bootstrap 启动时再校验长度/权限。
+15. 升级/迁移备份必须包含 SQLite + 媒体 + manifest；快照必须先在**停止 app 的静止点**创建（非在线备份，不得在运行中分别抽取 DB 与媒体）；回滚恢复同一快照的 DB 与 media，并向管理员确认“快照之后的变更不合并恢复”。
+16. V1 仅支持全局图片保留策略；不提供单图永久或每图 override；“重算历史”是唯一下调既有永久图的显式操作，且必二次确认。
+17. 导入格式兼容只能通过**显式、受限、可审计**的 adapter/extractor 扩展（含最大深度与最大候选数上限）；**不得**引入不受限 JSON 深搜、任意键探测或模糊/猜测 token 提取。
+
+### 14.2 主要风险与缓解
+
+| 风险 | 缓解 |
+|---|---|
+| 上游非公开接口变更导致生成/编辑失效 | adapter 隔离 + 明确错误映射 + 不承诺协议永久稳定；快速回滚镜像 |
+| 真实凭据样本误入 git/镜像 | §2 门槛 + Phase 0 阻断 + 构建上下文检查 |
+| 密钥丢失导致历史数据不可解密 | 密钥单独备份说明 + 备份演练（Phase 7） |
+| 单 worker 成为瓶颈 | 明确并发上限与 429 回压；不引入队列基础设施 |
+| 队列内存占用过高 | 小容量 FIFO + 请求体大小上限 + 快速拒绝 |
+| 图片占满磁盘 | 水位拒绝 + 保留策略 + 清理任务；不牺牲永久数据 |
+| 管理面会话被盗用 | 单管理员 + `Secure`/`HttpOnly`/`SameSite` + CSRF + 登录限速 |
+| 人工 OAuth 体验不顺畅 | 弹窗内清晰的分步说明与粘贴校验、明确错误原因 |
+| OAuth 前置条件不满足（无官方可用 client_id/redirect_uri） | 禁用 OAuth 标签，退回 Token/Session/Codex/账号 JSON 本地导入，不猜测参数 |
+| 只备份 SQLite 导致回滚后媒体缺失 | 同一升级快照含 DB + 媒体 + manifest；恢复后校验孤儿/缺失记录 |
+| base64 响应膨胀内存 | 单任务结果/响应字节上限 + Caddy/app 一致请求体上限 + 内存限制；超限明确报错或仅交付 URL |
+| 密钥卷被误随镜像重建 | 独立具名卷 + 固定挂载 + 绝不 `down -v`/重建；重建 app 容器后解密验收 |
+
+---
+
+## 15. 冻结与变更流程
+
+- 本文档为**冻结基线**；实施中若发现必须偏离，先停下，向 Master 说明理由与影响，获准后：
+  1. 提升文档版本并在"变更记录"补一行；
+  2. 再改代码。
+- 未获批准的偏离不得进入代码或部署。
+
+### 变更记录
+
+| 版本 | 变更 |
+|---|---|
+| v1.0 | 初始冻结：范围、架构、API、管理面、导入、安全、留存、调度、部署、阶段与不变式 |
+| v1.1 | 按独立审查修正：媒体交付移至 `/media/images/{id}` 签名路径（非 `/v1` API 操作面）；主密钥统一为独立具名卷 `chatgpt2api_secrets`；健康探测改为容器内 exec；OAuth 增加官方 client_id/redirect_uri 前置与 raw code 限制；备份含 DB+媒体+manifest；`response_format` 未指定按模型目录默认；新增必填 `public_base_url`；补充日志轮转/内存/请求体与结果上限；临时目录与启动清理；全局保留语义；卷权限 init；`down`/快照恢复验收与版本控制门槛；txt token 自动重登说明 |
+| v1.2 | 三项非阻塞质量修订：①§10.4 升级顺序改为“先停 app → 同一静止点快照（非在线、非不一致混合备份）→ 换镜像”，§10.5 补充回滚到快照时点后新变更不合并恢复且需确认提示；②密钥文件权限统一为可执行二选一（`0400`+属主 app UID 或 `0440`+属组 app 运行组，其他用户不可读），Phase 0/6 验收同步；③明确管理面图片内容内部路由 `GET /admin/images/{id}/content`（会话 + 一次性下载令牌，与 `/media` 签名路径区分），并明确“重算历史”是唯一可将既有永久图重新纳入全局到期规则的显式操作且需二次确认 |
+| v1.3 | 本地导入兼容性契约：**CPA/Sub2API 扁平与嵌套形态统一兼容**（不按文件名或固定顶层格式分流）；新增统一、受限、可审计的 account candidate extractor（扁平对象 / 顶层数组 / `accounts`·`items`·`data` 封套 / 根或 `credentials{}` 凭据 / 同文件混合，带最大深度与最大候选数上限，值 Phase 0 定格）；凭据最小接受条件为非空 `access_token`/`accessToken`，禁止模糊猜 token；字段 alias 必须显式白名单，新格式需新增 adapter + 测试；上传界面增加「自动识别 / CPA / Sub2API / 通用账号 JSON」解析模式（只影响来源展示与默认映射）与不含凭据的计数预览；Phase 2 及验收补充 fake fixture 测试矩阵、深度/候选数上限与无敏感日志检查；§14.1 新增第 17 条（仅经显式受限 adapter 扩展） |
+| v1.4 | Phase 0 技术栈定格：Python 3.12 slim + FastAPI/Uvicorn 单 worker + Jinja2/原生 JS（无 Node/React）；标准库 `sqlite3`（WAL）+ forward-only SQL 迁移（`schema_migrations`）；字段级 `AES-256-GCM`（12 字节 nonce、`key_version`、AAD 绑定字段/记录）；Caddy 2.8 固定版本 tag；容器内 exec 就绪检查 `python -m app.readiness`；上述已定项移入 §3.4 并从 §12 待核实项删除（§12 条目重排）；Phase 0 骨架与 `python -m app.readiness` 写入 §13。业务范围未变。 |
+| v1.5 | Phase 0 骨架按独立审查定格：①app 新增**仅出站** `egress` 网络（非 internal，只连 app，不暴露入口、无代理），app 同时接入 `internal`+`egress` 且仍无宿主端口；Caddy 保持 `edge`+`internal`；②密钥规则收紧为**唯一 0400 + 属主 app 运行 UID**，同步 §6.1/§9/§10.2/§10.3/§13/§14.1 与代码、测试、entrypoint，删除 0440 组读选项；③readiness 完全无副作用：迁移状态显式只读（不执行 `CREATE TABLE IF NOT EXISTS`，缺 `schema_migrations` 报明确错误）、目录可写检查不写 probe 文件；④`RESULT_MAX_BYTES` 由 compose 显式传入（默认 8388608）并在 `.env.example` / `app/config.py` 贯通；⑤entrypoint `umask 077`、`$DATA_DIR` 根也落 0750+app 属主、不再对媒体卷递归 `chown -R`；⑥AEAD `EncryptedField` 强制 nonce/ciphertext 为 bytes。业务范围未变。 |
+| v1.6 | Phase 0 最后加固：①bootstrap 在 ensure 后按生产规则校验两把密钥（32 字节 + `0400` + app UID），既有坏长度/不合规权限同样 fail-fast（先于打开 DB）；`allow_non_posix=True` 仅供本机 fake-data 单测，`app/main.py` 绝不传；②文档修正 entrypoint 会**归一化既有密钥文件属主/模式至 app UID + 0400，但绝不改内容**，删除“仅权限校验/不重写”的矛盾表述；readiness 文案精确为“不建表、不写 probe 或业务数据；SQLite 只读 WAL 打开可能产生自身 -wal/-shm 辅助文件”；③AEAD `from_dict` 的 `key_version` 仅接受真正 int（排除 bool/str/float，避免 `int()` 截断）；④只读 DB URI 用 `Path.as_uri()` 百分号编码（兼容空格、`?`、`#`）；⑤Dockerfile 删除 `--forwarded-allow-ips "*"`，保留单 worker/proxy-headers，Phase 4 按 Caddy 网络收紧可信代理；⑥`scripts/verify-phase0.sh` 新增上述静态约束。业务范围未变。 |

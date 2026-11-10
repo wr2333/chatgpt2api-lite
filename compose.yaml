@@ -1,0 +1,99 @@
+# chatgpt2api-lite 部署拓扑：app（无宿主端口）+ Caddy（80/443，自动 HTTPS）。
+# 两服务、七个具名卷；不使用 Compose/Swarm secrets（主密钥只在 chatgpt2api_secrets 卷内生成/校验）。
+# 网络：internal（Caddy↔app，不出网）+ edge（Caddy 公网/ACME）+ egress（仅 app 出站，不暴露入口）。
+# 禁止：docker compose down -v / docker volume prune / docker system prune --volumes。
+
+name: chatgpt2api-lite
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${LOG_MAX_SIZE:-10m}"
+    max-file: "${LOG_MAX_FILE:-3}"
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        APP_UID: "10001"
+        APP_GID: "10001"
+    image: chatgpt2api-lite-app:${APP_IMAGE_TAG:-0.1.0}
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+      APP_UID: "10001"
+      APP_GID: "10001"
+      APP_DATA_DIR: /data
+      # 必填：须与 Caddy 的 DOMAIN/TLS 一致，不从请求 Host 头推导
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL in .env}
+      # 与 Caddy 的 MAX_BODY_BYTES 保持一致
+      MAX_BODY_BYTES: ${MAX_BODY_BYTES:-26214400}
+      # 单任务结果字节上限（base64 响应保护），非敏感
+      RESULT_MAX_BYTES: ${RESULT_MAX_BYTES:-8388608}
+    # 只通过 internal 被 Caddy 访问；绝不写 ports:（egress 仅出站，不提供入口）
+    expose:
+      - "8080"
+    volumes:
+      - chatgpt2api_db:/data/db
+      - chatgpt2api_media:/data/media
+      - chatgpt2api_config:/data/config
+      # 入口脚本以 root 完成卷内属主/权限初始化后降权，app 只读打开密钥文件
+      - chatgpt2api_secrets:/data/secrets
+      - chatgpt2api_backup:/data/backup
+    networks:
+      - internal
+      # egress 仅用于未来上游图片请求直连出站：只连接 app，不发布端口
+      - egress
+    mem_limit: ${APP_MEM_LIMIT:-1g}
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  caddy:
+    # 固定版本 tag，禁止 latest
+    image: caddy:2.8.4-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      MAX_BODY_BYTES: ${MAX_BODY_BYTES:-26214400}
+      TZ: ${TZ:-UTC}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      # edge 用于公网/ACME 出站，internal 用于访问 app:8080
+      - edge
+      - internal
+    mem_limit: ${CADDY_MEM_LIMIT:-128m}
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+networks:
+  # app 只在该网络内可达；Caddy 同时接入 edge
+  internal:
+    internal: true
+  # Caddy 公网入站/ACME 出站
+  edge:
+    driver: bridge
+  # 仅 app 接入的出站网络（非 internal）；不暴露入口，无代理
+  egress:
+    driver: bridge
+
+# 全部为具名持久卷，禁止匿名卷，禁止 down -v / volume prune
+volumes:
+  chatgpt2api_db:
+  chatgpt2api_media:
+  chatgpt2api_config:
+  chatgpt2api_secrets:
+  chatgpt2api_backup:
+  caddy_data:
+  caddy_config:

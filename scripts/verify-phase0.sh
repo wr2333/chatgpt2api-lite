@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# Phase 0 只读静态检查（不构建镜像、不联网、不执行 docker/pip）。
+# 范围严格限定：只检查本阶段显式列出的安全文件与骨架文件。
+# 禁止：递归扫描仓库根目录、读取/列出任何凭据样本目录（accountFile/）。
+set -uo pipefail
+
+cd "$(dirname "$0")/.." || exit 1
+
+fail=0
+pass() { printf 'ok    %s\n' "$*"; }
+bad() { printf 'FAIL  %s\n' "$*"; fail=$((fail + 1)); }
+
+has() { # pattern file desc
+    if grep -Eq -- "$1" "$2"; then pass "$3"; else bad "$3"; fi
+}
+hasnt() { # pattern file desc
+    if grep -Eqi -- "$1" "$2"; then bad "$3"; else pass "$3"; fi
+}
+exists() {
+    if [ -f "$1" ]; then pass "文件存在：$1"; else bad "缺少文件：$1"; fi
+}
+
+SKELETON_FILES=(
+    pyproject.toml
+    Dockerfile
+    compose.yaml
+    .env.example
+    deploy/Caddyfile
+    scripts/entrypoint.sh
+    scripts/verify-phase0.sh
+    app/main.py
+    app/bootstrap.py
+    app/db.py
+    app/migrate.py
+    app/readiness.py
+)
+
+printf '== 文件存在性 ==\n'
+for f in "${SKELETON_FILES[@]}"; do exists "$f"; done
+
+if [ "$fail" -ne 0 ]; then
+    printf '\n骨架文件缺失，后续检查跳过。\n'
+    exit 1
+fi
+
+printf '\n== 安全门槛（只读，不进入 accountFile/）==\n'
+has '^accountFile/$' .gitignore ".gitignore 首段忽略 accountFile/"
+has '^accountFile/$' .dockerignore ".dockerignore 首段排除 accountFile/"
+hasnt 'COPY[[:space:]]+[^[:space:]]*accountFile' Dockerfile "Dockerfile 不 COPY accountFile"
+hasnt 'accountFile' compose.yaml "compose.yaml 不引用 accountFile"
+# 整目录 COPY 检测：任何源为 `.` / `./` / `..` / 通配的 COPY 都拒绝（含 `COPY . .` / `COPY ./ ./`）
+whole_dir_copy=0
+while IFS= read -r line; do
+    # shellcheck disable=SC2206
+    toks=($line)
+    kw="$(printf '%s' "${toks[0]:-}" | tr '[:lower:]' '[:upper:]')"
+    [ "$kw" = "COPY" ] || continue
+    i=1
+    while [ "$i" -lt "${#toks[@]}" ]; do
+        case "${toks[$i]}" in --*) i=$((i + 1)) ;; *) break ;; esac
+    done
+    last=$(( ${#toks[@]} - 1 ))
+    if [ "$i" -ge "$last" ]; then whole_dir_copy=1; break; fi
+    while [ "$i" -lt "$last" ]; do
+        src="${toks[$i]%/}"
+        src="${src%/.}"
+        case "$src" in
+            '' | '.' | '..' | *'*' | *'?' | *'[') whole_dir_copy=1; break 2 ;;
+        esac
+        i=$((i + 1))
+    done
+done < Dockerfile
+if [ "$whole_dir_copy" -eq 0 ]; then
+    pass "Dockerfile 无 COPY 整目录（. / ./ / 通配）"
+else
+    bad "Dockerfile 含 COPY 整目录（如 COPY . . / COPY ./ ./）"
+fi
+
+printf '\n== Dockerfile ==\n'
+has '^FROM python:3\.12-slim-bookworm' Dockerfile "基础镜像 python:3.12-slim-bookworm"
+has 'useradd --uid "\$\{APP_UID\}"' Dockerfile "创建固定 UID 用户（10001）"
+has 'ARG APP_UID=10001' Dockerfile "默认 app UID 10001"
+has 'util-linux' Dockerfile "安装 setpriv 所在的最小包 util-linux"
+has '^EXPOSE 8080$' Dockerfile "仅 EXPOSE 8080"
+has 'setpriv' scripts/entrypoint.sh "入口脚本使用 setpriv 降权"
+hasnt 'npm|yarn|nodejs|from[[:space:]]+node' Dockerfile "Dockerfile 不引入 Node"
+hasnt 'chromium|chrome|playwright|puppeteer|selenium' Dockerfile "Dockerfile 不引入浏览器"
+has 'apt-get install -y --no-install-recommends util-linux' Dockerfile "仅安装 util-linux（无其他包）"
+has '--workers", "1"' Dockerfile "uvicorn 单 worker"
+has '--proxy-headers' Dockerfile "保留 proxy headers（不信任任意来源）"
+hasnt 'forwarded-allow-ips' Dockerfile "Dockerfile 不含 forwarded-allow-ips *（不信任任意转发来源）"
+
+printf '\n== 启动密钥 fail-fast ==\n'
+has 'load_key' app/bootstrap.py "bootstrap 在 ensure 后校验密钥"
+has '密钥校验失败' app/bootstrap.py "校验失败转为 BootstrapError（消息不含密钥）"
+has 'allow_non_posix' app/bootstrap.py "bootstrap 提供显式测试放宽参数"
+hasnt 'allow_non_posix' app/main.py "main 绝不传 allow_non_posix"
+
+printf '\n== app/main.py 禁用面 ==\n'
+has 'docs_url=None' app/main.py "docs_url 关闭"
+has 'redoc_url=None' app/main.py "redoc_url 关闭"
+has 'openapi_url=None' app/main.py "openapi_url 关闭"
+hasnt '@[A-Za-z_][A-Za-z0-9_]*\.(get|post|put|patch|delete|head|options)\(' app/main.py "main 不含路由装饰器"
+hasnt 'APIRouter|add_api_route|include_router|add_route' app/main.py "main 不注册路由/APIRouter"
+
+printf '\n== 只读路径最小静态约束 ==\n'
+has 'read_only=True' app/readiness.py "readiness 显式走只读路径"
+has 'read_only: bool = False' app/migrate.py "migrate 提供 read_only 开关"
+has 'schema_table_exists' app/migrate.py "migrate 只读判断 schema_migrations（不建表）"
+has 'def read_only_uri' app/db.py "db 提供百分号编码的只读 URI"
+has 'mode=ro' app/db.py "只读连接使用 mode=ro"
+hasnt 'f"file:\{path\.as_posix\(\)\}\?mode=ro"' app/db.py "不直接拼接未编码的只读 URI"
+
+printf '\n== compose.yaml ==\n'
+app_block="$(awk '/^  app:/{f=1;next} f&&/^  [A-Za-z0-9_-]+:/{f=0} f' compose.yaml)"
+caddy_block="$(awk '/^  caddy:/{f=1;next} f&&/^  [A-Za-z0-9_-]+:/{f=0} f' compose.yaml)"
+
+if printf '%s\n' "$app_block" | grep -Eq '^    ports:'; then
+    bad "app 不得发布宿主端口（禁止 ports:）"
+else
+    pass "app 无 ports:"
+fi
+if printf '%s\n' "$app_block" | grep -Eq '^      - "8080"'; then
+    pass "app 仅 expose 8080"
+else
+    bad "app 缺少 expose 8080"
+fi
+if printf '%s\n' "$caddy_block" | grep -Eq '"80:80"'; then pass "caddy 公布 80"; else bad "caddy 未公布 80"; fi
+if printf '%s\n' "$caddy_block" | grep -Eq '"443:443"'; then pass "caddy 公布 443"; else bad "caddy 未公布 443"; fi
+has 'restart: unless-stopped' compose.yaml "restart: unless-stopped"
+has 'mem_limit:' compose.yaml "配置内存限制"
+has 'driver: json-file' compose.yaml "json-file 日志驱动"
+has 'max-size:' compose.yaml "日志轮转 max-size"
+has 'max-file:' compose.yaml "日志轮转 max-file"
+net_of() { # block
+    printf '%s\n' "$1" | awk '/^    networks:/{f=1;next} f&&/^    [A-Za-z]/{f=0} f'
+}
+app_nets="$(net_of "$app_block")"
+caddy_nets="$(net_of "$caddy_block")"
+egress_block="$(awk '/^  egress:/{f=1;next} f&&/^  [A-Za-z0-9_-]+:/{f=0} f' compose.yaml)"
+
+if printf '%s\n' "$app_nets" | grep -Eq '^[[:space:]]*-[[:space:]]*internal$'; then
+    pass "app 接入 internal 网络"
+else
+    bad "app 未接入 internal 网络"
+fi
+if printf '%s\n' "$app_nets" | grep -Eq '^[[:space:]]*-[[:space:]]*egress$'; then
+    pass "app 接入 egress 网络（仅出站）"
+else
+    bad "app 未接入 egress 网络"
+fi
+if printf '%s\n' "$caddy_nets" | grep -Eq '^[[:space:]]*-[[:space:]]*edge$' \
+    && printf '%s\n' "$caddy_nets" | grep -Eq '^[[:space:]]*-[[:space:]]*internal$'; then
+    pass "caddy 仅接入 edge + internal"
+else
+    bad "caddy 网络应为 edge + internal"
+fi
+if printf '%s\n' "$caddy_nets" | grep -Eq '^[[:space:]]*-[[:space:]]*egress$'; then
+    bad "caddy 不得接入 egress"
+else
+    pass "caddy 不接入 egress"
+fi
+if printf '%s\n' "$egress_block" | grep -Eq 'internal:[[:space:]]*true'; then
+    bad "egress 网络不得为 internal（需上游直连出站）"
+else
+    pass "egress 为非 internal 出站网络"
+fi
+if printf '%s\n' "$app_block" | grep -Eq 'RESULT_MAX_BYTES:[[:space:]]*\$\{RESULT_MAX_BYTES:-8388608\}'; then
+    pass "app 显式传入 RESULT_MAX_BYTES（默认 8388608）"
+else
+    bad "app 缺少 RESULT_MAX_BYTES 环境变量"
+fi
+
+has '^  internal:' compose.yaml "internal 网络"
+has '^  edge:' compose.yaml "edge 网络"
+has '^  egress:' compose.yaml "egress 网络"
+hasnt '^secrets:' compose.yaml "无 Compose secrets 段"
+hasnt 'image:.*latest' compose.yaml "镜像 tag 不含 latest"
+
+volume_names="$(awk '/^volumes:/{f=1;next} f&&/^[^[:space:]]/{f=0} f&&/^  [A-Za-z0-9_-]+:/{gsub(":","",$1); print $1}' compose.yaml)"
+for v in chatgpt2api_db chatgpt2api_media chatgpt2api_config \
+         chatgpt2api_secrets chatgpt2api_backup caddy_data caddy_config; do
+    if printf '%s\n' "$volume_names" | grep -qx "$v"; then pass "具名卷存在：$v"; else bad "缺少具名卷：$v"; fi
+done
+vol_count="$(printf '%s\n' "$volume_names" | grep -c .)"
+if [ "$vol_count" -eq 7 ]; then pass "具名卷共 7 个"; else bad "具名卷数量为 $vol_count（应为 7）"; fi
+
+printf '\n== Caddyfile ==\n'
+has 'reverse_proxy app:8080' deploy/Caddyfile "反代唯一上游 app:8080"
+has 'MAX_BODY_BYTES' deploy/Caddyfile "请求体上限使用 MAX_BODY_BYTES"
+has 'request_body' deploy/Caddyfile "启用 request_body 上限"
+has '\{\$DOMAIN\}' deploy/Caddyfile "域名使用环境占位"
+hasnt '^[[:space:]]*log[[:space:]]*\{' deploy/Caddyfile "无 access log 段"
+hasnt 'healthz|health' deploy/Caddyfile "无 healthz/健康探测特例"
+hasnt 'admin[[:space:]]+:[0-9]' deploy/Caddyfile "未开放 admin API 端口"
+
+printf '\n== .env.example ==\n'
+hasnt '(sk-|ghp_|BEGIN [A-Z ]*PRIVATE KEY|password[[:space:]]*=[[:space:]]*[^[:space:]]+)' .env.example ".env.example 不含密钥/口令类值"
+has 'MAX_BODY_BYTES=' .env.example "含非敏感占位 MAX_BODY_BYTES"
+has '^RESULT_MAX_BYTES=8388608$' .env.example "含非敏感默认 RESULT_MAX_BYTES=8388608"
+
+printf '\n== RESULT_MAX_BYTES 贯通（compose → app 配置）==\n'
+exists app/config.py
+has 'DEFAULT_RESULT_MAX_BYTES[[:space:]]*=[[:space:]]*8_388_608' app/config.py "config 默认值 8388608"
+has 'RESULT_MAX_BYTES' app/config.py "config 读取 RESULT_MAX_BYTES"
+
+printf '\n== entrypoint 脱敏 ==\n'
+has '^umask 077$' scripts/entrypoint.sh "入口脚本 umask 077"
+hasnt '^[[:space:]]*(cat|ls|tree|find[[:space:]].*-print)[[:space:]]' scripts/entrypoint.sh "入口脚本不打印文件内容/列表"
+hasnt 'printenv|env[[:space:]]*$' scripts/entrypoint.sh "入口脚本不 dump 环境变量"
+hasnt 'chown[[:space:]]+-R' scripts/entrypoint.sh "入口脚本不对大媒体卷递归 chown"
+hasnt 'chmod[[:space:]]+0?440' scripts/entrypoint.sh "入口脚本不设 0440 组读模式"
+
+printf '\n== 禁用面（仅本阶段文件）==\n'
+SCAN_FILES=(
+    pyproject.toml Dockerfile compose.yaml .env.example
+    deploy/Caddyfile scripts/entrypoint.sh
+)
+for f in "${SCAN_FILES[@]}"; do
+    if grep -Eqi 'healthz|react|next\.js|node_modules' "$f"; then
+        bad "$f 含禁用技术/端点关键词"
+    else
+        pass "$f 无 healthz/React/Node 相关关键词"
+    fi
+done
+
+printf '\n'
+if [ "$fail" -eq 0 ]; then
+    printf 'PHASE0-STATIC-CHECKS: PASS\n'
+    exit 0
+fi
+printf 'PHASE0-STATIC-CHECKS: FAIL (%d)\n' "$fail"
+exit 1
