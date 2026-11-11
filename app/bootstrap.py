@@ -5,9 +5,9 @@
 校验失败立即阻止启动，且先于打开数据库。
 失败时抛出的异常消息只含路径名/规则，绝不含密钥内容。
 
-迁移完成后（安全时点）接入一次导入暂存清理 ``LocalImportStaging.purge()``：
-清理失败即 ``BootstrapError``，不静默启动。本阶段**没有**定时后台任务，
-清理时机只有“启动一次 + 每次暂存前”。
+迁移完成后（安全时点）依次接入一次 OAuth 会话安全 purge 与导入暂存清理
+``LocalImportStaging.purge()``：任一失败即 ``BootstrapError``，不静默启动。
+本阶段**没有** OAuth/导入定时后台任务，清理时机只有“启动一次 +（导入）每次暂存前”。
 
 ``allow_non_posix=True`` 仅为本机（Windows）fake-data 单测显式放宽非 POSIX 主机
 的权限校验；``app.main`` 绝不传入该参数，生产不存在静默放宽路径。
@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +25,8 @@ from app.config import Paths
 from app.imports.models import ImportFailure
 from app.imports.staging import LocalImportStaging
 from app.logging import get_logger
+from app.oauth import repository as oauth_repository
+from app.oauth.models import utc_now as oauth_utc_now
 from app.security import aead as field_crypto
 from app.security import keys as key_files
 
@@ -110,6 +113,14 @@ def bootstrap(
     try:
         applied = migrate.run_migrations(conn)
         current = migrate.state(conn).current_version
+        # 迁移完成后清理一次过期/已消费 OAuth 会话（无需 OAuth 已配置）。
+        # 本阶段仍无 OAuth 后台调度；失败一律 fail-fast 阻止启动。
+        try:
+            oauth_repository.purge_sessions(conn, now=oauth_utc_now())
+        except sqlite3.Error:
+            raise BootstrapError(
+                "OAuth 会话清理失败：无法完成启动前的过期会话清理"
+            ) from None
     except migrate.MigrationError as exc:
         raise BootstrapError(str(exc)) from None
     finally:

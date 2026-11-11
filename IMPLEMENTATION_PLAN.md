@@ -1,6 +1,8 @@
 # chatgpt2api-lite 实施计划（冻结指导文档）
 
-> 状态：**v1.10 已冻结**。本文档是后续开发的唯一实施基线；任何偏离（新增端点、新增功能、放宽安全约束、扩大范围）必须由 Master 显式批准，并先升版本、再改代码。
+> 状态：**v1.12 已冻结**。本文档是后续开发的唯一实施基线；任何偏离（新增端点、新增功能、放宽安全约束、扩大范围）必须由 Master 显式批准，并先升版本、再改代码。
+> v1.12 变更：按独立审查修正 OAuth 错误归一化——①`app/oauth/parser.py` 对 `urlsplit` 的 `ValueError`（含畸形 IPv6）统一转固定 `OAuthError(INVALID_CALLBACK)`，覆盖 callback URL 与 configured redirect URI 解析，不回显原始异常/URL；②`app/config.py` OAuth URL 解析同样将 `ValueError` 统一转 `OAuthConfigError`（`enabled_for` 直接调用与 `from_environment` 路径），错误文本只含变量名与固定规则、不回显输入；③新增 fake-only 回归测试覆盖畸形 IPv6 callback、redirect/endpoint（direct `enabled_for` 与 `from_environment`）均无裸 `ValueError`/原始 URL 泄露；④将原先过宽的“disabled 零 DB 写入”修正为精确语义：OAuth `start`/`complete` disabled 时不写 OAuth 会话或账号；bootstrap 仍可独立 purge 已有过期会话。业务范围未变。
+> v1.11 变更：Phase 3 **OAuth 安全骨架**（skeleton only）——①新增 `OAuthSettings`（显式 `client_id`/`redirect_uri`/授权端点/token 端点/可选 scope/TTL 600s[60..1800]/max_sessions 8[1..32]）；全部 URL 仅 https、无 fragment/userinfo，redirect URI 不得带 query/fragment；**不推导/不猜测**任何端点；缺配置→`not_configured`、部分/非法→`invalid_config`，均自动禁用且不让 APP 主启动失败；不含/不读取 `client_secret`。②新增 forward-only `0003_oauth_sessions.sql`：只存 32hex session id、state/admin subject/redirect URI 的域隔离 HMAC、PKCE verifier 的 AEAD 密文与时间/消费字段；未消费必须 verifier 完整，消费后 verifier 全部 NULL；state_hash partial unique + expires/consumed 索引。③新增无 HTTP/网络的 `app/oauth` 包：`start` 生成 state + PKCE(S256) 并写入 hash/密文，返回隐藏授权 URL 的 `OAuthStartView`；`complete` 严格解析完整 callback URL（https、scheme/host/port/path 严格一致、拒绝 fragment/重复/未知参数、error 固定码、≤4096 字节）或 raw code（必须绑定当前管理员 session，`state_verified=False`）；消费用条件 UPDATE 保证仅一次成功并清空 verifier，成功码固定 `validated_no_exchange`。④OAuth disabled 时 start/complete 返回固定 `oauth_disabled`，不写 OAuth 会话或账号；bootstrap 仍可独立 purge 已有过期会话（失败 fail-fast，不依赖 OAuth 已配置）。⑤**本阶段无生产 exchanger、无 token 兑换、无账号/凭据写入、无 HTTP/API/admin 路由、无窗口控制、无 MFA/验证码/邮箱自动化、无 OAuth 参数猜测**；`pending_manual_oauth` 仅保留既有状态机，真实 refresh 分类/账号恢复留待有官方上游能力的未来阶段。⑥新增 fake-data 测试覆盖 config/schema/start/complete/parser/TTL/一次性/并发 claim/purge/上限/repr/错误/DB 无明文/包边界；Phase 0–2 测试继续通过。业务范围未变。
 > v1.10 变更：按独立审查修复 Phase 2 导入核心的安全与生命周期缺口——①Master 定格 imports 暂存目录**总容量硬上限 32 MiB**（单文件仍 8 MiB、TTL 1 小时、深度 4、候选 1000；均只允许调小），`stage` 前清理过期普通文件并保证“现有 + 本次”不超限，超限安全失败且删除半成品；②清理时机固定为“bootstrap 启动一次 + 每次暂存前”，**本阶段无定时后台任务**（不声称已实现定时调度），启动清理失败 fail-fast 阻止启动；③`read` 遇已过 TTL 的文件先删除再返回固定 `staged_not_found`；④`stage` 对 `BaseException`（含取消/中断）一律先删半成品：`KeyboardInterrupt`/`SystemExit`/`asyncio.CancelledError` 原样传播，其余异常映射固定 `staged_io_error`；⑤`confirm`/`confirm_staged`/`cancel_staged` 必须由调用者显式传入 `confirmation_token`，用 `hmac.compare_digest` 恒定时间比较“调用者 token / `PreparedImport` token / 由私有绑定重算的 token”，验证不通过**不删文件、不入库**；⑥已验证的暂存确认在**DB 整批创建之前**删除暂存明文（成功/DB 失败/异常均不留明文），删除失败则不进入 DB 写入并返回固定 `staged_delete_failed`；上游账户返回形状不符契约时返回固定 `commit_contract_error`（**不误称未写入**）；⑦`prepare_staged` 的 kind/mode 解析等全部异常均在删除保护内；预览阶段账户层/密码器异常固定为 `preview_failed`；⑧TXT 规则写明“忽略空行、行首尾空白会 trim、内部空白令 token 无效”；非 mapping `credentials`/同容器别名覆盖的丢弃计数更准确（仍不保留值、不扩白名单）；⑨确认令牌在 Phase 2 只存在于进程内准备对象 + 未来 HTTP 会话层使用，**当前无外部端点**；`PreparedImport` 构造格式检查不等于安全性，真正安全性来自 HMAC。业务范围未变。
 > v1.9 变更：Phase 2 完成「受限解析/暂存 → 预览 → 整批原子确认入库」子阶段——①Master 定格上限 **8 MiB / 4 层容器 / 1000 候选**，超限为硬错误（不截断、不静默丢弃）；②extractor 同一对象既是候选又含已知封套时**保留候选并继续仅遍历 `accounts`/`items`/`data`**，未知键仍绝不扫描；③预览三态 `valid`/`duplicate`/`invalid`，重复依据只回固定安全码（account_id/jwt_sub/email/batch），**只显示按固定优先级首次命中**、不承诺列出全部依据；④`AccountService` 新增只读 `find_duplicate_basis`/`preview_duplicate_bases` 与整批原子 `create_accounts`（外层 `BEGIN IMMEDIATE`、内层唯一 `SAVEPOINT`，**同一事务先预检 DB 重复 + 批内重复再创建**，任一重复/约束/加密失败整批回滚）；⑤新增 `app/imports/service.py`（`ImportService`：HMAC 绑定 + 确认令牌、确认时重校验绑定后调用整批原子接口，DB 新重复/绑定不符/写失败统一固定安全错误并提示重新预览）；⑥暂存文件在确认/取消/解析或确认异常时一律删除，纯内存预览不触碰文件；⑦五种导入格式（CPA / Sub2API / 通用 JSON / txt / Session·Codex，对应六种 `source_type`）共用同一白名单 extractor+adapter；核心字段严格白名单、可选元数据只丢弃并计入告警/丢弃计数；⑧**无 HTTP 路由、无 `import_sessions` 持久化、无服务端会话状态、无网络调用**；导入公开对象/异常/日志不含候选、token、email、路径或原始 JSON。业务范围未变。
 > v1.8 变更：按独立审查修正 Phase 1 账户层——①`accounts.id` 明确 `TEXT PRIMARY KEY NOT NULL`（32 位小写 hex CHECK 不变）；②JWT `sub` 只从 `access_token` 本地无验签解析，`AccountCandidate` 删除可写 `jwt_sub`，不接受导入候选声称字段；③`AccountService` 外层事务用 `BEGIN IMMEDIATE`，已有事务时用唯一 `SAVEPOINT`，嵌套安全；④只把 accounts 去重列的唯一约束映射为 `DuplicateAccount`，其他 CHECK/FK/NOT NULL/UNIQUE 统一安全 `AccountError`；⑤构造服务时断言 `PRAGMA foreign_keys=ON`；⑥`sealed_digest` 先从 AES 主密钥以独立域标签派生 HMAC 子密钥再计算，且明确 Phase 1 仅单 `key_version=1`、无 keyring/轮换；⑦bootstrap 在密钥校验后、打开 DB 前 fail-fast 检查 AES-GCM 后端；⑧导入契约修正为 V1 只落 credentials/account_id/email/plan_type/disabled，其余字段显式丢弃并只计数；`AccountCandidate.disabled` 仅接受真正 bool；⑨状态图改写为实际冻结状态机，预览只承诺按优先级首次命中的重复依据。
@@ -321,11 +323,13 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 
 **正式前置条件**：仅使用官方允许的 OAuth/PKCE `client_id` 与 `redirect_uri`。若它们不可配置或官方流不适用，**禁用 OAuth 标签**，不伪造、不猜测任何 OAuth 参数；管理员退回到已授权的 Token / Session / Codex / 账号 JSON 本地导入。
 
-1. 管理员在弹窗点「开始授权」→ 服务端创建 OAuth 会话：生成 `state` + PKCE，短 TTL（默认 10 分钟，可配），仅存服务端（内存或短期表）。
-2. 返回**官方授权 URL**，前端 `window.open` 打开官方窗口。
+**本阶段（v1.11）实现状态：OAuth skeleton only。** 已落地可测试的本地会话内核（start/complete）、`oauth_sessions` 短期表与启动 purge，但**未接任何真实未授权 OAuth 端点、未实现 token 兑换器、未写账号/凭据、无 HTTP/API/admin 路由、无前端弹窗/窗口控制**。未显式配置官方允许的 client_id/redirect URI/端点时 OAuth 自动禁用；成功码 `validated_no_exchange` **不表示**已获得 token。下列第 5 步的“兑换 token → 加密入库”属于未来需官方授权后才能启用的能力。
+
+1. 管理员在弹窗点「开始授权」→ 服务端创建 OAuth 会话：生成 `state` + PKCE，短 TTL（默认 10 分钟，可配），仅存服务端（内存或短期表）。**v1.11 已实现**：TTL 默认 600s、范围 60..1800；state 以域隔离 HMAC 入库，verifier 以 AEAD 密文入库。
+2. 返回**官方授权 URL**，前端 `window.open` 打开官方窗口。（未来 UI；当前骨架无窗口控制，只返回隐藏 `repr` 的安全视图。）
 3. 管理员在官方页面完成**任何**登录/MFA/验证（本项目不参与）。
 4. 管理员把浏览器最终回调 URL（或其中的 raw `code`）**手工粘贴**回原弹窗。
-5. 若粘贴完整 callback URL：校验 `state` 与会话有效期；若仅有 raw `code`：只能绑定已认证管理员当前的**一次性本地会话**，**不能**声称可从 raw code 校验 `state`。校验通过后用 `code` + PKCE 兑换 token → 字段级加密入库 → 会话置为已消费并删除敏感临时数据。
+5. 若粘贴完整 callback URL：校验 `state` 与会话有效期；若仅有 raw `code`：只能绑定已认证管理员当前的**一次性本地会话**，**不能**声称可从 raw code 校验 `state`。**v1.11 只做本地校验与一次性消费并清空 verifier，不执行 token 兑换、不写账号/凭据**；未来获得官方允许的端点后，才在独立子阶段实现兑换与加密入库。
 6. 前端展示导入结果（成功/失败原因），关闭弹窗。
 
 硬性约束：
@@ -588,13 +592,15 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 | `images` | `id`、`account_id`、`size`、`format`、`bytes`、`sha256`、`path`、`created_at`、`expires_at`（NULL=永久）、`deleted_at` |
 | `settings` | `key`、`value_json`、`updated_at` |
 | `api_keys` | `id`、`name`、`key_hash`、`prefix`、`created_at`、`last_used_at`、`revoked_at` |
-| `oauth_sessions` | `id`、`state_hash`、`pkce_verifier_ciphertext`、`created_at`、`expires_at`、`consumed_at` |
+| `oauth_sessions` | `id`、`state_hash`、`admin_subject_hash`、`redirect_uri_hash`、`verifier_key_version`、`verifier_nonce`、`verifier_ciphertext`、`created_at`、`expires_at`、`consumed_at`、`consumed_mode`、`outcome_code` |
 | `import_sessions` | `id`、`kind`、`status`、`counts_json`、`created_at`、`expires_at` |
 | `audit_log` | `id`、`actor`、`action`、`target_ref`、`ip`、`created_at`（无敏感值） |
 
 约束：`accounts.account_id`、`email_hash` 建唯一/普通索引用于去重；`images.expires_at` 建索引用于清理。
 
-Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_log`：`accounts.id` 为 `TEXT PRIMARY KEY NOT NULL` 的 32 位小写十六进制 UUID（NULL 由纯 SQLite 拒绝）；`disabled` 为 `status='disabled'` 的镜像列（双向 CHECK）；`account_id`/`jwt_sub`/`email_hash` 各建 `WHERE ... IS NOT NULL` 的 partial unique index；`account_secrets` 仅允许 `access_token`/`refresh_token`/`id_token`/`email`/`password`，行内含 `key_version` + 12 字节 nonce + ≥16 字节 ciphertext，FK `ON DELETE CASCADE`；`audit_log` 无外键、无 detail/free-text 列，删除账号后仍保留本地 `target_ref`。`images` / `api_keys` / `oauth_sessions` / `import_sessions` 仍属后续阶段，Phase 1 不创建。
+Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_log`：`accounts.id` 为 `TEXT PRIMARY KEY NOT NULL` 的 32 位小写十六进制 UUID（NULL 由纯 SQLite 拒绝）；`disabled` 为 `status='disabled'` 的镜像列（双向 CHECK）；`account_id`/`jwt_sub`/`email_hash` 各建 `WHERE ... IS NOT NULL` 的 partial unique index；`account_secrets` 仅允许 `access_token`/`refresh_token`/`id_token`/`email`/`password`，行内含 `key_version` + 12 字节 nonce + ≥16 字节 ciphertext，FK `ON DELETE CASCADE`；`audit_log` 无外键、无 detail/free-text 列，删除账号后仍保留本地 `target_ref`。
+
+Phase 3（v1.11）已落地 `oauth_sessions`（forward-only `0003`）：`id` 为 32 位小写 hex 主键；`state_hash`/`admin_subject_hash`/`redirect_uri_hash` 均为 64 hex；PKCE verifier 只以 `verifier_key_version` + 12 字节 `verifier_nonce` + ≥16 字节 `verifier_ciphertext` 保存；CHECK 保证未消费行 verifier 完整且消费字段全 NULL、已消费行 verifier 全部 NULL 且 `consumed_mode` 仅 callback/raw_code、`outcome_code` 为小写安全码；`state_hash` partial unique，`expires_at`/`consumed_at` 建索引。**表中没有 state/raw code/callback URL/token/client_secret 明文列。** `images` / `api_keys` / `import_sessions` 仍属后续阶段，Phase 3 不创建。
 
 ---
 
@@ -608,7 +614,7 @@ Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_l
 4. **队列**：默认容量、默认最大等待、`Retry-After` 默认值。
 5. **保留策略、备份与水位**：默认保留天数、磁盘水位阈值默认值、清理频率、备份保留份数（K）；同一升级快照的 DB + 媒体 + manifest 组成与恢复校验。
 6. **导入**：默认单文件大小、单次条数上限；候选提取器的最大容器遍历深度与最大候选数上限**已于 v1.9 定格（8 MiB / 4 层 / 1000 候选）**，imports 目录总容量**已于 v1.10 定格 32 MiB（只允许调小）**；`txt token` 行的确切格式已定为“每行一个非空凭据字符串：**忽略空行、行首尾空白会 trim，内部空白令 token 无效**”（空行只计入 skipped，不产生候选）；`Session JSON` / `Codex JSON` 的确切 schema、JWT 中 `sub` 缺失时的降级路径仍待核实（当前缺 `sub` 即降级为“无 sub 身份”，不影响导入）。
-7. **OAuth（正式前置条件）**：仅使用官方允许的 OAuth/PKCE `client_id` 与 `redirect_uri`；需核实官方授权 URL、PKCE 参数、回调 URL 的解析方式（`code` + `state` 是否总在查询串）、`state` TTL、刷新失败分类映射。若它们不可配置或官方流不适用，禁用 OAuth 标签并退回本地导入，不伪造/猜测参数；完整 callback URL 可校验 `state`，仅 raw code 时只能绑定已认证管理员的一次性本地会话，不能声称可校验 `state`。
+7. **OAuth（正式前置条件）**：仅使用官方允许的 OAuth/PKCE `client_id` 与 `redirect_uri`；需核实官方授权 URL、PKCE 参数、回调 URL 的解析方式（`code` + `state` 是否总在查询串）、`state` TTL、刷新失败分类映射。若它们不可配置或官方流不适用，禁用 OAuth 标签并退回本地导入，不伪造/猜测参数；完整 callback URL 可校验 `state`，仅 raw code 时只能绑定已认证管理员的一次性本地会话，不能声称可校验 `state`。**v1.11 已落地安全骨架（start/complete、0003 表、启动 purge），但没有任何真实端点调用/token 兑换/账号写入；未来启用兑换仍须先取得官方允许的 client_id/redirect URI/端点，并另立子阶段实现与验收。**
 8. **额度/恢复时间**：字段来源与计算方式、时区与精度。
 9. **部署**：镜像仓库名与最终固定 tag/digest、CI 平台与 multiarch 构建方式、域名与 TLS 配置的注入方式（由部署者提供，不入库）；app/Caddy 内存限制、Docker 日志轮转 `max-size`/`max-file` 默认值；必填 `public_base_url` 与 Caddy 域名/TLS 的一致性。
 10. **管理员初始化**：初始密码的交付方式（文件路径 + 首次登录强制修改）在部署文档中的表述。
@@ -644,7 +650,7 @@ Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_l
 - 状态机冻结边：active→quota_exhausted/pending_manual_oauth/disabled/error；quota_exhausted→active/pending_manual_oauth/disabled/error；pending_manual_oauth→active/disabled/error；error→active/quota_exhausted/pending_manual_oauth/disabled；disabled→active；同态 no-op（无写入/无审计），非法迁移不写。
 - 审计：actor 仅 `admin/system`，action 仅 `account.create` / `account.credentials.update` / `account.status.change` / `account.refresh.apply` / `account.refresh.request` / `account.delete`，`target_ref` 仅本地 32 hex UUID，`ip` 可选 ≤45；严禁 email/token/hash/cipher/nonce/请求体/自由错误原因入库。
 - **验收（本机已执行）**：DB 中无明文凭据（假密码器边界 + 全库文件扫描）、跨账号/跨字段 AAD 失败（假密码器）、禁用/启用与全部合法/非法状态迁移、去重优先级与 email 规范化、JWT sub 不可由候选提供/覆盖、嵌套 SAVEPOINT 回滚不影响外层、IntegrityError 安全映射、`PRAGMA foreign_keys=ON` 断言、`id` NOT NULL、`sealed_digest` 子密钥语义、bootstrap 后端缺失 fail-fast（patch）、手动刷新零网络且仅审计、删除后 secret 级联删除而 audit 保留、审计白名单、`app/accounts` 无 HTTP/网络 import。**真实 AES-256-GCM 往返与跨 AAD/跨 key_version 用例已编写但因本机缺 `cryptography` 跳过**，未声称已实测（见 memory）。
-- **未实施（仍属后续阶段）**：导入的 HTTP/API/admin 路由与上传 UI、显式“更新已有凭据”、OAuth、上游网络调用、图片/队列；本阶段不新增任何 API/admin 路由（Phase 2 解析/暂存/预览/整批确认已在 v1.9 补齐，并在 v1.10 按独立审查修复暂存总容量/清理时机/确认令牌绑定/异常清理，见下）。
+- **未实施（仍属后续阶段）**：导入的 HTTP/API/admin 路由与上传 UI、显式“更新已有凭据”、OAuth 的 token 兑换/账号写入/HTTP 路由（v1.11 只落地安全骨架）、上游网络调用、图片/队列；本阶段不新增任何 API/admin 路由（Phase 2 解析/暂存/预览/整批确认已在 v1.9 补齐，并在 v1.10 按独立审查修复暂存总容量/清理时机/确认令牌绑定/异常清理；Phase 3 OAuth 安全骨架见下）。
 
 ### Phase 2 — 导入（本地文件）（v1.10：解析/暂存/预览/整批确认已实施）
 
@@ -661,11 +667,16 @@ Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_l
   - 验收（已在本机 fake-data 执行）：解析/预览/确认全链路；DB 重复与批内重复优先级；`selected_indexes` 合法性与全批回滚（竞争重复、第二条写异常、加密异常）；token/binding/候选篡改拒绝；无/错 token 不删文件、正确 token 先删暂存再入库、删失败不写库；暂存总量/TTL read 删除/BaseException 清理/启动 purge；公开 repr/异常/日志/DB 文件无敏感明文；无 HTTP/网络 import；
 - **待实施（后续阶段，不在本次子阶段）**：上传 UI/管理面与 API 路由、设置项里的上限可配、**定时清理调度**（当前仅启动 + 每次暂存前）、**显式“更新已有凭据”**（需二次确认）、批次内 `pending_manual_oauth` 等后续状态流转。
 
-### Phase 3 — OAuth 与待人工状态
+### Phase 3 — OAuth 与待人工状态（v1.11：安全骨架已实施）
 
-- OAuth 会话（state/PKCE/TTL）、官方 URL 生成、手工粘贴回调兑换、加密入库；仅在官方允许的 `client_id` / `redirect_uri` 可配置时启用，否则禁用 OAuth 标签并退回本地导入；
-- 无回调路由、无弹窗读取、无自动化验证；refresh 遇挑战 → `pending_manual_oauth` + 退避；完整 callback URL 可校验 `state`，仅 raw code 时只绑定已认证管理员的一次性会话；
-- **验收**：TTL 过期与重复消费被拒；失败原因可展示；确认代码中不存在验证码/MFA/邮件自动化路径；无 OAuth 参数猜测或伪造。
+- **已实施（skeleton only）**：
+  - `OAuthSettings`（`app/config.py`）：显式 `client_id`/`redirect_uri`/`authorization_endpoint`/`token_endpoint`/可选 scope/TTL 600s[60..1800]/max_sessions 8[1..32]；URL 仅 https、无 fragment/userinfo，redirect URI 不得带 query/fragment；仅读 `OAUTH_*` 非秘密变量，**无 `client_secret`**；缺配置→`not_configured`、部分/非法→`invalid_config`，均禁用且不让主启动失败；不从 `PUBLIC_BASE_URL` 或任何默认值推导端点。
+  - `0003_oauth_sessions.sql`：只存 32hex id、state/admin subject/redirect URI 的域隔离 HMAC、verifier AEAD 封装与时间/消费字段；未消费 verifier 完整，消费后 verifier 全 NULL；state_hash partial unique + expires/consumed 索引。
+  - `app/oauth`（models/parser/pkce/repository/service，**无 HTTP/网络/日志**）：`start(admin_subject)` 生成安全随机 state + PKCE(S256)，state/admin/redirect 用 `FieldCipher.sealed_digest` 域隔离 hash，verifier 以 AAD(`oauth_session`,`<session_id>`,`pkce_verifier`) 加密入库；返回隐藏授权 URL 的 `OAuthStartView`；start 前 purge 过期/已消费并严格限制 max_sessions；bootstrap 迁移后调用一次无配置依赖的 purge（失败 fail-fast）。
+  - `complete(admin_subject, pasted, session_id=...)`：完整 callback URL 必须 https、scheme/host/port/path 与配置 redirect URI 严格一致、拒绝 fragment/重复/未知参数、`error`→固定码、输入≤4096 字节；state hash 用 constant-time 比较；raw code 必须绑定当前管理员 session 且 `state_verified=False`；admin hash/未消费/未过期校验后以条件 UPDATE 一次性消费并清空 verifier，成功码 `validated_no_exchange`；所有错误为固定安全码。
+  - OAuth disabled 时 start/complete 返回固定 `oauth_disabled`，不写 OAuth 会话或账号；无 OAuth 配置时**不构建任何授权 URL**；bootstrap 仍可独立 purge 已有过期会话。
+- **未实施（未来阶段，需官方允许的 client_id/redirect URI/端点）**：生产 token 兑换器、账号/凭据写入、真实上游 refresh 分类与 `pending_manual_oauth` 自动转人工流程、HTTP/API/admin 路由、UI 弹窗/窗口控制；本阶段不改账号状态、不写凭据。
+- **验收（本阶段已执行 fake-data）**：TTL 过期/一次性/并发 claim 仅一个成功；错误码固定且不含 state/verifier/code；disabled 时 start/complete 不写 OAuth 会话或账号（bootstrap 的独立 purge 不计入）；无 OAuth 参数猜测；包内不存在验证码/MFA/邮件自动化路径。
 
 ### Phase 4 — 调度与 API
 
@@ -728,6 +739,7 @@ Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_l
 | 管理面会话被盗用 | 单管理员 + `Secure`/`HttpOnly`/`SameSite` + CSRF + 登录限速 |
 | 人工 OAuth 体验不顺畅 | 弹窗内清晰的分步说明与粘贴校验、明确错误原因 |
 | OAuth 前置条件不满足（无官方可用 client_id/redirect_uri） | 禁用 OAuth 标签，退回 Token/Session/Codex/账号 JSON 本地导入，不猜测参数 |
+| OAuth 骨架已实现但未接真实兑换（v1.11） | 仅本地 start/complete 校验，成功码 `validated_no_exchange`；无 token/账号写入/HTTP 路由。未来必须取得官方允许的 client_id/redirect URI/端点后另立子阶段实现 exchanger，禁止猜测或伪造参数 |
 | 只备份 SQLite 导致回滚后媒体缺失 | 同一升级快照含 DB + 媒体 + manifest；恢复后校验孤儿/缺失记录 |
 | base64 响应膨胀内存 | 单任务结果/响应字节上限 + Caddy/app 一致请求体上限 + 内存限制；超限明确报错或仅交付 URL |
 | 密钥卷被误随镜像重建 | 独立具名卷 + 固定挂载 + 绝不 `down -v`/重建；重建 app 容器后解密验收 |
@@ -745,6 +757,8 @@ Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_l
 
 | 版本 | 变更 |
 |---|---|
+| v1.12 | 独立审查修正 OAuth 错误归一化：`app/oauth/parser.py` 将 `urlsplit` 的 `ValueError`（畸形 IPv6 等）统一转为固定 `OAuthError(INVALID_CALLBACK)`，覆盖 callback URL 与 configured redirect URI；`app/config.py` 的 OAuth URL 解析统一转 `OAuthConfigError`（`enabled_for` 与 `from_environment`），均不回显原始异常/URL；新增 fake-only 回归测试；文档精确为“disabled 时 start/complete 不写 OAuth 会话或账号，bootstrap 仍可独立 purge 过期会话”。业务范围未变。 |
+| v1.11 | Phase 3 **OAuth 安全骨架**（skeleton only）：新增 `OAuthSettings`（显式配置、仅 https、无 fragment/userinfo、redirect 无 query/fragment、TTL 60..1800 默认 600、max_sessions 1..32 默认 8；缺/非法自动 disabled，不读 `client_secret`，不让主启动失败）；新增 forward-only `0003_oauth_sessions.sql`（32hex id、state/admin/redirect 的 64hex 域隔离 HMAC、PKCE verifier AEAD 封装、未消费 verifier 完整/消费后全 NULL、state_hash partial unique、expires/consumed 索引，无 state/raw code/callback/token/secret 列）；新增无 HTTP/网络的 `app/oauth`（start 生成 state+PKCE(S256)、严格 max_sessions、启动 purge；complete 严格解析 callback URL/raw code、constant-time state 比较、条件 UPDATE 一次性消费并清空 verifier、raw code `state_verified=False`、成功码 `validated_no_exchange`；disabled 时 start/complete 不写 OAuth 会话或账号（bootstrap 独立 purge 除外）；固定安全错误码）；bootstrap 迁移后一次 purge（失败 fail-fast）。**无生产 exchanger、无 token 兑换、无账号/凭据写入、无 HTTP/API/admin 路由、无窗口/MFA/验证码/邮箱自动化、无端点猜测**；`pending_manual_oauth` 仅保留状态机，真实 refresh 分类留待未来官方上游阶段。业务范围未变。 |
 | v1.0 | 初始冻结：范围、架构、API、管理面、导入、安全、留存、调度、部署、阶段与不变式 |
 | v1.1 | 按独立审查修正：媒体交付移至 `/media/images/{id}` 签名路径（非 `/v1` API 操作面）；主密钥统一为独立具名卷 `chatgpt2api_secrets`；健康探测改为容器内 exec；OAuth 增加官方 client_id/redirect_uri 前置与 raw code 限制；备份含 DB+媒体+manifest；`response_format` 未指定按模型目录默认；新增必填 `public_base_url`；补充日志轮转/内存/请求体与结果上限；临时目录与启动清理；全局保留语义；卷权限 init；`down`/快照恢复验收与版本控制门槛；txt token 自动重登说明 |
 | v1.2 | 三项非阻塞质量修订：①§10.4 升级顺序改为“先停 app → 同一静止点快照（非在线、非不一致混合备份）→ 换镜像”，§10.5 补充回滚到快照时点后新变更不合并恢复且需确认提示；②密钥文件权限统一为可执行二选一（`0400`+属主 app UID 或 `0440`+属组 app 运行组，其他用户不可读），Phase 0/6 验收同步；③明确管理面图片内容内部路由 `GET /admin/images/{id}/content`（会话 + 一次性下载令牌，与 `/media` 签名路径区分），并明确“重算历史”是唯一可将既有永久图重新纳入全局到期规则的显式操作且需二次确认 |

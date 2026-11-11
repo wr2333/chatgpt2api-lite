@@ -6,20 +6,28 @@
   并且**绝不**从请求的 ``Host``/``X-Forwarded-Host`` 头推导。
 * 所有数值型配置必须是正整数。
 * 任何错误消息只描述变量名与规则，不回显取值（避免把敏感字符串写进日志）。
+* Phase 3 的 ``OAuthSettings`` 只读取显式 ``OAUTH_*`` 非秘密配置；缺/非法一律
+  降级为 disabled，绝不从默认值或 ``PUBLIC_BASE_URL`` 推导端点，也绝不读取
+  ``client_secret``。
 """
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlsplit
 
 __all__ = [
     "ConfigError",
+    "OAuthAvailability",
+    "OAuthConfigError",
+    "OAuthSettings",
     "Paths",
     "Settings",
+    "load_oauth_settings",
     "load_paths",
     "load_settings",
     "parse_public_base_url",
@@ -31,6 +39,17 @@ DEFAULT_MAX_BODY_BYTES = 26_214_400  # 与 .env.example / compose 的默认值�
 DEFAULT_RESULT_MAX_BYTES = 8_388_608
 DEFAULT_APP_UID = 10_001
 DEFAULT_APP_GID = 10_001
+
+# OAuth 仅能在官方允许的参数显式提供时启用；这里只定义边界，不提供任何
+# 默认/猜测端点或 client_id（本文件不含 client_secret 概念）。
+OAUTH_DEFAULT_SESSION_TTL_SECONDS = 600
+OAUTH_MIN_SESSION_TTL_SECONDS = 60
+OAUTH_MAX_SESSION_TTL_SECONDS = 1_800
+OAUTH_DEFAULT_MAX_SESSIONS = 8
+OAUTH_MIN_MAX_SESSIONS = 1
+OAUTH_MAX_MAX_SESSIONS = 32
+OAUTH_MAX_CLIENT_ID_BYTES = 512
+OAUTH_MAX_SCOPE_BYTES = 1_024
 
 DB_DIRNAME = "db"
 MEDIA_DIRNAME = "media"
@@ -174,3 +193,268 @@ def load_paths(environ: Mapping[str, str] | None = None) -> Paths:
 
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     return Settings.from_environment(environ)
+
+
+class OAuthConfigError(ConfigError):
+    """OAuth 显式配置非法。消息只描述变量名/规则，不回显取值。"""
+
+
+class OAuthAvailability(str, Enum):
+    """OAuth 可用性：只有 ``enabled`` 才允许创建授权 URL/会话。"""
+
+    ENABLED = "enabled"
+    NOT_CONFIGURED = "not_configured"
+    INVALID_CONFIG = "invalid_config"
+
+
+def _oauth_text(value: object, name: str, *, max_bytes: int) -> str:
+    if not isinstance(value, str):
+        raise OAuthConfigError(f"{name} 必须是字符串")
+    text = value.strip()
+    if not text:
+        raise OAuthConfigError(f"{name} 未设置")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        raise OAuthConfigError(f"{name} 不得包含空白或控制字符")
+    if len(text.encode("utf-8")) > max_bytes:
+        raise OAuthConfigError(f"{name} 超过最大长度")
+    return text
+
+
+def _oauth_https_url(value: object, name: str, *, allow_query: bool) -> str:
+    """只接受 https、无 fragment/userinfo 的显式 URL；不回显取值。"""
+    text = _oauth_text(value, name, max_bytes=2_048)
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        # 畸形 IPv6 等解析异常统一为固定配置错误，绝不回显原始 URL。
+        raise OAuthConfigError(f"{name} URL 非法") from None
+    if parts.scheme.lower() != "https":
+        raise OAuthConfigError(f"{name} 必须是 https URL")
+    if not parts.hostname:
+        raise OAuthConfigError(f"{name} 缺少主机名")
+    if parts.username or parts.password:
+        raise OAuthConfigError(f"{name} 不得包含用户信息")
+    if parts.fragment:
+        raise OAuthConfigError(f"{name} 不得包含 fragment")
+    if not allow_query and parts.query:
+        raise OAuthConfigError(f"{name} 不得包含 query")
+    if "\\" in text:
+        raise OAuthConfigError(f"{name} 含非法字符")
+    try:
+        port = parts.port
+    except ValueError:
+        raise OAuthConfigError(f"{name} 端口非法") from None
+    if port is not None and not (0 < port < 65_536):
+        raise OAuthConfigError(f"{name} 端口非法")
+    return text
+
+
+def _oauth_scope(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise OAuthConfigError("OAUTH_SCOPE 必须是字符串")
+    text = value.strip()
+    if not text:
+        raise OAuthConfigError("OAUTH_SCOPE 不能为空")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        raise OAuthConfigError("OAUTH_SCOPE 不得包含控制字符")
+    if len(text.encode("utf-8")) > OAUTH_MAX_SCOPE_BYTES:
+        raise OAuthConfigError("OAUTH_SCOPE 超过最大长度")
+    return text
+
+
+def _oauth_int(value: object, name: str, *, minimum: int, maximum: int) -> int:
+    if type(value) is not int:
+        raise OAuthConfigError(f"{name} 必须是整数")
+    if value < minimum or value > maximum:
+        raise OAuthConfigError(f"{name} 超出允许范围")
+    return value
+
+
+def _env_required(environ: Mapping[str, str], name: str) -> str | None:
+    raw = environ.get(name)
+    if raw is None:
+        return None
+    text = raw.strip()
+    return text or None
+
+
+def _env_oauth_int(
+    environ: Mapping[str, str],
+    name: str,
+    default: int,
+    *,
+    minimum: int,
+    maximum: int,
+) -> int:
+    raw = environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    text = raw.strip()
+    if not text.isdigit():
+        raise OAuthConfigError(f"{name} 必须是整数")
+    return _oauth_int(int(text), name, minimum=minimum, maximum=maximum)
+
+
+@dataclass(frozen=True, slots=True)
+class OAuthSettings:
+    """OAuth 显式配置（无任何秘密）。
+
+    * 缺省/未完整配置时 ``availability`` 为 ``not_configured``/``invalid_config``；
+      **绝不**由默认值或 ``PUBLIC_BASE_URL`` 推导端点/重定向地址；
+    * 只有 ``enabled`` 才允许创建授权 URL 与会话；
+    * 不含 ``client_secret`` 字段，也不读取任何 secret 环境变量。
+    """
+
+    availability: OAuthAvailability = OAuthAvailability.NOT_CONFIGURED
+    client_id: str | None = None
+    redirect_uri: str | None = None
+    authorization_endpoint: str | None = None
+    token_endpoint: str | None = None
+    scope: str | None = None
+    session_ttl_seconds: int = OAUTH_DEFAULT_SESSION_TTL_SECONDS
+    max_sessions: int = OAUTH_DEFAULT_MAX_SESSIONS
+
+    def __post_init__(self) -> None:
+        availability = OAuthAvailability(self.availability)
+        object.__setattr__(self, "availability", availability)
+        _oauth_int(
+            self.session_ttl_seconds,
+            "OAUTH_SESSION_TTL_SECONDS",
+            minimum=OAUTH_MIN_SESSION_TTL_SECONDS,
+            maximum=OAUTH_MAX_SESSION_TTL_SECONDS,
+        )
+        _oauth_int(
+            self.max_sessions,
+            "OAUTH_MAX_SESSIONS",
+            minimum=OAUTH_MIN_MAX_SESSIONS,
+            maximum=OAUTH_MAX_MAX_SESSIONS,
+        )
+        if availability is OAuthAvailability.ENABLED:
+            if not all(
+                (self.client_id, self.redirect_uri, self.authorization_endpoint, self.token_endpoint)
+            ):
+                raise OAuthConfigError("OAuth 配置不完整")
+            # 直接构造也必须经过与 enabled_for 相同的 URL/长度校验。
+            _oauth_text(self.client_id, "OAUTH_CLIENT_ID", max_bytes=OAUTH_MAX_CLIENT_ID_BYTES)
+            _oauth_https_url(self.redirect_uri, "OAUTH_REDIRECT_URI", allow_query=False)
+            _oauth_https_url(
+                self.authorization_endpoint,
+                "OAUTH_AUTHORIZATION_ENDPOINT",
+                allow_query=True,
+            )
+            _oauth_https_url(self.token_endpoint, "OAUTH_TOKEN_ENDPOINT", allow_query=True)
+            _oauth_scope(self.scope)
+        elif any(
+            (self.client_id, self.redirect_uri, self.authorization_endpoint, self.token_endpoint, self.scope)
+        ):
+            raise OAuthConfigError("未启用时不得携带 OAuth 配置字段")
+
+    @property
+    def enabled(self) -> bool:
+        return self.availability is OAuthAvailability.ENABLED
+
+    @property
+    def disabled(self) -> bool:
+        return not self.enabled
+
+    @classmethod
+    def not_configured(cls) -> "OAuthSettings":
+        return cls(availability=OAuthAvailability.NOT_CONFIGURED)
+
+    @classmethod
+    def invalid_config(cls) -> "OAuthSettings":
+        return cls(availability=OAuthAvailability.INVALID_CONFIG)
+
+    @classmethod
+    def enabled_for(
+        cls,
+        *,
+        client_id: object,
+        redirect_uri: object,
+        authorization_endpoint: object,
+        token_endpoint: object,
+        scope: object = None,
+        session_ttl_seconds: int = OAUTH_DEFAULT_SESSION_TTL_SECONDS,
+        max_sessions: int = OAUTH_DEFAULT_MAX_SESSIONS,
+    ) -> "OAuthSettings":
+        return cls(
+            availability=OAuthAvailability.ENABLED,
+            client_id=_oauth_text(client_id, "OAUTH_CLIENT_ID", max_bytes=OAUTH_MAX_CLIENT_ID_BYTES),
+            redirect_uri=_oauth_https_url(
+                redirect_uri, "OAUTH_REDIRECT_URI", allow_query=False
+            ),
+            authorization_endpoint=_oauth_https_url(
+                authorization_endpoint, "OAUTH_AUTHORIZATION_ENDPOINT", allow_query=True
+            ),
+            token_endpoint=_oauth_https_url(
+                token_endpoint, "OAUTH_TOKEN_ENDPOINT", allow_query=True
+            ),
+            scope=_oauth_scope(scope),
+            session_ttl_seconds=_oauth_int(
+                session_ttl_seconds,
+                "OAUTH_SESSION_TTL_SECONDS",
+                minimum=OAUTH_MIN_SESSION_TTL_SECONDS,
+                maximum=OAUTH_MAX_SESSION_TTL_SECONDS,
+            ),
+            max_sessions=_oauth_int(
+                max_sessions,
+                "OAUTH_MAX_SESSIONS",
+                minimum=OAUTH_MIN_MAX_SESSIONS,
+                maximum=OAUTH_MAX_MAX_SESSIONS,
+            ),
+        )
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "OAuthSettings":
+        """从环境读取；任何缺失/非法值都降级为 disabled，**绝不抛出**。
+
+        全部必填变量都不存在/为空 → ``not_configured``；只提供了一部分或取值
+        非法 → ``invalid_config``。OAuth 问题不得导致 APP 主启动失败。
+        """
+        env = os.environ if environ is None else environ
+        required_names = (
+            "OAUTH_CLIENT_ID",
+            "OAUTH_REDIRECT_URI",
+            "OAUTH_AUTHORIZATION_ENDPOINT",
+            "OAUTH_TOKEN_ENDPOINT",
+        )
+        values = {name: _env_required(env, name) for name in required_names}
+        present = [name for name, value in values.items() if value is not None]
+        optional_names = ("OAUTH_SCOPE", "OAUTH_SESSION_TTL_SECONDS", "OAUTH_MAX_SESSIONS")
+        optional_present = any(
+            (env.get(name) or "").strip() for name in optional_names
+        )
+        if not present and not optional_present:
+            return cls.not_configured()
+        if len(present) != len(required_names):
+            return cls.invalid_config()
+        try:
+            return cls.enabled_for(
+                client_id=values["OAUTH_CLIENT_ID"],
+                redirect_uri=values["OAUTH_REDIRECT_URI"],
+                authorization_endpoint=values["OAUTH_AUTHORIZATION_ENDPOINT"],
+                token_endpoint=values["OAUTH_TOKEN_ENDPOINT"],
+                scope=(env.get("OAUTH_SCOPE") or "").strip() or None,
+                session_ttl_seconds=_env_oauth_int(
+                    env,
+                    "OAUTH_SESSION_TTL_SECONDS",
+                    OAUTH_DEFAULT_SESSION_TTL_SECONDS,
+                    minimum=OAUTH_MIN_SESSION_TTL_SECONDS,
+                    maximum=OAUTH_MAX_SESSION_TTL_SECONDS,
+                ),
+                max_sessions=_env_oauth_int(
+                    env,
+                    "OAUTH_MAX_SESSIONS",
+                    OAUTH_DEFAULT_MAX_SESSIONS,
+                    minimum=OAUTH_MIN_MAX_SESSIONS,
+                    maximum=OAUTH_MAX_MAX_SESSIONS,
+                ),
+            )
+        except (OAuthConfigError, ValueError):
+            return cls.invalid_config()
+
+
+def load_oauth_settings(environ: Mapping[str, str] | None = None) -> OAuthSettings:
+    return OAuthSettings.from_environment(environ)

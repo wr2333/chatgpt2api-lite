@@ -1,8 +1,8 @@
 # 项目记忆 — chatgpt2api-lite
 
-最后更新：Phase 2 子阶段（受限解析/暂存 → 预览 → 整批原子确认入库）完成，并按独立审查修复导入核心安全/生命周期缺口（计划文档 v1.10）
+最后更新：Phase 3 OAuth **安全骨架**（skeleton only）+ v1.12 审查修正：显式配置/availability、0003 `oauth_sessions`、start/complete 内核、启动 purge；畸形 URL 解析错误已归一化为固定安全码；未接真实 OAuth 端点、无 token 兑换/账号写入/HTTP 路由（计划文档 v1.12）
 
-## 决定（v1.4 冻结 + v1.5/v1.6 修订 + v1.7 Phase 1 + v1.8 审查修正 + v1.9 Phase 2 子阶段 + v1.10 审查修复）
+## 决定（v1.4 冻结 + v1.5/v1.6 修订 + v1.7 Phase 1 + v1.8 审查修正 + v1.9 Phase 2 子阶段 + v1.10 审查修复 + v1.11 Phase 3 OAuth 骨架 + v1.12 审查修正）
 
 - 栈：Python 3.12（`python:3.12-slim-bookworm`）+ FastAPI/Uvicorn **单 worker**；Jinja2 服务端模板 + 原生 JS/CSS，无 Node/React。
 - DB：标准库 `sqlite3`，WAL、`foreign_keys=ON`、`busy_timeout=5000`；forward-only SQL 迁移（`app/migrations/NNNN_name.sql` + `schema_migrations`，每个迁移单事务并记录版本）；只读连接 URI 由 `Path.as_uri()` 生成并加 `?mode=ro`。
@@ -66,11 +66,28 @@
 - `app/imports/service.py` 其余：`prepare_bytes` / `prepare_staged` → `(ImportPreview, PreparedImport)`；绑定 = 对 kind/mode/staged_id + 每条 entry(index/state/reason/source/候选密文摘要) 的域隔离 HMAC（label `import.binding`）；令牌 = HMAC(binding, label `import.confirmation`)；`selected_indexes` 只接受真正 int、去重且必须落在 valid 集；`DuplicateAccount→duplicate_conflict`，其它写异常→`commit_failed`（均已整批回滚）。
 - **无 HTTP/API 路由、无网络、无 `import_sessions` 持久化、无服务端会话状态**；导入模块不写日志。
 - 五种格式（CPA / Sub2API / 通用 JSON / txt / Session·Codex，对应六种 `source_type`）共用同一白名单 extractor + adapter；核心字段严格白名单，可选/未知元数据只丢弃并计入告警与丢弃计数。
+- Phase 3 OAuth 骨架（v1.11）：仅当 `OAUTH_CLIENT_ID`/`OAUTH_REDIRECT_URI`/`OAUTH_AUTHORIZATION_ENDPOINT`/`OAUTH_TOKEN_ENDPOINT` 全部显式提供且合法时启用；URL 仅 https、无 fragment/userinfo、redirect 无 query/fragment；TTL 默认 600s（60..1800）、max_sessions 默认 8（1..32）；缺配置→`not_configured`、部分/非法→`invalid_config`，均自动禁用且不影响 APP 主启动；**不读取/不保存 `client_secret`，不从默认值/`PUBLIC_BASE_URL` 推导端点**。
+
+## Phase 3 已实施（计划 v1.11：安全骨架 only）
+
+- `app/config.py` 新增 `OAuthSettings` / `OAuthAvailability`：显式字段 `client_id`、`redirect_uri`、`authorization_endpoint`、`token_endpoint`、可选 `scope`、`session_ttl_seconds`、`max_sessions`；`enabled_for(...)` 严格校验；`from_environment` 永不抛出，缺全部必填→`not_configured`，部分/非法→`invalid_config`；**无 `client_secret` 字段/环境读取**。`Settings` 未改（OAuth 非法不会让主启动失败）。**v1.12**：OAuth URL 的 `urlsplit` `ValueError`（畸形 IPv6 等）统一转 `OAuthConfigError`（`enabled_for` 直接调用与 `from_environment` 路径），错误文本只含变量名与固定规则、不回显输入。
+- 迁移 `app/migrations/0003_oauth_sessions.sql`（forward-only）：`oauth_sessions` 列固定为 `id`(32hex)/`state_hash`/`admin_subject_hash`/`redirect_uri_hash`（后三者 64hex 域隔离 HMAC）、`verifier_key_version`/`verifier_nonce`(12B)/`verifier_ciphertext`(≥16B)、`created_at`/`expires_at`、`consumed_at`/`consumed_mode`(callback|raw_code)/`outcome_code`；CHECK 保证未消费 verifier 完整且消费字段 NULL、已消费 verifier 全 NULL 且模式/结果必填；`state_hash` partial unique + `expires_at`/`consumed_at` 索引；**无 state/raw code/callback/token/client_secret 明文列**。
+- 新包 `app/oauth/`（无 HTTP/网络/日志/动态导入）：
+  - `models.py`：固定安全错误码/安全文案、`OAuthStartView`（授权 URL `repr` 隐藏，无 state/verifier）、`OAuthCompletionView`（无 code/token/verifier，`state_verified` 明确）、UTC 时间与 subject 校验。
+  - `pkce.py`：`secrets` 生成 state/verifier，S256 challenge（base64url 无 padding），verifier 43–128 校验。
+  - `parser.py`：输入 ≤4096 字节；完整 callback 必须 https、scheme/host/port/path 与配置 redirect 严格一致、拒绝 fragment/userinfo、query 只允许单个 `code`/`state`、`error`→`provider_error`、重复→`duplicate_parameter`、未知参数→`invalid_callback`；raw code 仅长度/字符集校验；结果 `repr` 隐藏 code/state。**v1.12**：callback URL 与 configured redirect URI 的 `urlsplit` `ValueError`（畸形 IPv6 等）统一转固定 `OAuthError(INVALID_CALLBACK)`，不泄露原始异常/URL。
+  - `repository.py`：只处理 hash/密文、不持密钥/不解密；`purge_sessions` 删除过期或已消费；`claim_session` 条件 UPDATE（id + admin hash + 未消费 + 未过期 + verifier 存在）并清空 verifier，`rowcount` 保证仅一个成功。
+  - `service.py`：`start` 先 purge、严格 `max_sessions`，用 `sealed_digest` 的 `oauth.state`/`oauth.admin_subject`/`oauth.redirect_uri` 标签；verifier 以 AAD(`oauth_session`, session_id, `pkce_verifier`) AEAD 加密；授权 URL 只由显式端点/字段+生成的 state/challenge 组成；`complete` 完整 callback 用 `hmac.compare_digest` 比较 state hash，raw code 必须绑定当前管理员 session 且 `state_verified=False`；消费成功码固定 `validated_no_exchange`；OAuth disabled 时 start/complete 固定 `oauth_disabled`，不写 OAuth 会话或账号（bootstrap 仍可独立 purge 已有过期会话）；**不兑换 token、不写账号、不发网络请求**。
+  - `bootstrap.py`：迁移完成后调用一次 `purge_sessions`（不依赖 OAuth 已配置）；失败转固定 `BootstrapError` fail-fast。
+- `pyproject.toml` 运行期包增加 `app.oauth`。
+- 本阶段**未改** `.env.example`（不在允许修改清单）；OAuth 变量说明留待主会话获批后仅以注释方式补充，未填入任何真实值/端点。未新增 HTTP/API/admin 路由、未改 `app/main.py`、未改账号状态机、未使用 `AccountService.set_status`。
 
 ## 测试与验证状态（真实结果）
 
 - `python -m compileall -q app tests`：OK。
-- `python -m unittest discover -s tests -t .`：**304 tests OK，31 skipped**（0 failures/errors）。
+- `python -m unittest discover -s tests -t .`：**374 tests OK，31 skipped**（0 failures/errors）。
+  - v1.12 审查修正新增 fake-only 测试：`test_oauth_service.py` 覆盖畸形 IPv6 callback 与畸形 IPv6 configured redirect URI（固定 `invalid_callback`、无原始 URL）；`test_oauth_config.py` 覆盖畸形 IPv6 redirect/authorization/token 的 direct `enabled_for`（`OAuthConfigError`、不回显）与 `from_environment`（降级 `invalid_config`、不抛出）。
+  - Phase 3 v1.11 新增/更新测试：`test_oauth_config.py`（缺/部分/非法/边界、https/fragment/userinfo/query、无 secret 字段、主 Settings 不受非法 OAuth 影响）、`test_oauth_migration.py`（列/CHECK/partial unique/索引、未消费 verifier 完整、消费后清空）、`test_oauth_service.py`（start URL/密文 AAD/DB 无明文、callback 正确/错 state/redirect 不符/fragment/error/重复/未知/超长、raw code 绑定与 `state_verified=False`、admin mismatch/TTL/一次性/并发 claim、purge/max_sessions、repr/错误无值）、`test_oauth_package.py`（无 HTTP/网络/路由/日志/动态导入/真实样本）、`test_oauth_bootstrap.py`（启动 purge 与失败 fail-fast）；既有迁移/启动/就绪用例的版本号更新为 `(1,2,3)`/`3`。
   - Phase 2 v1.10 新增/更新测试：`tests/test_imports_staging.py` 新增总容量（默认 32 MiB、调小后超限 `staging_full`、流式超限删半成品、过期先清再写、不可调大、TTL read 先删后 `staged_not_found`）与 `BaseException` 清理（KeyboardInterrupt/SystemExit/CancelledError 原样传播后无残余、普通异常固定 `staged_io_error`）；`tests/test_imports_service.py` 新增 `ConfirmTokenBindingTests`（缺 token → TypeError；空/非字符串 token → `prepared_invalid`；错 token 不删文件不入库；正确 token 先删暂存再入库（spy 断言）；删失败 `staged_delete_failed` 不写库；cancel 删失败固定错误；prepare_staged 非法 kind/mode 删文件）、`PreviewFailureTests`（DB/cipher/basis 契约异常 → `preview_failed`，无敏感文本）、`BatchContractTests`（返回形状异常 → `commit_contract_error`，文案含“入库已完成”且不含“未写入”）；`tests/test_bootstrap.py` 新增启动清理过期暂存与清理失败 fail-fast；`tests/test_imports_adapters.py` 新增非 mapping `credentials`/同容器 alias 覆盖丢弃计数。
   - 既有测试仅按新契约调整：`staged confirm/cancel` 需显式 `confirmation_token`；原“篡改 token 仍删文件”改为“篡改 token 拒绝且**保留**文件”。
   - Phase 2 测试文件：`test_imports_service.py`（56 例）、`test_imports_staging.py`（29 例）、`test_imports_extractor.py`、`test_imports_adapters.py`（31 例）。
@@ -84,18 +101,22 @@
 - 状态机全部合法边、非法边、同态 no-op 与审计计数均已验证；手动刷新在 `socket.socket`/`create_connection` 被 patch 为抛错时仍成功，只写 audit；
 - Phase 1 已验证：JWT sub 不可由候选提供/覆盖、嵌套 SAVEPOINT 回滚不破坏外层、IntegrityError 按 accounts 去重列/其他约束分流、`PRAGMA foreign_keys=ON` 断言、`disabled` bool 映射与非法类型拒绝、bootstrap 后端缺失 fail-fast（patch 路径）。
 - Phase 2 子阶段已验证：解析上限（8 MiB/4 层/1000）、五种格式与 mixed 记录、丢弃只计数、预览三态与首次 basis、`create_accounts` 嵌套 SAVEPOINT（手动 BEGIN 后 rollback 成 0 行）、整批回滚、暂存删除、公开 repr/异常/日志/DB 文件无明文、`app/imports` 与 `app/accounts` 无 HTTP/网络 import。
+- Phase 3 v1.12 已验证（fake data）：畸形 IPv6 callback / configured redirect URI 在 parser 中统一为固定 `invalid_callback`，无裸 `ValueError`、无原始 URL；OAuth URL 配置在 direct `enabled_for` 下统一 `OAuthConfigError`、在 `from_environment` 下降级 `invalid_config`，均不回显输入；文档已精确为“disabled 时 start/complete 不写 OAuth 会话或账号，bootstrap 仍可独立 purge 过期会话”。
+- Phase 3 v1.11 已验证（fake data）：config availability/边界/无 secret；0003 全约束与幂等；start 只含显式配置+PKCE(S256)、DB/行 repr 无 state/verifier 明文；callback 严格同源路径、错 state、redirect 不符、fragment/error/重复/未知/超长、raw code 无 state 校验；admin mismatch、TTL、一次性消费、条件 claim 仅一个成功、消费清空 verifier、purge/max_sessions；bootstrap purge 与失败 fail-fast；包内无 HTTP/网络/路由/日志。**未实测真实 OAuth 兑换/官方端点/浏览器/MFA**（本阶段不实现）。
 - Phase 2 v1.10 已验证：暂存总量硬上限与半成品清理、启动 purge（含失败 fail-fast）、TTL read 删除、BaseException 清理与中断原样传播、确认/取消三方 token 恒定时间校验、错 token 不删文件、正确 token 先删暂存后入库、删失败不入库、prepare_staged 非法 kind/mode 删除、预览 DB/cipher 异常固定化、批量契约错误不误称未写入。
 
 ## Git / ignore 状态
 
 - 本任务**未执行** git add/commit/push；提交由主会话管理。
 - 未修改 Dockerfile、compose.yaml、.env.example、Caddy、entrypoint、ignore 文件、design.md；未读取/列出/访问 `accountFile/`。
+- Phase 3 也未读取/访问任何真实 OAuth 端点/账号；所有 URL/state/code 均为测试构造假值。
 
 ## 阻塞与待办
 
-- 本机缺 fastapi/uvicorn/jinja2/cryptography/pytest/httpx，且**禁止联网安装**；真实 AES-GCM 与 FastAPI TestClient 未实测。
+- 本机缺 fastapi/uvicorn/jinja2/cryptography/pytest/httpx，且**禁止联网安装**；真实 AES-GCM 与 FastAPI TestClient 未实测（OAuth 测试使用 `FakeFieldCipher`，真实 AEAD 往返未在本机执行）。
 - Docker 在当前机器不可用，镜像**尚未构建/运行**；Caddy 未实跑。
 - 待授权安装 dev 依赖后补跑真实 AES-GCM/POSIX 权限/TestClient 用例。
 - 仍待定格：app 镜像仓库名/tag/digest、请求体与结果字节上限最终值、各模型默认 `response_format`、`Session JSON`/`Codex JSON` 的确切 schema、上游协议细节。
 - Phase 2 剩余（后续阶段）：上传 UI + 管理面/API 路由、设置项里的上限可配、**定时清理调度**（当前仅启动 + 每次暂存前）、**显式“更新已有凭据”**（需二次确认）、导入批次后续状态流转。
+- Phase 3 剩余（未来阶段，需官方允许的 client_id/redirect URI/端点）：生产 token 兑换器、账号/凭据写入、真实 refresh 失败分类与 `pending_manual_oauth` 自动转人工、HTTP/API/admin 路由、UI 弹窗/窗口控制。
 - Phase 4 待办：按 Caddy 固定网络显式配置 `--forwarded-allow-ips` 可信代理，不信任任意来源。

@@ -36,12 +36,15 @@ class MigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
 
-        self.assertEqual(first, (1, 2))
+        self.assertEqual(first, (1, 2, 3))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2))
-        self.assertEqual(state.current_version, 2)
+        self.assertEqual(state.applied, (1, 2, 3))
+        self.assertEqual(state.current_version, 3)
         self.assertTrue(state.up_to_date)
-        self.assertEqual([(row[0], row[1]) for row in rows], [(1, "init"), (2, "accounts")])
+        self.assertEqual(
+            [(row[0], row[1]) for row in rows],
+            [(1, "init"), (2, "accounts"), (3, "oauth_sessions")],
+        )
 
     def test_phase0_only_migrations_have_no_business_tables(self) -> None:
         # 只复制 0001 到临时目录，断言 Phase 0 基础库本身不含任何业务表。
@@ -129,8 +132,8 @@ class MigrationTests(unittest.TestCase):
             migrate.run_migrations(conn)
         with db.open_db(self.db_path, read_only=True) as conn:
             state = migrate.state(conn, read_only=True)
-            self.assertEqual(state.applied, (1, 2))
-            self.assertEqual(state.current_version, 2)
+            self.assertEqual(state.applied, (1, 2, 3))
+            self.assertEqual(state.current_version, 3)
             self.assertTrue(state.up_to_date)
 
     def test_read_only_applied_versions_on_empty_db_raises_without_creating(self) -> None:
