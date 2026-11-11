@@ -66,14 +66,14 @@ class AccountsMigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
 
-        self.assertEqual(first, (1, 2, 3))
+        self.assertEqual(first, (1, 2, 3, 4))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3))
-        self.assertEqual(state.current_version, 3)
+        self.assertEqual(state.applied, (1, 2, 3, 4))
+        self.assertEqual(state.current_version, 4)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
-            [(1, "init"), (2, "accounts"), (3, "oauth_sessions")],
+            [(1, "init"), (2, "accounts"), (3, "oauth_sessions"), (4, "api_keys")],
         )
         self.assertLessEqual(
             {"app_meta", "settings", "accounts", "account_secrets", "audit_log"},
@@ -82,7 +82,7 @@ class AccountsMigrationTests(unittest.TestCase):
         # Phase 1 不创建其它业务表
         self.assertEqual(
             tables & BUSINESS_TABLES,
-            {"accounts", "account_secrets", "audit_log", "oauth_sessions"},
+            {"accounts", "account_secrets", "audit_log", "oauth_sessions", "api_keys"},
         )
 
     def test_phase0_only_migration_dir_has_no_business_tables(self) -> None:

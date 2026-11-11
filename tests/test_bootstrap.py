@@ -39,7 +39,7 @@ class BootstrapKeyValidationTests(unittest.TestCase):
         for name in (key_files.FIELD_ENCRYPTION_KEY, key_files.MEDIA_SIGNING_KEY):
             path = self.paths.secrets_dir / name
             self.assertEqual(len(path.read_bytes()), key_files.KEY_LENGTH)
-        self.assertEqual(result.current_version, 3)
+        self.assertEqual(result.current_version, 4)
 
     def test_existing_short_field_key_blocks_startup(self) -> None:
         self._write_existing_key(key_files.FIELD_ENCRYPTION_KEY, b"\x01" * 16)
@@ -108,7 +108,7 @@ class BootstrapKeyValidationTests(unittest.TestCase):
     )
     def test_real_aead_backend_allows_bootstrap(self) -> None:
         result = bootstrap_for_tests(self.paths, check_crypto_backend=True)
-        self.assertEqual(result.current_version, 3)
+        self.assertEqual(result.current_version, 4)
 
     def test_error_message_never_contains_key_material(self) -> None:
         marker = b"SECRET-MARKER-0123456789abcdef"
