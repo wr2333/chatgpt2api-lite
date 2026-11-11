@@ -5,6 +5,10 @@
 校验失败立即阻止启动，且先于打开数据库。
 失败时抛出的异常消息只含路径名/规则，绝不含密钥内容。
 
+迁移完成后（安全时点）接入一次导入暂存清理 ``LocalImportStaging.purge()``：
+清理失败即 ``BootstrapError``，不静默启动。本阶段**没有**定时后台任务，
+清理时机只有“启动一次 + 每次暂存前”。
+
 ``allow_non_posix=True`` 仅为本机（Windows）fake-data 单测显式放宽非 POSIX 主机
 的权限校验；``app.main`` 绝不传入该参数，生产不存在静默放宽路径。
 """
@@ -17,6 +21,8 @@ from pathlib import Path
 
 from app import db, migrate
 from app.config import Paths
+from app.imports.models import ImportFailure
+from app.imports.staging import LocalImportStaging
 from app.logging import get_logger
 from app.security import aead as field_crypto
 from app.security import keys as key_files
@@ -108,6 +114,19 @@ def bootstrap(
         raise BootstrapError(str(exc)) from None
     finally:
         conn.close()
+
+    # 启动时清理一次导入暂存（连同每次 ``stage`` 前清理；本阶段**无**定时调度）。
+    # 失败一律 fail-fast 阻止启动，不静默忽略。
+    try:
+        LocalImportStaging(paths.media_tmp_dir).purge()
+    except ImportFailure:
+        raise BootstrapError(
+            "导入暂存清理失败：无法完成启动前的过期暂存清理"
+        ) from None
+    except OSError:
+        raise BootstrapError(
+            "导入暂存清理失败：无法完成启动前的过期暂存清理"
+        ) from None
 
     logger.info(
         "bootstrap 完成：目录=%d 密钥新建=%d 迁移应用=%d 当前版本=%d",

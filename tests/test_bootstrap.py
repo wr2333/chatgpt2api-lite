@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from app import bootstrap
 from app.config import Paths
+from app.imports.models import ImportFailure
 from app.security import aead as aead_module
 from app.security import keys as key_files
 from tests.support import HAS_CRYPTOGRAPHY, bootstrap_for_tests
@@ -121,6 +123,41 @@ class BootstrapKeyValidationTests(unittest.TestCase):
         source = MAIN_SOURCE.read_text(encoding="utf-8")
         self.assertNotIn("allow_non_posix", source)
         self.assertIn("bootstrap(resolved.paths)", source)
+
+
+class BootstrapStagingPurgeTests(unittest.TestCase):
+    """启动时清理一次过期导入暂存；失败 fail-fast。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.paths = Paths.under(Path(self._tmp.name) / "data")
+
+    def _stale_file(self) -> Path:
+        imports = self.paths.media_tmp_dir / "imports"
+        imports.mkdir(parents=True, exist_ok=True)
+        stale = imports / ("a" * 32)
+        stale.write_bytes(b"fake-stale")
+        stamp = time.time() - 7200
+        os.utime(stale, (stamp, stamp))
+        return stale
+
+    def test_expired_staging_file_removed_at_startup(self) -> None:
+        stale = self._stale_file()
+        bootstrap_for_tests(self.paths)
+        self.assertFalse(stale.exists())
+
+    def test_purge_failure_blocks_startup(self) -> None:
+        stale = self._stale_file()
+        failure = ImportFailure("staged_io_error")
+        with mock.patch(
+            "app.bootstrap.LocalImportStaging.purge", side_effect=failure
+        ):
+            with self.assertRaises(bootstrap.BootstrapError) as ctx:
+                bootstrap_for_tests(self.paths)
+        self.assertIn("导入暂存清理失败", str(ctx.exception))
+        self.assertNotIn("staged_io_error", str(ctx.exception))
+        self.assertTrue(stale.exists())
 
 
 if __name__ == "__main__":

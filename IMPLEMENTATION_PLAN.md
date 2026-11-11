@@ -1,6 +1,8 @@
 # chatgpt2api-lite 实施计划（冻结指导文档）
 
-> 状态：**v1.8 已冻结**。本文档是后续开发的唯一实施基线；任何偏离（新增端点、新增功能、放宽安全约束、扩大范围）必须由 Master 显式批准，并先升版本、再改代码。
+> 状态：**v1.10 已冻结**。本文档是后续开发的唯一实施基线；任何偏离（新增端点、新增功能、放宽安全约束、扩大范围）必须由 Master 显式批准，并先升版本、再改代码。
+> v1.10 变更：按独立审查修复 Phase 2 导入核心的安全与生命周期缺口——①Master 定格 imports 暂存目录**总容量硬上限 32 MiB**（单文件仍 8 MiB、TTL 1 小时、深度 4、候选 1000；均只允许调小），`stage` 前清理过期普通文件并保证“现有 + 本次”不超限，超限安全失败且删除半成品；②清理时机固定为“bootstrap 启动一次 + 每次暂存前”，**本阶段无定时后台任务**（不声称已实现定时调度），启动清理失败 fail-fast 阻止启动；③`read` 遇已过 TTL 的文件先删除再返回固定 `staged_not_found`；④`stage` 对 `BaseException`（含取消/中断）一律先删半成品：`KeyboardInterrupt`/`SystemExit`/`asyncio.CancelledError` 原样传播，其余异常映射固定 `staged_io_error`；⑤`confirm`/`confirm_staged`/`cancel_staged` 必须由调用者显式传入 `confirmation_token`，用 `hmac.compare_digest` 恒定时间比较“调用者 token / `PreparedImport` token / 由私有绑定重算的 token”，验证不通过**不删文件、不入库**；⑥已验证的暂存确认在**DB 整批创建之前**删除暂存明文（成功/DB 失败/异常均不留明文），删除失败则不进入 DB 写入并返回固定 `staged_delete_failed`；上游账户返回形状不符契约时返回固定 `commit_contract_error`（**不误称未写入**）；⑦`prepare_staged` 的 kind/mode 解析等全部异常均在删除保护内；预览阶段账户层/密码器异常固定为 `preview_failed`；⑧TXT 规则写明“忽略空行、行首尾空白会 trim、内部空白令 token 无效”；非 mapping `credentials`/同容器别名覆盖的丢弃计数更准确（仍不保留值、不扩白名单）；⑨确认令牌在 Phase 2 只存在于进程内准备对象 + 未来 HTTP 会话层使用，**当前无外部端点**；`PreparedImport` 构造格式检查不等于安全性，真正安全性来自 HMAC。业务范围未变。
+> v1.9 变更：Phase 2 完成「受限解析/暂存 → 预览 → 整批原子确认入库」子阶段——①Master 定格上限 **8 MiB / 4 层容器 / 1000 候选**，超限为硬错误（不截断、不静默丢弃）；②extractor 同一对象既是候选又含已知封套时**保留候选并继续仅遍历 `accounts`/`items`/`data`**，未知键仍绝不扫描；③预览三态 `valid`/`duplicate`/`invalid`，重复依据只回固定安全码（account_id/jwt_sub/email/batch），**只显示按固定优先级首次命中**、不承诺列出全部依据；④`AccountService` 新增只读 `find_duplicate_basis`/`preview_duplicate_bases` 与整批原子 `create_accounts`（外层 `BEGIN IMMEDIATE`、内层唯一 `SAVEPOINT`，**同一事务先预检 DB 重复 + 批内重复再创建**，任一重复/约束/加密失败整批回滚）；⑤新增 `app/imports/service.py`（`ImportService`：HMAC 绑定 + 确认令牌、确认时重校验绑定后调用整批原子接口，DB 新重复/绑定不符/写失败统一固定安全错误并提示重新预览）；⑥暂存文件在确认/取消/解析或确认异常时一律删除，纯内存预览不触碰文件；⑦五种导入格式（CPA / Sub2API / 通用 JSON / txt / Session·Codex，对应六种 `source_type`）共用同一白名单 extractor+adapter；核心字段严格白名单、可选元数据只丢弃并计入告警/丢弃计数；⑧**无 HTTP 路由、无 `import_sessions` 持久化、无服务端会话状态、无网络调用**；导入公开对象/异常/日志不含候选、token、email、路径或原始 JSON。业务范围未变。
 > v1.8 变更：按独立审查修正 Phase 1 账户层——①`accounts.id` 明确 `TEXT PRIMARY KEY NOT NULL`（32 位小写 hex CHECK 不变）；②JWT `sub` 只从 `access_token` 本地无验签解析，`AccountCandidate` 删除可写 `jwt_sub`，不接受导入候选声称字段；③`AccountService` 外层事务用 `BEGIN IMMEDIATE`，已有事务时用唯一 `SAVEPOINT`，嵌套安全；④只把 accounts 去重列的唯一约束映射为 `DuplicateAccount`，其他 CHECK/FK/NOT NULL/UNIQUE 统一安全 `AccountError`；⑤构造服务时断言 `PRAGMA foreign_keys=ON`；⑥`sealed_digest` 先从 AES 主密钥以独立域标签派生 HMAC 子密钥再计算，且明确 Phase 1 仅单 `key_version=1`、无 keyring/轮换；⑦bootstrap 在密钥校验后、打开 DB 前 fail-fast 检查 AES-GCM 后端；⑧导入契约修正为 V1 只落 credentials/account_id/email/plan_type/disabled，其余字段显式丢弃并只计数；`AccountCandidate.disabled` 仅接受真正 bool；⑨状态图改写为实际冻结状态机，预览只承诺按优先级首次命中的重复依据。
 > v1.7 变更：Phase 1 已实施——新增 forward-only `0002_accounts.sql`（`accounts` / `account_secrets` / `audit_log` 及 partial unique/索引/CHECK）；新增无路由的 `app/accounts` 服务边界（models / jwt / repository / service），凭据字段级 AEAD 加密入库、去重顺序固定 account_id → JWT `sub` → 规范化 email HMAC、冻结状态机（同态/非法均零写入）、审计仅固定 actor/action/本地 UUID/IP、手动刷新仅追加审计并返回 `not_implemented`（零网络）；`FieldCipher` 增加域隔离 `sealed_digest` 并延迟 `cryptography` 导入；Phase 2 的 CPA/Sub2API **扁平 + 嵌套**导入器仍为待实施，业务范围未变。本机缺 `cryptography`/Docker，真实 AES-GCM 与容器实测未完成（见 memory）。
 > v1.6 变更：Phase 0 最后加固——①bootstrap 在密钥 ensure 后**必须按生产规则校验**（32 字节 + POSIX `0400` + 属主 app UID），既有坏长度/不合规权限同样阻止启动；仅本机 fake-data 单测可显式 `allow_non_posix=True`，main 绝不传；②entrypoint 既有密钥文件明确为**归一化属主/模式至 app UID + 0400，绝不修改内容**；readiness 不再声称绝对零文件影响（SQLite 只读 WAL 打开可能产生自身 `-wal`/`-shm`）；③AEAD `from_dict` 的 `key_version` 仅接受真正 int；④只读 DB URI 用 `Path.as_uri()` 百分号编码；⑤Dockerfile 移除 `--forwarded-allow-ips "*"`，Phase 4 再按 Caddy 网络收紧可信代理；⑥静态校验新增上述约束。业务范围未变。
@@ -148,7 +150,7 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 
 - 过期图片清理；
 - 账号额度/状态刷新与轮换；
-- 导入临时文件 TTL 清理；
+- 导入临时文件 TTL 清理（当前已实现的是“启动 + 每次暂存前”被动清理；定时后台任务仍未实现）；
 - SQLite 备份（迁移前与定期）。
 
 ---
@@ -341,14 +343,14 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 
 ### 7.1 流程（固定顺序）
 
-1. 上传到**媒体卷的 `tmp` 子目录或等价持久受限目录**（随机文件名、权限 `0600`、TTL 到期强制删除；单文件与总大小受限）。启动时清理陈旧临时文件；因队列不恢复，重启可安全清掉未完成任务遗留的临时文件。
+1. 上传到**媒体卷的 `tmp` 子目录或等价持久受限目录**（随机文件名、权限 `0600`、TTL 到期强制删除；单文件 ≤8 MiB 且 imports 目录**总容量 ≤32 MiB**）。陈旧临时文件的清理时机固定为“**启动（bootstrap）一次 + 每次暂存前**”；本阶段**无定时后台任务**（不声称已实现定时调度）。因队列不恢复，重启可安全清掉未完成任务遗留的临时文件。
 2. 解析 → 统一 account candidate extractor（§7.2）→ 来源识别（仅用于展示与默认映射）→ 显式白名单映射。
-3. **预览**：分三类展示——可导入 / 重复（含重复依据）/ 无效（含原因）；另显示来源与有效/重复/无效计数，不含凭据。
-4. 管理员**勾选确认**（默认不覆盖已有凭据）。
-5. 加密写入 DB（事务）。
-6. **立即删除**上传文件；取消或失败同样立即删除。
+3. **预览**：分三类展示——可导入 / 重复（含重复依据）/ 无效（含原因）；另显示来源与有效/重复/无效计数，不含凭据。状态只允许 `valid` / `duplicate` / `invalid`，重复依据只回固定码（`account_id` / `jwt_sub` / `email` / `batch`），且**只显示按固定优先级首次命中的依据**。
+4. 管理员**勾选确认**（默认不覆盖已有凭据）；未被选中的 `duplicate`/`invalid` 记录不进入有效集。
+5. 加密写入 DB：**整批原子**（一个事务内先预检全部重复再创建，任一失败整批回滚，绝不部分入库）；确认时重新校验预览绑定/确认令牌（调用者显式传入，恒定时间比较），预览后 DB 出现新重复或绑定不符必须重新预览。
+6. **立即删除**上传文件；取消或失败同样立即删除。已验证的暂存确认在**进入 DB 写入前**先删除暂存明文（删除失败则不写入并返回固定安全错误）；预览/确认异常一律固定安全码，不泄露 SQLite/cipher/原始异常文本。
 
-预览阶段不落库、不记录字段值到日志。数量与大小上限在设置中可配（默认值见 §12）。
+预览阶段不落库、不记录字段值到日志，且**不产生任何服务端会话状态**（无 `import_sessions` 表/文件；预览与确认之间只靠 HMAC 绑定与确认令牌）。确认令牌在 Phase 2 **仅存在于进程内准备对象 + 未来 HTTP 会话层使用，当前无外部端点**；`PreparedImport` 构造时的格式检查**不等于**安全性，真正安全性来自 HMAC 绑定。数量与大小上限在设置中可配（默认值见 §12；**总容量 32 MiB 为硬上限，只允许调小**）。
 
 ### 7.2 统一候选提取与 adapter 清单（v1.3）
 
@@ -360,8 +362,8 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
    - 顶层数组（每个元素为一个候选）；
    - 已知封套数组：`accounts` / `items` / `data`（**仅**这三个显式键，不递归其他任意键）；
    - 账号对象的**根凭据**（凭据字段在对象根）或 `credentials{}` **嵌套凭据**；
-   - 以上结构**允许混合出现在同一文件**（例如同一文件既含 `accounts[]`，元素内又含 `credentials{}`）。
-   - 容器遍历**必须**有最大深度与最大候选数上限（具体值仍待定格，见 §12 第 6 项）；**禁止**无界递归或任意深度/任意键扫描。
+   - 以上结构**允许混合出现在同一文件**（例如同一文件既含 `accounts[]`，元素内又含 `credentials{}`）；**同一个对象可以既是候选又含已知封套**——此时该对象本身保留为候选，同时仍**仅**遍历 `accounts`/`items`/`data` 这三个已知封套（不因此放宽未知键限制）；
+   - 容器遍历**必须**有最大深度与最大候选数上限（v1.9 定格：单文件 ≤8 MiB、封套 ≤4 层、候选 ≤1000，超限为硬错误）；**禁止**无界递归或任意深度/任意键扫描。
 3. **凭据最小接受条件**：记录必须含**非空** `access_token` 或 `accessToken`；不满足者预览标为**无效**。**不得**从任意模糊字段猜 token（不得把 `token`、`auth`、`key`、`session`、cookie 串或 `id_token` 猜成 access token）。
 4. 已知字段 alias/映射**必须**是显式白名单（逐字段列出，见 §7.3/§7.4）；未来新格式需新增 adapter 与测试，**不得**放宽为任意键探测。
 
@@ -372,7 +374,7 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 | CPA adapter | 扁平对象；或封套/数组/嵌套 `credentials{}` 形态 | 扁平形态上游通用 parser 可用，本项目仍单独实现以保证白名单与去重；**也必须**接受封套/嵌套形态 |
 | Sub2API adapter | 封套（`accounts[]` / `items` / `data`）；或扁平对象 | `credentials{}` / `extra{}` 为已知结构，仍按白名单映射；**也必须**接受无封套的扁平对象 |
 | Generic JSON adapter | 顶层单对象 / 数组 / 已知封套数组 / 上述混合 | 原服务通用账号 JSON；与 CPA/Sub2API 共用同一 extractor 与白名单 |
-| txt token | 每行一个凭据字符串 | 仅作 access token 导入；通常无 refresh token，**不能保证自动重登**；令牌失效后转人工 OAuth 或重新导入（确切行格式见 §12） |
+| txt token | 每行一个凭据字符串 | 仅作 access token 导入；通常无 refresh token，**不能保证自动重登**；令牌失效后转人工 OAuth 或重新导入（确切行格式见 §12：**忽略空行、行首尾空白会 trim，内部空白令 token 无效**） |
 | Session JSON | 单对象 | 按通用字段别名解析（见 §12 待核实） |
 | Codex JSON | 单对象/数组 | 按通用字段别名解析（见 §12 待核实） |
 
@@ -433,7 +435,8 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 
 约束：
 
-- **绝不**以 access token 作为主键或去重依据；
+- **绝不**以 access token 作为主键、持久化字段或去重依据；**没有可识别身份（account_id / JWT `sub` / 规范化 email）的两条合法 token 不按 token 强行去重**；
+- 批内重复与 DB 重复使用同一优先级判定：逐个候选按 account_id → jwt_sub → email 首次命中即判定为 `duplicate`，**只显示该首次命中的依据**；批内重复不落库、不生成账号；
 - 默认行为：重复项**跳过**并在预览中标注依据来源（account_id / sub / email）；
 - 仅当管理员显式执行「更新已有凭据」并二次确认时，才允许覆盖对应账号的加密凭据字段；其余字段（状态、额度、图片）不被覆盖。
 
@@ -604,7 +607,7 @@ Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_l
 3. **签名 URL 与媒体交付**：默认有效期与最大上限、签名算法参数、`GET /media/images/{id}` 的签名校验细节，以及必填 `public_base_url`（须与 Caddy 域名/TLS 一致，不得从 `Host` 头推导）。
 4. **队列**：默认容量、默认最大等待、`Retry-After` 默认值。
 5. **保留策略、备份与水位**：默认保留天数、磁盘水位阈值默认值、清理频率、备份保留份数（K）；同一升级快照的 DB + 媒体 + manifest 组成与恢复校验。
-6. **导入**：默认单文件大小、单次条数上限；**候选提取器的最大容器遍历深度与最大候选数上限（尚未定格）**；`txt token` 行的确切格式；`Session JSON` / `Codex JSON` 的确切 schema；JWT 中 `sub` 缺失时的降级路径。
+6. **导入**：默认单文件大小、单次条数上限；候选提取器的最大容器遍历深度与最大候选数上限**已于 v1.9 定格（8 MiB / 4 层 / 1000 候选）**，imports 目录总容量**已于 v1.10 定格 32 MiB（只允许调小）**；`txt token` 行的确切格式已定为“每行一个非空凭据字符串：**忽略空行、行首尾空白会 trim，内部空白令 token 无效**”（空行只计入 skipped，不产生候选）；`Session JSON` / `Codex JSON` 的确切 schema、JWT 中 `sub` 缺失时的降级路径仍待核实（当前缺 `sub` 即降级为“无 sub 身份”，不影响导入）。
 7. **OAuth（正式前置条件）**：仅使用官方允许的 OAuth/PKCE `client_id` 与 `redirect_uri`；需核实官方授权 URL、PKCE 参数、回调 URL 的解析方式（`code` + `state` 是否总在查询串）、`state` TTL、刷新失败分类映射。若它们不可配置或官方流不适用，禁用 OAuth 标签并退回本地导入，不伪造/猜测参数；完整 callback URL 可校验 `state`，仅 raw code 时只能绑定已认证管理员的一次性本地会话，不能声称可校验 `state`。
 8. **额度/恢复时间**：字段来源与计算方式、时区与精度。
 9. **部署**：镜像仓库名与最终固定 tag/digest、CI 平台与 multiarch 构建方式、域名与 TLS 配置的注入方式（由部署者提供，不入库）；app/Caddy 内存限制、Docker 日志轮转 `max-size`/`max-file` 默认值；必填 `public_base_url` 与 Caddy 域名/TLS 的一致性。
@@ -623,7 +626,7 @@ Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_l
 ### Phase 0 — 门槛与骨架（阻断后续）
 
 - 若尚无 git 仓库：先 `git init` 建立版本控制；最迟在创建 Docker build context **之前**创建 `.gitignore` 与 `.dockerignore`（本项目 `accountFile/` 当前**实际存在敏感凭据**）；完成 §2 安全门槛（Dockerfile 不 COPY）；
-- Phase 0 已完成的定格：运行时（Python 3.12 slim）、Web 框架（FastAPI/Uvicorn 单 worker）、页面（Jinja2 + 原生 JS）、AEAD（AES-256-GCM）、迁移（标准库 `sqlite3` + forward-only SQL）、就绪检查（`python -m app.readiness`）、反向代理（Caddy 2.8），详见 §3.4；仍待定格：镜像仓库名/tag/digest、请求体与单任务结果上限最终值、各模型默认 `response_format`、**导入候选提取器的最大遍历深度与最大候选数上限**；
+- Phase 0 已完成的定格：运行时（Python 3.12 slim）、Web 框架（FastAPI/Uvicorn 单 worker）、页面（Jinja2 + 原生 JS）、AEAD（AES-256-GCM）、迁移（标准库 `sqlite3` + forward-only SQL）、就绪检查（`python -m app.readiness`）、反向代理（Caddy 2.8），详见 §3.4；仍待定格：镜像仓库名/tag/digest、请求体与单任务结果上限最终值、各模型默认 `response_format`（导入提取器的 8 MiB / 4 层 / 1000 候选上限已于 v1.9 定格）；
 - Phase 0 已建骨架：`app/config.py`（环境校验，含 `MAX_BODY_BYTES` / `RESULT_MAX_BYTES`）、`app/bootstrap.py`（目录→密钥生成+**生产规则校验**→**AES-GCM 后端探测**→迁移，失败 fail-fast）、`app/db.py`（WAL/外键/busy_timeout/百分号编码只读 URI 连接）、`app/migrate.py` + `app/migrations/0001_init.sql`（仅 `app_meta`/`settings`；迁移状态支持显式 `read_only`，**不发 DDL**）、`app/security/keys.py`（唯缺即建、0400）、`app/security/aead.py`（nonce/ciphertext 强制 bytes，`key_version` 拒绝 bool/str/float）、`app/logging.py`（脱敏）、`app/readiness.py`（只读检查，不建表/不写 probe）、`app/main.py`（无业务路由、文档端点全关、不传 `allow_non_posix`）、模板/静态占位；`scripts/entrypoint.sh`（`umask 077`、只初始化根/一级目录权限、密钥既有文件归一化为 0400 + app UID 且不改内容）；
 - 网络与上限：app 接入 `internal` + 仅出站 `egress`（无宿主 ports）；`RESULT_MAX_BYTES` 由 compose 显式传入并贯通 `.env.example` / `app/config.py`；
 - 目录骨架、配置加载、密钥生成、SQLite 打开 + WAL、迁移框架、结构化脱敏日志、**容器内 exec 型就绪检查命令**（不监听 HTTP、不建表、不写 probe 文件）；
@@ -641,17 +644,22 @@ Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_l
 - 状态机冻结边：active→quota_exhausted/pending_manual_oauth/disabled/error；quota_exhausted→active/pending_manual_oauth/disabled/error；pending_manual_oauth→active/disabled/error；error→active/quota_exhausted/pending_manual_oauth/disabled；disabled→active；同态 no-op（无写入/无审计），非法迁移不写。
 - 审计：actor 仅 `admin/system`，action 仅 `account.create` / `account.credentials.update` / `account.status.change` / `account.refresh.apply` / `account.refresh.request` / `account.delete`，`target_ref` 仅本地 32 hex UUID，`ip` 可选 ≤45；严禁 email/token/hash/cipher/nonce/请求体/自由错误原因入库。
 - **验收（本机已执行）**：DB 中无明文凭据（假密码器边界 + 全库文件扫描）、跨账号/跨字段 AAD 失败（假密码器）、禁用/启用与全部合法/非法状态迁移、去重优先级与 email 规范化、JWT sub 不可由候选提供/覆盖、嵌套 SAVEPOINT 回滚不影响外层、IntegrityError 安全映射、`PRAGMA foreign_keys=ON` 断言、`id` NOT NULL、`sealed_digest` 子密钥语义、bootstrap 后端缺失 fail-fast（patch）、手动刷新零网络且仅审计、删除后 secret 级联删除而 audit 保留、审计白名单、`app/accounts` 无 HTTP/网络 import。**真实 AES-256-GCM 往返与跨 AAD/跨 key_version 用例已编写但因本机缺 `cryptography` 跳过**，未声称已实测（见 memory）。
-- **未实施（保持 Phase 2 待办）**：本地文件上传/TTL、统一 extractor、CPA/Sub2API 扁平与嵌套兼容导入器、预览、去重确认入库；本阶段不新增任何 API/admin 路由。
+- **未实施（仍属后续阶段）**：导入的 HTTP/API/admin 路由与上传 UI、显式“更新已有凭据”、OAuth、上游网络调用、图片/队列；本阶段不新增任何 API/admin 路由（Phase 2 解析/暂存/预览/整批确认已在 v1.9 补齐，并在 v1.10 按独立审查修复暂存总容量/清理时机/确认令牌绑定/异常清理，见下）。
 
-### Phase 2 — 导入（本地文件）
+### Phase 2 — 导入（本地文件）（v1.10：解析/暂存/预览/整批确认已实施）
 
-- 临时上传区 + TTL 清理；统一 account candidate extractor（§7.2）+ CPA / Sub2API / Generic / txt / Session / Codex adapter；
-- CPA 与 Sub2API 入口都必须覆盖扁平与嵌套形态，不按文件名或固定顶层格式分流；解析模式（自动识别 / CPA / Sub2API / 通用账号 JSON）只影响来源展示与默认映射；
-- 预览（来源 + 有效/重复/无效计数与依据）、确认入库、去重优先级、显式"更新已有凭据"；重复项**至少显示按固定优先级首次命中的依据**（account_id / sub / email），不承诺列出全部依据；
-- 丢弃列表（2FA、邮件凭据、邮件 key、`expired`/`last_refresh`/`high_quota`/`type`、`chatgpt_user_id`/`organization_id`/`expires_at`/`expires_in`、proxies/concurrency/priority/name/platform 等）单测覆盖；丢弃只统计字段数量、不记录值；
-- `disabled` 只接受明确布尔语义并映射为创建时的 disabled 状态；不接受任意 `status` 文本；
-- **验收（计划，非已实现）**：构造 **fake fixture 测试矩阵**，CPA 与 Sub2API 各自覆盖：单个扁平对象、顶层数组、`accounts`/`items`/`data` 封套、`credentials{}` 嵌套凭据、同文件 mixed valid/invalid 记录、duplicates（三种去重依据）；
-- **验收**：解析对最大深度与最大候选数的限制生效（超限明确报错/截断并有计数，不无界遍历）；缺少非空 `access_token`/`accessToken` 的记录预览为无效；日志中无凭据值（含 token 片段）；上传文件在确认/取消/异常后均被删除；DB 无明文。
+- **已实施（v1.9 + v1.10 安全/生命周期修复）**：
+  - 修正上限定格：单文件 ≤8 MiB、封套 ≤4 层、候选 ≤1000，超限硬错误（不截断）；**v1.10 新增 imports 目录总容量硬上限 32 MiB（只允许调小）**；
+  - 统一受限 extractor + CPA / Sub2API / Generic / txt / Session / Codex adapter；同一对象既是候选又含已知封套时两者都保留；未知键绝不扫描；TXT 规则：忽略空行（只计入 skipped）、行首尾空白会 trim、内部空白令 token 无效；
+  - CPA 与 Sub2API 入口均覆盖扁平与嵌套形态，不按文件名或固定顶层格式分流；解析模式只影响来源展示与默认映射；
+  - 安全预览三态（有效/重复/无效）+ 来源/计数 + 固定原因码；**重复只看首次命中的依据**；批内与 DB 共用同一优先级；不接受 token 作为去重键；
+  - 丢弃列表（2FA、邮件凭据、邮件 key、`expired`/`last_refresh`/`high_quota`/`type`、`chatgpt_user_id`/`organization_id`/`expires_at`/`expires_in`、proxies/concurrency/priority/name/platform 等）单测覆盖；只统计数量、不记录值，并汇总为告警/丢弃计数；v1.10 起非 mapping `credentials`/`extra` 与同容器被覆盖 alias 也计入丢弃（仍不保留值、不扩白名单）；
+  - `disabled` 只接受明确布尔语义，确认时直接映射为创建后的 disabled 状态；不接受任意 `status` 文本；
+  - `app/imports/staging.py`：白名单随机 ID、0600/0700、单文件 ≤8 MiB、**总容量 ≤32 MiB**、TTL 1 小时；清理时机 = **bootstrap 启动一次 + 每次 `stage` 前**（**无定时后台任务**）；`read` 遇过期文件先删后返回 `staged_not_found`；`stage` 遇 `BaseException` 先删半成品（`KeyboardInterrupt`/`SystemExit`/`CancelledError` 原样传播）；
+  - `app/bootstrap.py`：迁移完成后接入一次 `LocalImportStaging(paths.media_tmp_dir).purge()`，失败 fail-fast 阻止启动；
+  - `app/imports/service.py`：`prepare_bytes` / `prepare_staged` / `confirm` / `confirm_staged` / `cancel_staged`；HMAC 绑定 + 确认令牌；**确认/取消必须显式传入 `confirmation_token`**，恒定时间比较三方 token；已验证的暂存确认**在 DB 写入前**删暂存，删除失败不写库；上游返回形状不符契约时固定 `commit_contract_error` 且**不误称未写入**；预览/确认异常固定为 `preview_failed`/`commit_failed` 等安全码；**无状态、无 import_sessions、无 HTTP 路由、无网络**；
+  - 验收（已在本机 fake-data 执行）：解析/预览/确认全链路；DB 重复与批内重复优先级；`selected_indexes` 合法性与全批回滚（竞争重复、第二条写异常、加密异常）；token/binding/候选篡改拒绝；无/错 token 不删文件、正确 token 先删暂存再入库、删失败不写库；暂存总量/TTL read 删除/BaseException 清理/启动 purge；公开 repr/异常/日志/DB 文件无敏感明文；无 HTTP/网络 import；
+- **待实施（后续阶段，不在本次子阶段）**：上传 UI/管理面与 API 路由、设置项里的上限可配、**定时清理调度**（当前仅启动 + 每次暂存前）、**显式“更新已有凭据”**（需二次确认）、批次内 `pending_manual_oauth` 等后续状态流转。
 
 ### Phase 3 — OAuth 与待人工状态
 
@@ -746,3 +754,5 @@ Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_l
 | v1.6 | Phase 0 最后加固：①bootstrap 在 ensure 后按生产规则校验两把密钥（32 字节 + `0400` + app UID），既有坏长度/不合规权限同样 fail-fast（先于打开 DB）；`allow_non_posix=True` 仅供本机 fake-data 单测，`app/main.py` 绝不传；②文档修正 entrypoint 会**归一化既有密钥文件属主/模式至 app UID + 0400，但绝不改内容**，删除“仅权限校验/不重写”的矛盾表述；readiness 文案精确为“不建表、不写 probe 或业务数据；SQLite 只读 WAL 打开可能产生自身 -wal/-shm 辅助文件”；③AEAD `from_dict` 的 `key_version` 仅接受真正 int（排除 bool/str/float，避免 `int()` 截断）；④只读 DB URI 用 `Path.as_uri()` 百分号编码（兼容空格、`?`、`#`）；⑤Dockerfile 删除 `--forwarded-allow-ips "*"`，保留单 worker/proxy-headers，Phase 4 按 Caddy 网络收紧可信代理；⑥`scripts/verify-phase0.sh` 新增上述静态约束。业务范围未变。 |
 | v1.7 | Phase 1 已实施：新增 forward-only `0002_accounts.sql`（`accounts`/`account_secrets`/`audit_log`，partial unique + status/quota_reset 索引、disabled 镜像/来源/状态/字段/长度 CHECK，无明文列）；新增无路由 `app/accounts` 包（models/jwt/repository/service，`BEGIN IMMEDIATE` 原子写入）；凭据字段级 AEAD + key version，去重固定 account_id → 本地无验签 JWT `sub` → 规范化 email 的域隔离 HMAC（`FieldCipher.sealed_digest`）；状态机冻结 16 条合法边，同态/非法零写入、零审计；审计仅固定 actor/action/本地 UUID/IP；手动刷新仅追加审计并返回 `not_implemented`（零网络）；`quota_snapshot` ≤4 KiB JSON object、凭据明文 ≤8 KiB；`FieldCipher` 延迟导入 `cryptography` 以便无依赖环境测试密文封装/sealed_digest。Phase 2 的 CPA/Sub2API **扁平 + 嵌套**导入兼容仍为待实施；本阶段未新增路由/上游调用/OAuth/导入器/图片/队列。业务范围未变；真实 AES-GCM 与 Docker 未在本机实测（见 memory）。 |
 | v1.8 | 独立审查修正 Phase 1 账户层：①`accounts.id` 改为 `TEXT PRIMARY KEY NOT NULL`；②JWT `sub` 只从 access_token 本地无验签解析，`AccountCandidate` 删除可写 `jwt_sub`，不接受导入声称字段；③事务嵌套：外层 `BEGIN IMMEDIATE`、已有事务时用唯一 `SAVEPOINT`；④IntegrityError 只将 accounts 去重列 UNIQUE 映射为 `DuplicateAccount`，其余 CHECK/FK/NOT NULL/UNIQUE 统一安全 `AccountError`；⑤服务构造断言 `PRAGMA foreign_keys=ON`；⑥`sealed_digest` 改为先派生独立 HMAC 子密钥，明确仅单 `key_version=1`、无 keyring/轮换；⑦bootstrap 在密钥校验后、打开 DB 前 fail-fast 检查 AES-GCM 后端；⑧导入契约改为 V1 仅映射 credentials/account_id/email/plan_type/disabled，其余显式丢弃且只计数，`AccountCandidate.disabled` 仅接受 bool；§8.1 状态图改为实际冻结边；⑨预览只承诺按优先级首次命中的重复依据。业务范围未变；真实 AES-GCM 与 Docker 仍未在本机实测。 |
+| v1.10 | 独立审查修复 Phase 2 导入核心安全/生命周期：①Master 定格 imports 暂存目录**总容量硬上限 32 MiB**（可调小），`stage` 前清理过期普通文件并保证“现有+本次”不超限、超限删半成品；②清理时机 = bootstrap 启动一次 + 每次暂存前（**无定时后台任务**，不声称已调度），启动清理失败 fail-fast；③`read` 遇过期文件先删后返回 `staged_not_found`；④`stage` 对 `BaseException` 先删半成品，`KeyboardInterrupt`/`SystemExit`/`CancelledError` 原样传播，其余映射 `staged_io_error`；⑤`confirm`/`confirm_staged`/`cancel_staged` 必须显式传入 `confirmation_token`，恒定时间比较三方 token，验证不过不删文件不入库；⑥已验证的暂存确认**在 DB 写入前**删暂存（删失败不写库，固定 `staged_delete_failed`），上游返回形状违约时固定 `commit_contract_error` 且不误称未写入；⑦`prepare_staged` 的 kind/mode 解析等全部异常在删除保护内，预览异常固定 `preview_failed`；⑧TXT 规则写清“忽略空行、行首尾 trim、内部空白无效”；非 mapping `credentials`/同容器 alias 覆盖的丢弃计数更准确（不保留值、不扩白名单）；⑨确认令牌 Phase 2 仅进程内 + 未来 HTTP 会话层使用，当前无外部端点；`PreparedImport` 格式检查不等于安全性。业务范围未变。 |
+| v1.9 | Phase 2 子阶段实施（受限解析/暂存 → 预览 → 整批原子确认入库）：①Master 定格 8 MiB / 4 层容器 / 1000 候选，超限硬错误不截断；②extractor 同一对象既是候选又含已知封套时保留候选并继续仅遍历 `accounts`/`items`/`data`，未知键仍绝不扫描；③预览三态 valid/duplicate/invalid，重复依据只回固定码（account_id/jwt_sub/email/batch）且只显示按优先级首次命中；④`AccountService` 新增只读 `find_duplicate_basis`/`preview_duplicate_bases`（只回固定 basis，绝不回 DB ID/email/hash/token）与整批原子 `create_accounts`（外层 `BEGIN IMMEDIATE`、内层唯一 `SAVEPOINT`，同事务先预检 DB+批内重复再创建，任一失败整批回滚）；⑤新增 `app/imports/service.py`：HMAC 绑定+确认令牌、确认时重校验绑定后整批写入，DB 新重复/绑定不符/写失败统一固定安全错误并提示重新预览；⑥暂存在确认/取消/解析或确认异常后一律删除；⑦五种格式共用白名单 extractor/adapter，核心字段严格、可选元数据只丢弃并计入告警/丢弃计数；⑧无状态、无 `import_sessions` 持久化、无 HTTP 路由、无网络调用；公开 repr/异常/日志不含候选/token/email/路径/原始 JSON。业务范围未变。 |

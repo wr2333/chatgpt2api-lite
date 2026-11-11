@@ -25,7 +25,7 @@ dev = [
 
 [tool.setuptools]
 # 显式列出全部运行期包，避免自动发现漏掉 app.security / app.accounts 子包。
-packages = ["app", "app.security", "app.accounts"]
+packages = ["app", "app.security", "app.accounts", "app.imports"]
 
 [tool.setuptools.package-data]
 app = ["templates/*.html", "static/*", "migrations/*.sql"]

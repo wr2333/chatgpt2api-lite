@@ -18,7 +18,8 @@ import sqlite3
 import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from typing import Protocol
+from dataclasses import dataclass
+from typing import Final, Protocol
 
 from app.accounts import repository
 from app.accounts.jwt import extract_jwt_sub
@@ -69,6 +70,38 @@ _DUPLICATE_COLUMNS: dict[str, str] = {
     "accounts.jwt_sub": "jwt_sub",
     "accounts.email_hash": "email",
 }
+
+# 去重依据固定优先级（不得调整）；对外只回固定 basis。
+_IDENTITY_BASIS: Final[tuple[str, ...]] = ("account_id", "jwt_sub", "email")
+_LOOKUP_COLUMNS: Final[dict[str, str]] = {
+    "account_id": "account_id",
+    "jwt_sub": "jwt_sub",
+    "email": "email_hash",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateIdentity:
+    """私有去重身份：只在本模块内部使用，``repr`` 不输出任何值。"""
+
+    account_id: str | None = None
+    jwt_sub: str | None = None
+    email_hash: str | None = None
+
+    def pairs(self) -> tuple[tuple[str, str], ...]:
+        values = (
+            ("account_id", self.account_id),
+            ("jwt_sub", self.jwt_sub),
+            ("email", self.email_hash),
+        )
+        return tuple((basis, value) for basis, value in values if value is not None)
+
+    def __repr__(self) -> str:
+        return "_CandidateIdentity(<hidden>)"
+
+
+def _empty_seen() -> dict[str, set[str]]:
+    return {basis: set() for basis in _IDENTITY_BASIS}
 
 
 def _duplicate_reason(exc: sqlite3.IntegrityError) -> str | None:
@@ -214,6 +247,98 @@ class AccountService:
         if view is None:  # pragma: no cover - 插入成功后不应发生
             raise AccountError("账号写入后读取失败")
         return view
+
+    # ------------------------------------- 只读查重（供 imports 调用）
+    def find_duplicate_basis(self, candidate: AccountCandidate) -> str | None:
+        """只读单候选查重：返回固定 basis（account_id/jwt_sub/email）或 None。
+
+        优先级固定为 account_id → （从 ``access_token`` 本地无验签解析的）
+        jwt_sub → email HMAC；**绝不**返回数据库 ID、email 明文/hash 或 token。
+        本方法只读，不写入/不审计。
+        """
+        identity = self._identity_of(self._require_candidate(candidate))
+        return self._first_duplicate_basis(identity, _empty_seen(), {})
+
+    def preview_duplicate_bases(
+        self, candidates: Iterable[AccountCandidate]
+    ) -> tuple[str | None, ...]:
+        """只读批量查重（供预览）：逐个返回固定 basis 或 None。
+
+        DB 重复与批内重复都按同一优先级 account_id → jwt_sub → email
+        首次命中；批内按首次出现判断（已出现过的身份全部登记）。
+        """
+        items = self._candidate_tuple(candidates)
+        identities = tuple(self._identity_of(item) for item in items)
+        seen = _empty_seen()
+        cache: dict[tuple[str, str], bool] = {}
+        bases: list[str | None] = []
+        for identity in identities:
+            bases.append(self._first_duplicate_basis(identity, seen, cache))
+            self._remember_identity(identity, seen)
+        return tuple(bases)
+
+    # ------------------------------------------------------------ 整批原子创建
+    def create_accounts(
+        self,
+        candidates: Iterable[AccountCandidate],
+        *,
+        actor: str = "admin",
+        ip: str | None = None,
+    ) -> tuple[str, ...]:
+        """整批原子创建：同一事务内先预检全部重复，再创建；失败全部回滚。
+
+        * 外层 ``BEGIN IMMEDIATE``；若调用方已在事务内则退化为唯一 ``SAVEPOINT``；
+        * 预检覆盖 DB 现有重复与**批内重复**（account_id → jwt_sub → email）；
+        * 任一重复/约束/加密失败都整批回滚，绝不部分入库；
+        * 不把 access token 作为任何持久/去重键；返回本地 ID（不含凭据）。
+        """
+        self._check_actor(actor)
+        self._check_ip(ip)
+        items = self._candidate_tuple(candidates)
+        if not items:
+            raise ValidationError("candidate 序列不能为空")
+        local_ids = tuple(self._new_local_id() for _ in items)
+        identities = tuple(self._identity_of(item) for item in items)
+        quota_jsons = tuple(
+            canonical_quota_snapshot(item.quota_snapshot) for item in items
+        )
+        now = utc_now()
+        try:
+            with self._transaction():
+                # 第一遍：只读预检（DB + 批内），全部通过前不写任何行。
+                seen = _empty_seen()
+                cache: dict[tuple[str, str], bool] = {}
+                for identity in identities:
+                    basis = self._first_duplicate_basis(identity, seen, cache)
+                    if basis is not None:
+                        raise DuplicateAccount(basis)
+                    self._remember_identity(identity, seen)
+                # 第二遍：元数据 + 密文 + 审计（同一事务，任一失败全回滚）。
+                for candidate, local_id, identity, quota_json in zip(
+                    items, local_ids, identities, quota_jsons
+                ):
+                    repository.insert_account(
+                        self._conn,
+                        local_id=local_id,
+                        source_type=candidate.source_type,
+                        account_id=identity.account_id,
+                        jwt_sub=identity.jwt_sub,
+                        email_hash=identity.email_hash,
+                        plan_type=candidate.plan_type,
+                        quota_snapshot_json=quota_json,
+                        quota_reset_at=candidate.quota_reset_at,
+                        disabled=candidate.disabled,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    self._write_secrets(candidate, local_id, now)
+                    self._audit(ACCOUNT_CREATE, local_id, actor, ip, now)
+        except sqlite3.IntegrityError as exc:
+            reason = _duplicate_reason(exc)
+            if reason is not None:
+                raise DuplicateAccount(reason) from None
+            raise AccountError("账号批量写入违反数据库约束") from None
+        return local_ids
 
     # ---------------------------------------------------------------- 读取
     def get_account(self, account_id: str) -> AccountView | None:
@@ -476,6 +601,63 @@ class AccountService:
     @staticmethod
     def _new_local_id() -> str:
         return uuid.uuid4().hex
+
+    @staticmethod
+    def _require_candidate(candidate: object) -> AccountCandidate:
+        if not isinstance(candidate, AccountCandidate):
+            raise ValidationError("candidate 必须是 AccountCandidate")
+        return candidate
+
+    @classmethod
+    def _candidate_tuple(
+        cls, candidates: object
+    ) -> tuple[AccountCandidate, ...]:
+        if isinstance(candidates, (str, bytes, bytearray)) or not isinstance(
+            candidates, Iterable
+        ):
+            raise ValidationError("candidates 必须是 AccountCandidate 序列")
+        items = tuple(candidates)
+        for item in items:
+            cls._require_candidate(item)
+        return items
+
+    def _identity_of(self, candidate: AccountCandidate) -> _CandidateIdentity:
+        """从候选计算去重身份：sub 只来自 access_token 本地解析。"""
+        return _CandidateIdentity(
+            account_id=candidate.account_id,
+            jwt_sub=self._sub_from_token(candidate.access_token),
+            email_hash=self._email_hash(candidate.email),
+        )
+
+    def _first_duplicate_basis(
+        self,
+        identity: _CandidateIdentity,
+        seen: dict[str, set[str]],
+        cache: dict[tuple[str, str], bool],
+    ) -> str | None:
+        """按固定优先级返回首次命中的 basis；DB 与批内都检查，只回固定码。"""
+        for basis, value in identity.pairs():
+            bucket = seen.get(basis)
+            if bucket is not None and value in bucket:
+                return basis
+            key = (basis, value)
+            existing = cache.get(key)
+            if existing is None:
+                existing = (
+                    repository.find_by(self._conn, _LOOKUP_COLUMNS[basis], value)
+                    is not None
+                )
+                cache[key] = existing
+            if existing:
+                return basis
+        return None
+
+    @staticmethod
+    def _remember_identity(
+        identity: _CandidateIdentity, seen: dict[str, set[str]]
+    ) -> None:
+        for basis, value in identity.pairs():
+            seen[basis].add(value)
 
     @staticmethod
     def _sub_from_token(token: str) -> str | None:
