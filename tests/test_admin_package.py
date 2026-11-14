@@ -126,7 +126,10 @@ class AdminPackageBoundaryTests(unittest.TestCase):
         # Phase 4D：追加且仅追加对外 API router（main 不内联任何路由）。
         self.assertIn("from app.api.routes import router as api_router", source)
         self.assertIn("application.include_router(api_router)", source)
-        self.assertEqual(source.count("include_router("), 2)
+        # Phase 5B：追加且仅追加公开媒体 router。
+        self.assertIn("from app.media.routes import router as media_router", source)
+        self.assertIn("application.include_router(media_router)", source)
+        self.assertEqual(source.count("include_router("), 3)
         self.assertEqual(source.count(".mount("), 1)
         self.assertIsNone(
             re.search(
