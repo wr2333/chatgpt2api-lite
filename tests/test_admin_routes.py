@@ -44,6 +44,10 @@ EXPECTED_ROUTES = {
     ("post", "/admin/settings/api-keys/{key_id}/revoke"),
     ("post", "/admin/settings/runtime"),
     ("get", "/admin/accounts"),
+    ("get", "/admin/accounts/import"),
+    ("post", "/admin/accounts/import"),
+    ("post", "/admin/accounts/import/confirm"),
+    ("post", "/admin/accounts/import/cancel"),
     ("post", "/admin/accounts/{account_id}/enable"),
     ("post", "/admin/accounts/{account_id}/disable"),
     ("post", "/admin/accounts/{account_id}/delete"),
@@ -77,6 +81,10 @@ SLIDING_FUNCTIONS = (
     "revoke_api_key",
     "update_runtime_settings",
     "accounts_page",
+    "import_page",
+    "import_upload",
+    "import_confirm",
+    "import_cancel",
     "_status_change",
     "delete_account",
     "images_page",
@@ -102,6 +110,10 @@ AUTH_CALLS = {
     "revoke_api_key": "admin.authenticate_csrf(token, csrf)",
     "update_runtime_settings": "admin.authenticate_csrf(token, csrf)",
     "accounts_page": "admin.authenticate(token)",
+    "import_page": "admin.authenticate(token)",
+    "import_upload": "admin.authenticate_csrf(token, csrf)",
+    "import_confirm": "admin.authenticate_csrf(token, csrf)",
+    "import_cancel": "admin.authenticate_csrf(token, csrf)",
     "_status_change": "admin.authenticate_csrf(token, csrf)",
     "delete_account": "admin.authenticate_csrf(token, csrf)",
     "images_page": "admin.authenticate(token)",
@@ -237,7 +249,7 @@ class AdminRouteStaticTests(unittest.TestCase):
         # 强制改密的三个跳转（设置页/创建/吊销）也按认证成功滑动。
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         self.assertEqual(
-            source.count('_slide_session(_redirect("/admin/password"), token)'), 12
+            source.count('_slide_session(_redirect("/admin/password"), token)'), 16
         )
 
     def test_sliding_never_replaces_clearing_or_error_responses(self) -> None:
@@ -522,7 +534,7 @@ class AdminImageStaticTests(unittest.TestCase):
                 ("post", "/admin/images/batch-delete"),
             },
         )
-        self.assertEqual(len(EXPECTED_ROUTES), 19)
+        self.assertEqual(len(EXPECTED_ROUTES), 23)
         self.assertIn('IMAGES_PATH = "/admin/images"', self.source)
 
     def test_content_route_accepts_only_one_fixed_query(self) -> None:

@@ -40,6 +40,7 @@ SKELETON_FILES=(
     app/templates/admin_settings.html
     app/templates/admin_accounts.html
     app/templates/admin_account_delete.html
+    app/templates/admin_import.html
     app/templates/admin_images.html
     app/templates/admin_image_delete.html
     app/templates/admin_image_batch_delete.html
@@ -176,6 +177,10 @@ ADMIN_EXPECTED_ROUTES=(
     'post /admin/settings/api-keys/{key_id}/revoke'
     'post /admin/settings/runtime'
     'get /admin/accounts'
+    'get /admin/accounts/import'
+    'post /admin/accounts/import'
+    'post /admin/accounts/import/confirm'
+    'post /admin/accounts/import/cancel'
     'post /admin/accounts/{account_id}/enable'
     'post /admin/accounts/{account_id}/disable'
     'post /admin/accounts/{account_id}/delete'
@@ -200,9 +205,9 @@ fi
 admin_expected_sorted="$(printf '%s\n' "${ADMIN_EXPECTED_ROUTES[@]}" | sort)"
 admin_actual_sorted="$(printf '%s\n' "$admin_routes_normalized" | grep . | sort)"
 if [ "$admin_actual_sorted" = "$admin_expected_sorted" ]; then
-    pass "admin router 路径/方法集合精确等于 19 条白名单（无缺漏/无额外）"
+    pass "admin router 路径/方法集合精确等于 23 条白名单（无缺漏/无额外）"
 else
-    bad "admin router 路径/方法集合与 19 条白名单不一致"
+    bad "admin router 路径/方法集合与 23 条白名单不一致"
     printf '%s\n' "$admin_actual_sorted" | sed 's/^/      actual: /'
 fi
 for route in "${ADMIN_EXPECTED_ROUTES[@]}"; do
@@ -280,6 +285,25 @@ hasnt '\|safe|onclick=|javascript:|<script' app/templates/admin_account_delete.h
     "删除确认模板无 |safe / 内联 JS"
 has 'href="/admin/accounts"' app/templates/admin_settings.html "设置页含账号入口"
 hasnt 'href="/admin' app/templates/base.html "base 导航不含管理链接（不破坏 login）"
+
+printf '\n== 账号导入后台入口（S1–S4）静态约束 ==\n'
+# 只处理管理员 HTTP 上传到受限暂存的内容：不读凭据样本目录、不新增预览路由。
+has 'LocalImportStaging\(' app/admin/routes.py "导入入口使用受限本地暂存"
+has 'ImportService\(' app/admin/routes.py "导入入口使用无状态 ImportService"
+has 'prepare_staged' app/admin/routes.py "预览/确认/取消都重新准备暂存"
+has 'confirm_staged' app/admin/routes.py "确认走整批原子 confirm_staged"
+has 'cancel_staged' app/admin/routes.py "取消走绑定令牌 cancel_staged"
+has 'UploadFile' app/admin/routes.py "上传接收 multipart 文件"
+hasnt '/preview|/import/\{' app/admin/routes.py "导入入口无额外预览/参数化路由"
+has 'multipart/form-data' app/templates/admin_import.html "上传页为 multipart 表单"
+has 'name="staged_id"' app/templates/admin_import.html "预览页隐藏暂存 ID"
+has 'name="confirmation_token"' app/templates/admin_import.html "预览页隐藏确认令牌"
+has 'name="csrf"' app/templates/admin_import.html "导入页表单含 CSRF"
+hasnt '\|safe|onclick=|javascript:|<script' app/templates/admin_import.html \
+    "导入模板无 |safe / 内联 JS"
+hasnt 'access_token|refresh_token|id_token|password|jwt_sub|email_hash|accountFile' \
+    app/templates/admin_import.html "导入模板不含凭据/样本目录字样"
+has 'href="/admin/accounts/import"' app/templates/admin_accounts.html "账号页含导入入口"
 
 printf '\n== api router 源级精确白名单（app/api/routes.py）==\n'
 # 直接扫描对外 API 路由源码：不依赖测试文件名/测试名。

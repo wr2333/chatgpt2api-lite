@@ -1,8 +1,8 @@
-"""Phase 4C/4E/5C 管理面 HTTP 接线（唯一允许的管理路由集合）。
+"""Phase 4C/4E/5C + 账号导入入口 管理面 HTTP 接线（唯一允许的管理路由集合）。
 
 边界：
-* 只注册任务白名单中的 19 个 GET/POST 与 ``/static`` 挂载（Phase 5C 新增
-  ``/admin/images`` 图片库 5 条）；
+* 只注册任务白名单中的 23 个 GET/POST 与 ``/static`` 挂载（Phase 5C 新增
+  ``/admin/images`` 图片库 5 条、账号导入入口 4 条）；
 * 每个请求在同一同步调用栈内打开 SQLite 连接、构造 ``FieldCipher`` /
   ``AdminService`` / ``ApiKeyService`` / ``AccountService``，并在 ``finally``
   关闭；不把连接、密钥或 token 放入 ``app.state``；
@@ -21,6 +21,14 @@
   账号元数据、凭据密文表与 ``audit_log`` 零写入/零审计（认证成功
   时按既有规则滑动 ``admin_sessions``，属正常会话维护，不算账号写，也不产生
   审计事件）；
+* 账号导入入口只处理管理员经 HTTP 主动上传的 multipart 内容：先写入
+  ``<media_tmp_dir>/imports`` 受限暂存（沿用 8 MiB 单文件 / 32 MiB 总量 /
+  1 小时 TTL），再用无状态 ``ImportService`` 渲染不含凭据的预览；确认/取消
+  都从同一预览表单回传 opaque ``staged_id`` + 隐藏 ``confirmation_token``，
+  不接受逐项选择（确认整批导入全部 valid），令牌只出现在受保护的 no-store
+  HTML 隐藏字段，绝不进入 URL/日志/普通文本；不读取、不列出、不解析
+  凭据样本目录；页面与错误响应不回显凭据、邮箱、JWT、token、原始 JSON、
+  原始文件名或真实暂存路径，也不显示新账号 ID；
 * 不渲染明文密码与账号凭据类 secret；CSRF 令牌只作为受控表单的隐藏字段
   渲染，不写日志、不落库（服务端派生，非 DB 列）；API Key 明文仅在创建成功
   的既有一次性响应中展示（Phase 4A 语义，``no-store``），不写日志、不落库、
@@ -31,12 +39,13 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
@@ -68,6 +77,16 @@ from app.api_keys.models import (
 from app.api_keys.service import ApiKeyService
 from app.config import Paths
 from app.db import connect
+from app.imports import (
+    DEFAULT_LIMITS,
+    ImportCommitResult,
+    ImportFailure,
+    ImportKind,
+    ImportPreview,
+    ImportService,
+    LocalImportStaging,
+    ParseMode,
+)
 from app.media.admin import ImageState, require_batch_ids
 from app.media.downloads import DownloadTokenService, download_content_url
 from app.media.models import (
@@ -147,6 +166,39 @@ SOURCE_LABELS = {
     SourceType.CODEX.value: "Codex",
     SourceType.OAUTH.value: "OAuth",
 }
+
+# 账号导入入口（唯一路径常量；确认/取消只跳回固定账号列表）。
+IMPORT_PATH = "/admin/accounts/import"
+# 导入格式/解析模式标签：固定白名单，不回显任何未通过白名单的输入。
+IMPORT_KIND_LABELS = {
+    ImportKind.CPA.value: "CPA",
+    ImportKind.SUB2API.value: "Sub2API",
+    ImportKind.GENERIC_JSON.value: "通用 JSON",
+    ImportKind.TXT.value: "TXT",
+    ImportKind.SESSION.value: "Session",
+    ImportKind.CODEX.value: "Codex",
+}
+PARSE_MODE_LABELS = {
+    ParseMode.AUTO.value: "自动识别",
+    ParseMode.CPA.value: "CPA",
+    ParseMode.SUB2API.value: "Sub2API",
+    ParseMode.GENERIC_JSON.value: "通用 JSON",
+}
+# 预览原因码的安全中文标签（只按固定 code 映射，绝不回显候选字段）。
+DUPLICATE_REASON_LABELS = {
+    "account_id": "账号标识已存在",
+    "jwt_sub": "令牌主体已存在",
+    "email": "邮箱标识已存在",
+    "batch": "本次文件内重复",
+}
+INVALID_REASON_LABELS = {
+    "missing_access_token": "缺少访问令牌",
+    "invalid_access_token": "访问令牌非法",
+    "invalid_record": "记录无法安全规范化",
+}
+# 回传字段严格校验：opaque 暂存 ID 与派生确认令牌的固定形态。
+_IMPORT_STAGED_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_IMPORT_CONFIRMATION_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _secure(response: Response) -> Response:
@@ -769,6 +821,271 @@ def accounts_page(
         ),
         token,
     )
+
+
+# --------------------------------------------------- 账号导入入口（限制路由 4 条）
+def _import_service(
+    accounts: AccountService,
+    paths: Paths,
+    staging: LocalImportStaging,
+) -> ImportService:
+    """构造无状态导入服务：连接/密码器/暂存只在单请求内，绝不进应用级状态。"""
+    return ImportService(
+        accounts,
+        _open_cipher(paths),
+        limits=DEFAULT_LIMITS,
+        staging=staging,
+    )
+
+
+def _import_reason_counts(
+    preview: ImportPreview, state: str, labels: dict[str, str]
+) -> tuple[tuple[str, int], ...]:
+    """按固定标签顺序汇总原因计数（只输出固定中文标签与计数）。"""
+    counts: list[tuple[str, int]] = []
+    for code, label in labels.items():
+        total = sum(
+            1
+            for record in preview.records
+            if record.state == state and record.reason == code
+        )
+        if total:
+            counts.append((label, total))
+    return tuple(counts)
+
+
+def _render_import(
+    request: Request,
+    auth: SessionAuth,
+    *,
+    kind_value: str = "",
+    mode_value: str = "",
+    preview: ImportPreview | None = None,
+    staged_id: str = "",
+    confirmation_token: str = "",
+    result: ImportCommitResult | None = None,
+) -> Response:
+    """上传页/预览页/完成页共用一个模板；只渲染安全计数与固定标签。"""
+    return _html(
+        request,
+        "admin_import.html",
+        {
+            "csrf_token": auth.csrf_token,
+            "kind_labels": IMPORT_KIND_LABELS,
+            "mode_labels": PARSE_MODE_LABELS,
+            "kind_value": kind_value,
+            "mode_value": mode_value,
+            "preview": preview,
+            "staged_id": staged_id,
+            "confirmation_token": confirmation_token,
+            "duplicate_labels": (
+                ()
+                if preview is None
+                else _import_reason_counts(preview, "duplicate", DUPLICATE_REASON_LABELS)
+            ),
+            "invalid_labels": (
+                ()
+                if preview is None
+                else _import_reason_counts(preview, "invalid", INVALID_REASON_LABELS)
+            ),
+            "result": result,
+        },
+    )
+
+
+@router.get("/admin/accounts/import")
+def import_page(request: Request) -> Response:
+    """上传页：已认证且非 must_change 才可访问；未认证沿既有登录跳转。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                auth = admin.authenticate(token)
+            except AdminSessionInvalid:
+                response = _redirect("/admin/login")
+                _clear_session(response)
+                return response
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_render_import(request, auth), token)
+
+
+@router.post("/admin/accounts/import")
+def import_upload(
+    request: Request,
+    kind: str = Form(""),
+    mode: str = Form(""),
+    csrf: str = Form(""),
+    upload: UploadFile | None = File(None),
+) -> Response:
+    """接收 multipart 上传：写受限暂存 → 无状态预览 → 直接渲染预览页。
+
+    无文件/非法 kind/mode/暂存与解析失败统一固定 400，绝不回显输入、原始文件名、
+    凭据或真实暂存路径；成功直接把预览渲染在当前 POST 响应（不增加 GET 预览路由）。
+    """
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                resolved_kind = ImportKind.parse(kind)
+                resolved_mode = ParseMode.parse(mode)
+            except ValueError:
+                return _fixed(400, "请求无效")
+            if upload is None:
+                return _fixed(400, "请求无效")
+            paths = _paths(request)
+            staging = LocalImportStaging(paths.media_tmp_dir)
+            service = _import_service(accounts, paths, staging)
+            try:
+                # 上传流只交给受限暂存，路由自己不读取/打印任何 bytes。
+                staged = staging.stage(upload.file)
+                preview, prepared = service.prepare_staged(
+                    staged.opaque_id, resolved_kind, resolved_mode
+                )
+            except ImportFailure:
+                # 包含超限/总量已满/暂存读写/解析/预览失败：固定安全错误。
+                return _fixed(400, "请求无效")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(
+        _render_import(
+            request,
+            auth,
+            kind_value=resolved_kind.value,
+            mode_value=resolved_mode.value,
+            preview=preview,
+            staged_id=str(prepared.staged_id),
+            confirmation_token=preview.confirmation_token,
+        ),
+        token,
+    )
+
+
+def _import_staged_fields(
+    staged_id: str,
+    confirmation_token: str,
+    kind: str,
+    mode: str,
+) -> tuple[str, ImportKind, ParseMode] | None:
+    """严格校验回传字段：只有固定形态的 opaque ID/派生令牌与白名单 kind/mode。"""
+    if _IMPORT_STAGED_ID_RE.fullmatch(staged_id) is None:
+        return None
+    if _IMPORT_CONFIRMATION_TOKEN_RE.fullmatch(confirmation_token) is None:
+        return None
+    try:
+        resolved_kind = ImportKind.parse(kind)
+        resolved_mode = ParseMode.parse(mode)
+    except ValueError:
+        return None
+    return staged_id, resolved_kind, resolved_mode
+
+
+@router.post("/admin/accounts/import/confirm")
+def import_confirm(
+    request: Request,
+    staged_id: str = Form(""),
+    kind: str = Form(""),
+    mode: str = Form(""),
+    confirmation_token: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """一次性确认：重新准备暂存后再校令牌，整批导入全部 valid（不接受选择）。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            fields = _import_staged_fields(staged_id, confirmation_token, kind, mode)
+            if fields is None:
+                return _fixed(400, "请求无效")
+            clean_id, resolved_kind, resolved_mode = fields
+            paths = _paths(request)
+            staging = LocalImportStaging(paths.media_tmp_dir)
+            service = _import_service(accounts, paths, staging)
+            try:
+                _preview, prepared = service.prepare_staged(
+                    clean_id, resolved_kind, resolved_mode
+                )
+                result = service.confirm_staged(
+                    prepared,
+                    confirmation_token=confirmation_token,
+                    actor="admin",
+                    ip=None,
+                )
+            except ImportFailure:
+                # 令牌/绑定/过期/新重复/暂存删除/写入失败：只回固定安全错误。
+                return _fixed(400, "请求无效")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_render_import(request, auth, result=result), token)
+
+
+@router.post("/admin/accounts/import/cancel")
+def import_cancel(
+    request: Request,
+    staged_id: str = Form(""),
+    kind: str = Form(""),
+    mode: str = Form(""),
+    confirmation_token: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """取消导入：只有绑定令牌校验通过才删除暂存，成功固定跳回账号列表。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            fields = _import_staged_fields(staged_id, confirmation_token, kind, mode)
+            if fields is None:
+                return _fixed(400, "请求无效")
+            clean_id, resolved_kind, resolved_mode = fields
+            paths = _paths(request)
+            staging = LocalImportStaging(paths.media_tmp_dir)
+            service = _import_service(accounts, paths, staging)
+            try:
+                _preview, prepared = service.prepare_staged(
+                    clean_id, resolved_kind, resolved_mode
+                )
+                service.cancel_staged(
+                    prepared, confirmation_token=confirmation_token
+                )
+            except ImportFailure:
+                return _fixed(400, "请求无效")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(ACCOUNTS_PATH), token)
 
 
 def _status_change(

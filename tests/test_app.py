@@ -27,6 +27,10 @@ ALLOWED_ROUTES = {
     ("/admin/settings/api-keys/{key_id}/revoke", frozenset({"POST"})),
     ("/admin/settings/runtime", frozenset({"POST"})),
     ("/admin/accounts", frozenset({"GET", "HEAD"})),
+    ("/admin/accounts/import", frozenset({"GET", "HEAD"})),
+    ("/admin/accounts/import", frozenset({"POST"})),
+    ("/admin/accounts/import/confirm", frozenset({"POST"})),
+    ("/admin/accounts/import/cancel", frozenset({"POST"})),
     ("/admin/accounts/{account_id}/enable", frozenset({"POST"})),
     ("/admin/accounts/{account_id}/disable", frozenset({"POST"})),
     ("/admin/accounts/{account_id}/delete", frozenset({"POST"})),
@@ -117,6 +121,10 @@ class AppSkeletonTests(unittest.TestCase):
             self.assertEqual(accounts.status_code, 303)
             self.assertEqual(accounts.headers["location"], "/admin/login")
             self.assertEqual(accounts.headers["cache-control"], "no-store")
+            imports = client.get("/admin/accounts/import")
+            self.assertEqual(imports.status_code, 303)
+            self.assertEqual(imports.headers["location"], "/admin/login")
+            self.assertEqual(imports.headers["cache-control"], "no-store")
             images = client.get("/admin/images")
             self.assertEqual(images.status_code, 303)
             self.assertEqual(images.headers["location"], "/admin/login")
