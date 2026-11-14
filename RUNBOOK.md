@@ -1,0 +1,170 @@
+# RUNBOOK（部署运维）
+
+本文件只记录**仓库当前已实现**的运维能力。所有命令均**未在真实 Docker / Debian / HTTPS
+环境实测**；下文以 Debian 12 + Docker Compose 为前提，不作为已验证的运行承诺。
+
+## 0. 前提与硬边界
+
+- 两个服务：`app`（只 `expose 8080`，不发布宿主端口）与 `caddy`（80/443、自动 HTTPS）。
+- `app` 数据卷固定为 `/data/{db,media,config,secrets,backup}`，与 `app/config.py` 的 `Paths` 一致。
+- `app` 容器先以 root 初始化卷目录，随后 `setpriv` 降权到 app UID（10001）运行。
+- **禁止**：`docker compose down -v`、`docker volume prune`、`docker system prune --volumes`、
+  删除或重建任何具名卷。仓库不提供卷删除能力。
+- 维护命令一律在容器内以 app 用户执行；宿主侧只经由
+  `docker compose run --rm --no-deps app ...`（不启动 caddy、不发布端口）或
+  `scripts/ops.sh` 固定包装。
+
+## 1. 启动与就绪
+
+```sh
+cp .env.example .env            # 只填 DOMAIN / PUBLIC_BASE_URL 等非敏感值
+# 在 .env 里固定 APP_IMAGE_TAG（示例 0.1.0）：Compose 实际读取这里，build 与 up 都以它为目标
+docker compose build app        # 产物 tag = chatgpt2api-lite-app:<APP_IMAGE_TAG>
+docker compose up -d --no-build        # 首次部署同时起 app 与 caddy，仍然不做隐式 build
+docker compose ps
+sh scripts/ops.sh readiness
+```
+
+`APP_IMAGE_TAG` 只从 `.env` 读取（对应 `compose.yaml` 的
+`image: chatgpt2api-lite-app:${APP_IMAGE_TAG:-0.1.0}`）。**禁止**在有改动的镜像上
+执行不带 `--no-build` 的 `docker compose up -d`：那会隐式 build，把当前代码打进当时
+生效的 tag（可能是旧 tag），破坏回滚基线。
+
+`readiness` = `python -m app.readiness`：只读检查目录可写、密钥文件存在与权限、
+SQLite `integrity_check`、迁移版本；只有输出 `readiness: ok` 才算就绪。
+它不监听端口、不生成密钥、不迁移、不写业务数据。
+
+## 2. 维护命令与退出码
+
+只通过固定包装调用（`scripts/ops.sh` 只接受下列形态，不做动态求值、不拼接用户输入）：
+
+| 子命令 | 容器内等价命令 |
+|---|---|
+| `sh scripts/ops.sh readiness` | `python -m app.readiness` |
+| `sh scripts/ops.sh backup-create` | `python -m app.backup create` |
+| `sh scripts/ops.sh backup-verify <snapshot>` | `python -m app.backup verify <snapshot>` |
+| `sh scripts/ops.sh backup-restore <snapshot> --confirm` | `python -m app.backup restore <snapshot> --confirm` |
+
+`<snapshot>` 只能是单段名 `snapshot-YYYYMMDDTHHMMSSZ-<8hex>` 或 `rollback-...`；
+包装脚本先做形态校验，不合法直接返回 `2`，不会调用 Docker。
+
+退出码（直接透传 app 命令）：`0` 成功、`1` 执行失败、`2` 用法错误或缺少 `--confirm`。
+错误输出只有固定 `error: <code>`，不含数据库内容、媒体原文、路径或凭据。
+
+**维护态前置（硬要求）**：`backup-restore` 只能在 app 停机时执行。
+
+```sh
+docker compose stop app
+sh scripts/ops.sh backup-verify <snapshot>       # 先只读校验
+sh scripts/ops.sh backup-restore <snapshot> --confirm
+sh scripts/ops.sh readiness
+docker compose start app
+```
+
+包装脚本**不会**替你停止或启动 app（避免恢复失败后自动暴露服务），也不声称
+restore 在线安全。`backup-create` 同样建议在静止点（`docker compose stop app` 之后）执行。
+`OPS_DRY_RUN=1` 只打印将要执行的固定命令，不调用 Docker，用于本地校验包装逻辑。
+
+## 3. 快照内容与限制
+
+包含：SQLite backup API 一致性副本（`db/app.sqlite3`）、`media/`（排除 `media/tmp`）、
+固定字段 `manifest.json`（格式版本、schema 版本、创建时间、相对路径、大小、SHA-256）。
+
+**不包含**：`/data/secrets`（主密钥、签名密钥、初始密码文件）、环境变量、`.env`、
+任何凭据样本目录。因此**仅凭快照无法在新机器还原可用实例**，密钥卷必须由部署组织单独保护（§5）。
+
+## 4. 升级 / 回滚 / 数据恢复
+
+### 4.1 升级（先备份，先记旧 tag，再换新固定 tag）
+
+镜像 tag 必须固定为显式版本，禁止 `latest`。Compose 的 `build` 与 `up` 都从 `.env` 的
+`APP_IMAGE_TAG` 取目标 tag，所以顺序必须是：**记录旧 tag → 备份 → 把目标 tag 写入 `.env`
+→ 用该目标 tag build → `--no-build` 启动**。先 build 再改 tag 会给旧 tag 打进新代码，
+回滚基线随即失效。
+
+```sh
+# 1) 记录当前固定 tag = 回滚基线，并确认镜像在本地
+grep '^APP_IMAGE_TAG=' .env                  # 记下这个值，回滚要用
+docker image ls chatgpt2api-lite-app         # 应能看到该 tag
+
+# 2) 静止点备份
+sh scripts/ops.sh readiness                  # 升级前基线
+docker compose stop app
+sh scripts/ops.sh backup-create              # 记下输出里的 snapshot 名
+
+# 3) 先把目标固定 tag 写入 .env（Compose 实际读取的位置），再 build
+docker compose config | grep 'image:'        # 确认目标固定 tag 已生效
+docker compose build app                     # 产物 = chatgpt2api-lite-app:<目标固定 tag>
+
+# 4) 显式 build 之后才启动，禁止隐式 build
+docker compose up -d --no-build app
+sh scripts/ops.sh readiness
+```
+
+回滚依赖旧 tag 仍在本地（`docker image ls` 可见），否则无法回到旧版本。
+
+### 4.2 代码回滚 ≠ 数据恢复
+
+- **代码回滚**（只换镜像，绝不重新构建）：先停 app，把 `.env` 里的 `APP_IMAGE_TAG` 改回
+  第 1 步记录的旧固定 tag，再用 `--no-build` 启动本地已有的旧镜像。
+
+  ```sh
+  docker compose stop app
+  docker compose config | grep 'image:'      # 确认已指回旧固定 tag
+  docker compose up -d --no-build app        # 用本地旧镜像启动，不 build、不 pull
+  sh scripts/ops.sh readiness
+  ```
+
+  **禁止**在回滚路径执行 `docker compose build` 或 `docker compose pull`：两者都会替换或
+  重写旧固定 tag，把回滚基线破坏掉。
+- **数据恢复**：`backup-restore`（覆盖数据库与媒体文件），按 §2 维护态流程执行。
+- 两者不能互相替代：换回旧镜像不会撤销已写入的数据；恢复数据也不会撤销已运行的代码逻辑。
+
+### 4.3 失败回滚
+
+1. `readiness` 未通过或行为异常 → 先 `docker compose stop app`，避免带病服务继续接收请求。
+2. 代码问题 → 按 §4.2 把 `.env` 的 `APP_IMAGE_TAG` 改回旧固定 tag，
+   `docker compose up -d --no-build app` 启动，再跑 `readiness`。
+3. 数据问题（需要回到快照时刻）→ 按 §2 维护态流程执行 `backup-restore`；
+   restore 会在覆盖前自动创建 `rollback-*` 快照，输出会打印其名字，请保留。
+4. 仍失败 → 停止操作并保留现场（`app` 保持停机），不要删除卷。
+
+### 4.4 恢复与快照的真实限制
+
+- restore 只支持**当前 schema / 当前布局**：清单 schema 版本或快照内 `schema_migrations`
+  与仓库迁移文件不一致时 fail-closed（如 `schema_mismatch`），不做跨版本升级或降级。
+- 覆盖顺序 = 校验暂存 → 创建 `rollback-*` → SQLite backup API 覆盖数据库 → 原子替换
+  媒体文件 → 复核 schema。数据库与媒体是**两个独立资源**，**不是跨资源崩溃原子**：
+  进程在两者之间被杀可能留下“新库 + 旧媒体”或相反的组合；恢复后必须再次 `readiness`，
+  异常时用 `rollback-*` 回到覆盖前状态。
+- **快照之后产生的数据在恢复后会丢失**（回到快照时刻），快照也不会自动包含创建之后的写入。
+  恢复前先对当前状态再 `backup-create` 一次更稳。
+- 快照不含密钥：在新卷/新机器恢复后仍需单独恢复密钥卷，否则既有数据无法解密。
+
+## 5. 密钥卷单独保护（本项目不自动化）
+
+`/data/secrets` 不在快照内。本项目提供的 `backup-create` / `backup-restore` 命令
+**不包含任何 secrets**，也不覆盖密钥卷。
+
+安全前置（硬要求）：
+
+- 密钥卷必须由部署组织使用其自身批准的、**仓库外**的加密密钥管理与备份流程单独保护。
+- **禁止**把密钥卷的明文归档、密钥值或任何敏感备份写入仓库、工作树、`backup` 卷、
+  工单或日志。
+- **本项目不自动化**密钥卷的备份与恢复，也不提供替代命令或秘密处理路线。
+- 密钥卷内含主密钥与签名密钥，属最高敏感等级：不要用 `cat`/`ls` 打印卷内容，
+  也不要通过环境变量传递密钥。
+- 需要恢复密钥卷时同样是停机操作（先 `docker compose stop app`），恢复后 `readiness`
+  必须通过。
+
+## 6. 部署一致性静态检查
+
+```sh
+bash scripts/verify-phase0.sh          # 期望 PHASE0-STATIC-CHECKS: PASS
+python -m unittest tests.test_deploy_docs
+```
+
+检查只读仓库文本与结构：`/data` 卷布局与 `Paths` 一致、固定镜像 tag（禁 `latest`）、
+`no-new-privileges`、日志轮转、`app` 不发布宿主端口、`backup` 卷存在、Caddy/app 网络边界、
+本文件与 `scripts/ops.sh` 的安全关键字、固定 shebang 与可执行位。不联网、不执行 Docker、
+不读 `.env`、不读凭据样本目录。

@@ -25,6 +25,8 @@ SKELETON_FILES=(
     Dockerfile
     compose.yaml
     .env.example
+    RUNBOOK.md
+    scripts/ops.sh
     deploy/Caddyfile
     scripts/entrypoint.sh
     scripts/verify-phase0.sh
@@ -595,6 +597,127 @@ hasnt '^[[:space:]]*(cat|ls|tree|find[[:space:]].*-print)[[:space:]]' scripts/en
 hasnt 'printenv|env[[:space:]]*$' scripts/entrypoint.sh "入口脚本不 dump 环境变量"
 hasnt 'chown[[:space:]]+-R' scripts/entrypoint.sh "入口脚本不对大媒体卷递归 chown"
 hasnt 'chmod[[:space:]]+0?440' scripts/entrypoint.sh "入口脚本不设 0440 组读模式"
+
+printf '\n== 部署一致性：数据布局 / 镜像 tag / 权限与日志 ==\n'
+# 数据根与卷布局：compose 的 /data 子目录必须与 app/config.py 的 Paths 派生一致。
+has 'APP_DATA_DIR: /data' compose.yaml "app 数据根固定 /data"
+has 'APP_DATA_DIR=/data' Dockerfile "镜像默认 APP_DATA_DIR=/data"
+has 'DEFAULT_DATA_DIR = "/data"' app/config.py "config 默认数据根 /data"
+layout_ok=1
+for pair in \
+    'db_dir = root / DB_DIRNAME' \
+    'media_dir = root / MEDIA_DIRNAME' \
+    'config_dir=root / CONFIG_DIRNAME' \
+    'secrets_dir=root / SECRETS_DIRNAME' \
+    'backup_dir=root / BACKUP_DIRNAME'; do
+    grep -Fq -- "$pair" app/config.py || layout_ok=0
+done
+if [ "$layout_ok" -eq 1 ]; then
+    pass "Paths 由 /data 根派生 db/media/config/secrets/backup"
+else
+    bad "Paths 未按 /data 根派生全部五个子目录"
+fi
+for d in db media config secrets backup; do
+    if printf '%s\n' "$app_block" | grep -Fxq "      - chatgpt2api_${d}:/data/${d}"; then
+        pass "app 挂载 chatgpt2api_${d} → /data/${d}"
+    else
+        bad "app 缺少挂载 chatgpt2api_${d}:/data/${d}"
+    fi
+done
+has 'return \(self\.db_dir, self\.media_dir, self\.media_tmp_dir, self\.backup_dir\)' app/config.py \
+    "就绪检查写目录含 db/media(tmp)/backup（不含 config/secrets）"
+
+# 固定镜像 tag（禁止 latest / 浮动 tag）。
+has 'image: chatgpt2api-lite-app:\$\{APP_IMAGE_TAG:-0\.1\.0\}' compose.yaml \
+    "app 镜像 tag 固定为 APP_IMAGE_TAG（默认 0.1.0）"
+has '^    image: caddy:2\.8\.4-alpine$' compose.yaml "caddy 镜像固定 2.8.4-alpine"
+has '^APP_IMAGE_TAG=0\.1\.0$' .env.example ".env.example 固定 APP_IMAGE_TAG=0.1.0"
+hasnt 'APP_IMAGE_TAG=latest|APP_IMAGE_TAG=main' .env.example ".env.example 不使用浮动 tag"
+
+# 两个服务都必须降权与日志轮转。
+if [ "$(grep -c 'no-new-privileges:true' compose.yaml)" -eq 2 ]; then
+    pass "app/caddy 均设置 no-new-privileges"
+else
+    bad "no-new-privileges 不是恰好 2 处（app/caddy）"
+fi
+if [ "$(grep -c '^    logging: \*default-logging$' compose.yaml)" -eq 2 ]; then
+    pass "app/caddy 均使用统一日志轮转"
+else
+    bad "app/caddy 未同时使用 logging: *default-logging"
+fi
+has '^x-logging: &default-logging$' compose.yaml "x-logging 锚点为唯一轮转定义"
+
+printf '\n== 运维文档与包装脚本（RUNBOOK / ops.sh）==\n'
+# RUNBOOK：固定容器内调用、维护态前置、命令/退出码/快照限制。
+has 'docker compose run --rm --no-deps app' RUNBOOK.md "RUNBOOK 固定容器内调用方式"
+has 'python -m app\.readiness' RUNBOOK.md "RUNBOOK 记录 readiness"
+has 'python -m app\.backup create' RUNBOOK.md "RUNBOOK 记录 backup create"
+has 'python -m app\.backup verify' RUNBOOK.md "RUNBOOK 记录 backup verify"
+has 'python -m app\.backup restore' RUNBOOK.md "RUNBOOK 记录 backup restore"
+has --confirm RUNBOOK.md "RUNBOOK 记录 restore 确认参数"
+has 'docker compose stop app' RUNBOOK.md "RUNBOOK 要求恢复前先停 app"
+has 'rollback' RUNBOOK.md "RUNBOOK 记录覆盖前 rollback 快照"
+has '退出码' RUNBOOK.md "RUNBOOK 记录退出码语义"
+has '不包含' RUNBOOK.md "RUNBOOK 明确快照不含 secrets"
+has '不是跨资源崩溃原子' RUNBOOK.md "RUNBOOK 明确 DB/媒体非跨资源原子"
+has '密钥卷' RUNBOOK.md "RUNBOOK 要求密钥卷单独备份"
+has '未在真实 Docker' RUNBOOK.md "RUNBOOK 不声称 Docker/Linux/HTTPS 已实测"
+hasnt ':latest|APP_IMAGE_TAG=latest' RUNBOOK.md "RUNBOOK 不使用 latest tag"
+hasnt 'accountFile' RUNBOOK.md "RUNBOOK 不引用凭据样本目录"
+# 升级/回滚：tag 只从 .env 读取，且启动一律 --no-build（禁止隐式 build 污染旧 tag）。
+has 'docker compose up -d --no-build app' RUNBOOK.md "RUNBOOK 启动/回滚使用 --no-build"
+hasnt 'APP_IMAGE_TAG=[^[:space:]]+[[:space:]]+docker[[:space:]]+compose' RUNBOOK.md \
+    "RUNBOOK 不用单命令 APP_IMAGE_TAG 前缀切换 tag"
+# 密钥卷：不提供明文 tar 之类的可复制备份命令。
+hasnt 'entrypoint[[:space:]]+tar|secrets-[^[:space:]]*\.tar' RUNBOOK.md \
+    "RUNBOOK 不提供密钥卷明文 tar 命令"
+# 危险命令只允许出现在同一行的“禁止”说明里（禁止复制成可执行步骤）。
+doc_unsafe="$(grep -nE 'down[[:space:]]+-v|volume[[:space:]]+prune|system[[:space:]]+prune|rm[[:space:]]+-rf[[:space:]]+/' RUNBOOK.md \
+    | grep -v '禁止' || true)"
+if [ -z "$doc_unsafe" ]; then
+    pass "RUNBOOK 危险删除命令仅出现在禁止说明行"
+else
+    bad "RUNBOOK 含非禁止语境的危险删除命令"
+fi
+
+# ops.sh：POSIX sh、固定子命令、参数校验、无危险删除、不自动启停。
+if [ "$(sed -n 1p scripts/ops.sh)" = "#!/bin/sh" ]; then
+    pass "scripts/ops.sh 固定 POSIX shebang"
+else
+    bad "scripts/ops.sh shebang 必须为 #!/bin/sh"
+fi
+has '^set -eu$' scripts/ops.sh "ops.sh 启用 set -eu"
+for sub in readiness backup-create backup-verify backup-restore; do
+    if grep -Fq -- "    $sub)" scripts/ops.sh; then
+        pass "ops.sh 固定子命令：$sub"
+    else
+        bad "ops.sh 缺少固定子命令：$sub"
+    fi
+done
+has 'docker compose run --rm --no-deps app' scripts/ops.sh "ops.sh 固定容器内调用方式"
+has 'snapshot-\[0-9\]' scripts/ops.sh "ops.sh 快照名按严格单段形态校验"
+has 'invalid_snapshot_name' scripts/ops.sh "ops.sh 非法快照名固定错误"
+has 'confirmation_required' scripts/ops.sh "ops.sh 缺少 --confirm 固定错误"
+has 'restore "\$1" --confirm' scripts/ops.sh "ops.sh restore 固定追加 --confirm"
+has 'docker compose stop app' scripts/ops.sh "ops.sh 恢复前固定提示先停 app"
+hasnt 'eval' scripts/ops.sh "ops.sh 无动态求值"
+hasnt 'down[[:space:]]+-v|volume[[:space:]]+prune|system[[:space:]]+prune|rm[[:space:]]+-rf[[:space:]]+/' scripts/ops.sh \
+    "ops.sh 无危险卷/目录删除"
+hasnt '^[[:space:]]*docker compose (up|start|stop|restart)\b' scripts/ops.sh \
+    "ops.sh 不自动启停 app（stop 仅作提示文本）"
+hasnt '\[\[|function[[:space:]]|readonly |local ' scripts/ops.sh "ops.sh 无 bash 专有语法"
+hasnt 'accountFile|:latest' scripts/ops.sh "ops.sh 不引用凭据样本目录/不使用 latest"
+if [ -x scripts/ops.sh ]; then
+    pass "scripts/ops.sh 可执行位已设置"
+else
+    bad "scripts/ops.sh 缺少可执行位（应 0755）"
+fi
+ops_mode="$(git ls-files -s -- scripts/ops.sh 2>/dev/null | awk '{print $1}')"
+if [ -z "$ops_mode" ] || [ "$ops_mode" = "100755" ]; then
+    pass "scripts/ops.sh git 索引模式为可执行（或尚未纳管）"
+else
+    bad "scripts/ops.sh git 索引模式为 $ops_mode（应为 100755）"
+fi
 
 printf '\n== 禁用面（仅本阶段文件）==\n'
 SCAN_FILES=(
