@@ -36,6 +36,7 @@ packages = [
     "app.api",
     "app.images",
     "app.media",
+    "app.backup",
     "app.runtime_settings",
 ]
 

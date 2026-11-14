@@ -464,6 +464,30 @@ hasnt 'download=' app/templates/admin_image_batch_delete.html "批量确认页�
 has 'href="/admin/images"' app/templates/admin_settings.html "设置页含图片入口"
 hasnt '/admin/images/{image_id}/{action}' app/admin/routes.py "图片路由无通配 action"
 
+printf '\n== 备份/恢复维护命令静态约束 ==\n'
+for f in app/backup/__init__.py app/backup/__main__.py app/backup/models.py \
+         app/backup/layout.py app/backup/service.py app/backup/cli.py; do
+    exists "$f"
+done
+has 'app.backup' pyproject.toml "pyproject 声明 app.backup 包"
+for f in app/backup/models.py app/backup/layout.py app/backup/service.py app/backup/cli.py; do
+    hasnt 'httpx|requests|urllib|socket|aiohttp|subprocess' "$f" "$f 无网络/子进程"
+    hasnt 'accountFile|read_temporary_credentials|decrypt_text|FieldCipher' "$f" \
+        "$f 不读凭据/不解密"
+done
+has 'backup_dir' app/backup/layout.py "快照目录固定来自 Paths.backup_dir"
+has 'MEDIA_TMP_NAME' app/backup/layout.py "媒体扫描显式排除 media/tmp"
+has '\.backup\(' app/backup/service.py "SQLite 一致性副本/覆盖使用 backup API"
+has 'confirmation_required' app/backup/service.py "restore 缺少确认固定拒绝"
+has 'confirmation_required' app/backup/cli.py "CLI restore 缺少 --confirm 固定拒绝"
+has 'maintenance' app/backup/cli.py "restore 输出停机/维护前置说明"
+has 'invalid_snapshot_name' app/backup/models.py "快照名严格单段校验"
+has 'rollback' app/backup/service.py "恢复前创建回滚快照"
+for f in app/backup/service.py app/backup/cli.py app/backup/layout.py; do
+    hasnt '@router|APIRouter|FastAPI|include_router|mount\(' "$f" "$f 无 HTTP 路由面"
+done
+hasnt 'rmtree\(|rm -rf|volume prune|down -v' app/backup/service.py "service 不做危险删除"
+
 printf '\n== 只读路径最小静态约束 ==\n'
 has 'read_only=True' app/readiness.py "readiness 显式走只读路径"
 has 'read_only: bool = False' app/migrate.py "migrate 提供 read_only 开关"
