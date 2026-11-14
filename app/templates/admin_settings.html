@@ -21,6 +21,37 @@
 
   {% if error %}<p class="notice notice--error">{{ error }}</p>{% endif %}
 
+  <h2 class="subheading">运行参数</h2>
+  <form class="form" method="post" action="/admin/settings/runtime">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <div class="form-grid">
+      <label class="label" for="queue_max_concurrency">队列并发</label>
+      <input class="input" id="queue_max_concurrency" name="queue_max_concurrency" type="text" value="{{ runtime_text.queue_max_concurrency }}" inputmode="numeric" autocomplete="off" required>
+      <span class="muted">{% if "queue_max_concurrency" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      <label class="label" for="queue_capacity">队列容量</label>
+      <input class="input" id="queue_capacity" name="queue_capacity" type="text" value="{{ runtime_text.queue_capacity }}" inputmode="numeric" autocomplete="off" required>
+      <span class="muted">{% if "queue_capacity" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      <label class="label" for="queue_max_wait_seconds">最大等待（秒）</label>
+      <input class="input" id="queue_max_wait_seconds" name="queue_max_wait_seconds" type="text" value="{{ runtime_text.queue_max_wait_seconds }}" inputmode="numeric" autocomplete="off" required>
+      <span class="muted">{% if "queue_max_wait_seconds" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      <label class="label" for="queue_retry_after_seconds">重试等待（秒）</label>
+      <input class="input" id="queue_retry_after_seconds" name="queue_retry_after_seconds" type="text" value="{{ runtime_text.queue_retry_after_seconds }}" inputmode="numeric" autocomplete="off" required>
+      <span class="muted">{% if "queue_retry_after_seconds" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      <label class="label" for="media_retention_days">结果保留（天）</label>
+      <input class="input" id="media_retention_days" name="media_retention_days" type="text" value="{{ runtime_text.media_retention_days }}" inputmode="numeric" autocomplete="off" required>
+      <span class="muted">{% if "media_retention_days" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      <label class="label" for="media_url_ttl_seconds">URL 有效期（秒）</label>
+      <input class="input" id="media_url_ttl_seconds" name="media_url_ttl_seconds" type="text" value="{{ runtime_text.media_url_ttl_seconds }}" inputmode="numeric" autocomplete="off" required>
+      <span class="muted">{% if "media_url_ttl_seconds" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      <label class="label" for="media_min_free_ratio">磁盘最小可用比例</label>
+      <input class="input" id="media_min_free_ratio" name="media_min_free_ratio" type="text" value="{{ runtime_text.media_min_free_ratio }}" inputmode="decimal" autocomplete="off" required>
+      <span class="muted">{% if "media_min_free_ratio" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      <label class="label" for="media_min_free_bytes">磁盘最小可用字节</label>
+      <input class="input" id="media_min_free_bytes" name="media_min_free_bytes" type="text" value="{{ runtime_text.media_min_free_bytes }}" inputmode="numeric" autocomplete="off" required>
+      <span class="muted">{% if "media_min_free_bytes" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+    </div>
+    <button class="button" type="submit">保存运行参数</button>
+  </form>
   {% if created_token %}
   <div class="token" role="status">
     <p class="label">新 API 密钥（仅显示一次）</p>

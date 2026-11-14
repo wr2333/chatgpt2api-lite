@@ -35,6 +35,7 @@ packages = [
     "app.admin",
     "app.api",
     "app.images",
+    "app.runtime_settings",
 ]
 
 [tool.setuptools.package-data]

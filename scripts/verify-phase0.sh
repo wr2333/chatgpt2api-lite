@@ -137,8 +137,13 @@ hasnt '/v1|/media|/healthz|/health|/chat|/responses|/anthropic|text/event-stream
 
 printf '\n== admin router 源级精确白名单（app/admin/routes.py）==\n'
 # 直接扫描路由源码，不依赖测试文件是否存在或测试名称是否含 EXPECTED_ROUTES。
-hasnt '/v1|/media|/healthz|/health|/chat|/responses|/anthropic|text/event-stream|EventSource|SSE' app/admin/routes.py \
-    "admin router 源码不含 v1/media/health/chat/responses/anthropic/SSE 等公共路由字面量"
+hasnt '/v1|/media|/healthz|/health|/chat|/responses|/anthropic|text/event-stream' app/admin/routes.py \
+    "admin router 源码不含 v1/media/health/chat/responses/anthropic 等公共路由字面量"
+if grep -qE 'EventSource|SSE' app/admin/routes.py; then
+    bad "admin router 源码含 SSE/EventSource 流式响应"
+else
+    pass "admin router 源码不含 SSE/EventSource（大小写敏感）"
+fi
 hasnt 'WebSocket|websocket|StreamingResponse|EventSourceResponse' app/admin/routes.py \
     "admin router 源码不含 SSE/WebSocket 流式响应"
 # /static 是 main 的 StaticFiles mount，不是 router 装饰器：router 源码不得出现 /static 路径字面量。
@@ -158,6 +163,7 @@ ADMIN_EXPECTED_ROUTES=(
     'get /admin/settings'
     'post /admin/settings/api-keys'
     'post /admin/settings/api-keys/{key_id}/revoke'
+    'post /admin/settings/runtime'
     'get /admin/accounts'
     'post /admin/accounts/{account_id}/enable'
     'post /admin/accounts/{account_id}/disable'
@@ -178,9 +184,9 @@ fi
 admin_expected_sorted="$(printf '%s\n' "${ADMIN_EXPECTED_ROUTES[@]}" | sort)"
 admin_actual_sorted="$(printf '%s\n' "$admin_routes_normalized" | grep . | sort)"
 if [ "$admin_actual_sorted" = "$admin_expected_sorted" ]; then
-    pass "admin router 路径/方法集合精确等于 13 条白名单（无缺漏/无额外）"
+    pass "admin router 路径/方法集合精确等于 14 条白名单（无缺漏/无额外）"
 else
-    bad "admin router 路径/方法集合与 13 条白名单不一致"
+    bad "admin router 路径/方法集合与 14 条白名单不一致"
     printf '%s\n' "$admin_actual_sorted" | sed 's/^/      actual: /'
 fi
 for route in "${ADMIN_EXPECTED_ROUTES[@]}"; do
@@ -196,6 +202,44 @@ if [ -f tests/test_admin_routes.py ] && grep -q 'EXPECTED_ROUTES' tests/test_adm
 else
     bad "缺少精确路由白名单测试"
 fi
+
+printf '\n== 运行参数设置（Phase 5A）静态约束 ==\n'
+for f in app/runtime_settings/__init__.py app/runtime_settings/models.py \
+         app/runtime_settings/repository.py app/runtime_settings/service.py; do
+    exists "$f"
+done
+has 'RUNTIME_SETTING_SPECS' app/runtime_settings/models.py "运行参数包使用固定白名单定义"
+has 'SELECT key, value_json FROM settings' app/runtime_settings/repository.py \
+    "repository 只对既有 settings 表做固定 SELECT"
+has 'ON CONFLICT\(key\) DO UPDATE' app/runtime_settings/repository.py \
+    "repository 只做固定 UPSERT"
+has 'BEGIN IMMEDIATE' app/runtime_settings/service.py "service 写路径使用显式事务"
+has 'SAVEPOINT' app/runtime_settings/service.py "service 支持嵌套 SAVEPOINT"
+has 'RuntimeSettingsService' app/admin/routes.py "admin router 构造运行参数服务"
+has 'runtime\.update\(payload\)' app/admin/routes.py "运行参数 POST 走固定全字段更新"
+has 'RuntimeSettingsError' app/admin/routes.py "非法输入映射固定设置错误"
+has 'name="csrf"' app/templates/admin_settings.html "设置页表单含 CSRF"
+for field in queue_max_concurrency queue_capacity queue_max_wait_seconds \
+             queue_retry_after_seconds media_retention_days media_url_ttl_seconds \
+             media_min_free_ratio media_min_free_bytes; do
+    has "name=\"$field\"" app/templates/admin_settings.html "设置页含运行参数字段：$field"
+done
+has '/admin/settings/runtime' app/templates/admin_settings.html "设置页提交到固定运行参数路由"
+hasnt '\|safe|onclick=|javascript:|<script' app/templates/admin_settings.html \
+    "设置页模板无 |safe / 内联 JS"
+for f in app/runtime_settings/__init__.py app/runtime_settings/models.py \
+         app/runtime_settings/repository.py app/runtime_settings/service.py; do
+    hasnt 'fastapi|httpx|requests|urllib|socket|aiohttp' "$f" "$f 无网络/HTTP 依赖"
+    hasnt 'logging|print\(|open\(' "$f" "$f 不记日志/不打印/不 open"
+    hasnt 'accountFile|FieldCipher|app\.admin|app\.accounts|app\.api' "$f" \
+        "$f 不 import 管理面/账号/密文/API 包"
+done
+hasnt 'INSERT INTO audit_log|UPDATE audit_log|DELETE FROM audit_log' app/runtime_settings/models.py \
+    "models 不写审计"
+hasnt 'INSERT INTO audit_log|UPDATE audit_log|DELETE FROM audit_log' app/runtime_settings/repository.py \
+    "repository 不写审计"
+hasnt 'INSERT INTO audit_log|UPDATE audit_log|DELETE FROM audit_log' app/runtime_settings/service.py \
+    "service 不写审计"
 
 printf '\n== 账号页（Phase 4E）静态约束 ==\n'
 # 账号路由只用 AccountService 的既有状态机/审计；不读凭据、不碰密文表。

@@ -65,6 +65,7 @@ class AdminPackageBoundaryTests(unittest.TestCase):
                 '@router.get("/admin/settings")',
                 '@router.post("/admin/settings/api-keys")',
                 '@router.post("/admin/settings/api-keys/{key_id}/revoke")',
+                '@router.post("/admin/settings/runtime")',
                 '@router.get("/admin/accounts")',
                 '@router.post("/admin/accounts/{account_id}/enable")',
                 '@router.post("/admin/accounts/{account_id}/disable")',
@@ -110,6 +111,11 @@ class AdminPackageBoundaryTests(unittest.TestCase):
 
     def test_pyproject_declares_admin_package(self) -> None:
         source = PYPROJECT.read_text(encoding="utf-8")
+        self.assertIn('"app.admin"', source)
+
+    def test_pyproject_declares_runtime_settings_package(self) -> None:
+        source = PYPROJECT.read_text(encoding="utf-8")
+        self.assertIn('"app.runtime_settings"', source)
         self.assertIn('"app.admin"', source)
 
     def test_main_only_wires_admin_router_and_static(self) -> None:

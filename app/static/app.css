@@ -390,3 +390,12 @@ a:hover {
 .meta dd {
   margin: 0;
 }
+
+/* 管理面设置页（Phase 5A）：运行参数表单的最小网格布局。 */
+.form-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 220px) max-content;
+  align-items: center;
+  gap: var(--spacing-8) var(--spacing-16);
+  margin-bottom: var(--spacing-16);
+}

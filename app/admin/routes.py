@@ -1,7 +1,7 @@
 """Phase 4C/4E 管理面 HTTP 接线（唯一允许的管理路由集合）。
 
 边界：
-* 只注册任务白名单中的 13 个 GET/POST 与 ``/static`` 挂载；
+* 只注册任务白名单中的 14 个 GET/POST 与 ``/static`` 挂载；
 * 每个请求在同一同步调用栈内打开 SQLite 连接、构造 ``FieldCipher`` /
   ``AdminService`` / ``ApiKeyService`` / ``AccountService``，并在 ``finally``
   关闭；不把连接、密钥或 token 放入 ``app.state``；
@@ -17,7 +17,7 @@
   ``email_hash``、quota 快照 JSON、账号凭据类 token/secret 或明文密码；
   不解密、不访问凭据密文表；启用/禁用/删除全部复用 ``AccountService``
   的既有状态机与审计，删除固定双步确认；列表 GET 与删除第一步只读，对
-  账号元数据、``account_secrets`` 与 ``audit_log`` 零写入/零审计（认证成功
+  账号元数据、凭据密文表与 ``audit_log`` 零写入/零审计（认证成功
   时按既有规则滑动 ``admin_sessions``，属正常会话维护，不算账号写，也不产生
   审计事件）；
 * 不渲染明文密码与账号凭据类 secret；CSRF 令牌只作为受控表单的隐藏字段
@@ -67,6 +67,15 @@ from app.api_keys.models import (
 from app.api_keys.service import ApiKeyService
 from app.config import Paths
 from app.db import connect
+from app.runtime_settings.models import (
+    INVALID_RUNTIME_SETTINGS,
+    RUNTIME_FORM_FIELDS,
+    RUNTIME_SETTING_SPECS,
+    RuntimeSettingsError,
+    RuntimeSettingsSnapshot,
+    format_runtime_values,
+)
+from app.runtime_settings.service import RuntimeSettingsService
 from app.security.aead import FieldCipher
 
 __all__ = [
@@ -155,7 +164,9 @@ def _open_cipher(paths: Paths) -> FieldCipher:
 @contextmanager
 def _services(
     request: Request,
-) -> Iterator[tuple[AdminService, ApiKeyService, AccountService]]:
+) -> Iterator[
+    tuple[AdminService, ApiKeyService, AccountService, RuntimeSettingsService]
+]:
     """单请求同步上下文：打开数据库/密钥，finally 关闭连接。"""
     paths = _paths(request)
     conn = connect(paths.db_path)
@@ -168,7 +179,8 @@ def _services(
         )
         api_keys = ApiKeyService(conn, cipher)
         accounts = AccountService(conn, cipher)
-        yield admin, api_keys, accounts
+        runtime = RuntimeSettingsService(conn)
+        yield admin, api_keys, accounts, runtime
     finally:
         conn.close()
 
@@ -221,7 +233,7 @@ def _clear_session(response: Response) -> None:
 
 
 def _begin_login(request: Request, *, error: str = "", status_code: int = 200) -> Response:
-    with _services(request) as (admin, _api_keys, _accounts):
+    with _services(request) as (admin, _api_keys, _accounts, _runtime):
         seed = secrets.token_urlsafe(32)
         csrf_token = admin.prelogin_csrf(seed)
     response = _html(
@@ -246,6 +258,7 @@ def _render_settings(
     request: Request,
     auth: SessionAuth,
     keys: tuple[ApiKeyView, ...],
+    runtime: RuntimeSettingsSnapshot,
     *,
     created_token: str | None = None,
     error: str = "",
@@ -259,6 +272,12 @@ def _render_settings(
             "keys": keys,
             "created_token": created_token,
             "error": error,
+            "runtime_text": format_runtime_values(runtime.values),
+            "saved_fields": frozenset(
+                spec.form_name
+                for spec in RUNTIME_SETTING_SPECS
+                if spec.key in runtime.saved_keys
+            ),
         },
         status_code=status_code,
     )
@@ -288,7 +307,7 @@ def login_submit(
         return _fixed(403, "请求被拒绝")
     failed = False
     try:
-        with _services(request) as (admin, _api_keys, _accounts):
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
             if not admin.verify_prelogin_csrf(seed, csrf):
                 return _fixed(403, "请求被拒绝")
             try:
@@ -327,7 +346,7 @@ def logout(request: Request, csrf: str = Form("")) -> Response:
     if not token:
         return _redirect("/admin/login")
     try:
-        with _services(request) as (admin, _api_keys, _accounts):
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
             try:
                 admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -348,7 +367,7 @@ def password_form(request: Request) -> Response:
     if not token:
         return _redirect("/admin/login")
     try:
-        with _services(request) as (admin, _api_keys, _accounts):
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
             try:
                 auth = admin.authenticate(token)
             except AdminSessionInvalid:
@@ -385,7 +404,7 @@ def password_submit(
         return _redirect("/admin/login")
     changed = False
     try:
-        with _services(request) as (admin, _api_keys, _accounts):
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
             try:
                 admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -419,7 +438,7 @@ def settings_page(request: Request) -> Response:
     if not token:
         return _redirect("/admin/login")
     try:
-        with _services(request) as (admin, api_keys, _accounts):
+        with _services(request) as (admin, api_keys, _accounts, runtime):
             try:
                 auth = admin.authenticate(token)
             except AdminSessionInvalid:
@@ -429,11 +448,12 @@ def settings_page(request: Request) -> Response:
             if auth.must_change:
                 return _slide_session(_redirect("/admin/password"), token)
             keys = api_keys.list_keys()
+            snapshot = runtime.snapshot()
     except AdminError:
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
-    return _slide_session(_render_settings(request, auth, keys), token)
+    return _slide_session(_render_settings(request, auth, keys, snapshot), token)
 
 
 @router.post("/admin/settings/api-keys")
@@ -442,7 +462,7 @@ def create_api_key(request: Request, name: str = Form(""), csrf: str = Form(""))
     if not token:
         return _redirect("/admin/login")
     try:
-        with _services(request) as (admin, api_keys, _accounts):
+        with _services(request) as (admin, api_keys, _accounts, runtime):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -453,11 +473,13 @@ def create_api_key(request: Request, name: str = Form(""), csrf: str = Form(""))
                 created = api_keys.create(name, actor="admin", ip=None)
             except ApiKeyValidationError:
                 keys = api_keys.list_keys()
+                snapshot = runtime.snapshot()
                 return _slide_session(
                     _render_settings(
                         request,
                         auth,
                         keys,
+                        snapshot,
                         error="名称不符合要求",
                         status_code=400,
                     ),
@@ -466,9 +488,10 @@ def create_api_key(request: Request, name: str = Form(""), csrf: str = Form(""))
             except ApiKeyError:
                 return _fixed(500, "服务器错误")
             keys = api_keys.list_keys()
+            snapshot = runtime.snapshot()
             return _slide_session(
                 _render_settings(
-                    request, auth, keys, created_token=created.token
+                    request, auth, keys, snapshot, created_token=created.token
                 ),
                 token,
             )
@@ -488,7 +511,7 @@ def revoke_api_key(
     if not token:
         return _redirect("/admin/login")
     try:
-        with _services(request) as (admin, api_keys, _accounts):
+        with _services(request) as (admin, api_keys, _accounts, _runtime):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -501,6 +524,70 @@ def revoke_api_key(
                 return _fixed(404, "未找到")
             except ApiKeyError:
                 return _fixed(500, "服务器错误")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect("/admin/settings"), token)
+
+
+@router.post("/admin/settings/runtime")
+def update_runtime_settings(
+    request: Request,
+    queue_max_concurrency: str = Form(""),
+    queue_capacity: str = Form(""),
+    queue_max_wait_seconds: str = Form(""),
+    queue_retry_after_seconds: str = Form(""),
+    media_retention_days: str = Form(""),
+    media_url_ttl_seconds: str = Form(""),
+    media_min_free_ratio: str = Form(""),
+    media_min_free_bytes: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """固定 8 字段运行参数更新：认证 → CSRF → must_change → 全字段校验/原子写。
+
+    非法输入固定 400 重新渲染设置页（不回显任何提交值），成功 303 回固定
+    ``/admin/settings``；不新增审计动作、不写审计、不接受任意键。
+    """
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    payload: dict[str, object] = {
+        "queue_max_concurrency": queue_max_concurrency,
+        "queue_capacity": queue_capacity,
+        "queue_max_wait_seconds": queue_max_wait_seconds,
+        "queue_retry_after_seconds": queue_retry_after_seconds,
+        "media_retention_days": media_retention_days,
+        "media_url_ttl_seconds": media_url_ttl_seconds,
+        "media_min_free_ratio": media_min_free_ratio,
+        "media_min_free_bytes": media_min_free_bytes,
+    }
+    if tuple(payload) != RUNTIME_FORM_FIELDS:  # pragma: no cover - 防御性
+        return _fixed(500, "服务器错误")
+    try:
+        with _services(request) as (admin, api_keys, _accounts, runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                runtime.update(payload)
+            except RuntimeSettingsError:
+                keys = api_keys.list_keys()
+                snapshot = runtime.snapshot()
+                return _slide_session(
+                    _render_settings(
+                        request,
+                        auth,
+                        keys,
+                        snapshot,
+                        error=INVALID_RUNTIME_SETTINGS,
+                        status_code=400,
+                    ),
+                    token,
+                )
     except AdminError:
         return _fixed(500, "服务器错误")
     except Exception:
@@ -566,7 +653,7 @@ def accounts_page(
     status_filter: AccountStatus | None = None
     source_filter: SourceType | None = None
     try:
-        with _services(request) as (admin, _api_keys, accounts):
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
             try:
                 auth = admin.authenticate(token)
             except AdminSessionInvalid:
@@ -614,7 +701,7 @@ def _status_change(
     if not token:
         return _redirect("/admin/login")
     try:
-        with _services(request) as (admin, _api_keys, accounts):
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -669,7 +756,7 @@ def delete_account(
     if not token:
         return _redirect("/admin/login")
     try:
-        with _services(request) as (admin, _api_keys, accounts):
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:

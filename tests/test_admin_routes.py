@@ -21,6 +21,17 @@ TEMPLATES = APP / "templates"
 STATIC = APP / "static"
 
 ROUTE_DECORATOR_RE = re.compile(r'^@router\.(get|post)\("([^"]+)"\)$', re.MULTILINE)
+
+RUNTIME_FIELDS = (
+    "queue_max_concurrency",
+    "queue_capacity",
+    "queue_max_wait_seconds",
+    "queue_retry_after_seconds",
+    "media_retention_days",
+    "media_url_ttl_seconds",
+    "media_min_free_ratio",
+    "media_min_free_bytes",
+)
 EXPECTED_ROUTES = {
     ("get", "/"),
     ("get", "/admin/login"),
@@ -31,6 +42,7 @@ EXPECTED_ROUTES = {
     ("get", "/admin/settings"),
     ("post", "/admin/settings/api-keys"),
     ("post", "/admin/settings/api-keys/{key_id}/revoke"),
+    ("post", "/admin/settings/runtime"),
     ("get", "/admin/accounts"),
     ("post", "/admin/accounts/{account_id}/enable"),
     ("post", "/admin/accounts/{account_id}/disable"),
@@ -58,6 +70,7 @@ SLIDING_FUNCTIONS = (
     "settings_page",
     "create_api_key",
     "revoke_api_key",
+    "update_runtime_settings",
     "accounts_page",
     "_status_change",
     "delete_account",
@@ -68,6 +81,7 @@ AUTH_CALLS = {
     "settings_page": "admin.authenticate(token)",
     "create_api_key": "admin.authenticate_csrf(token, csrf)",
     "revoke_api_key": "admin.authenticate_csrf(token, csrf)",
+    "update_runtime_settings": "admin.authenticate_csrf(token, csrf)",
     "accounts_page": "admin.authenticate(token)",
     "_status_change": "admin.authenticate_csrf(token, csrf)",
     "delete_account": "admin.authenticate_csrf(token, csrf)",
@@ -198,7 +212,7 @@ class AdminRouteStaticTests(unittest.TestCase):
         # 强制改密的三个跳转（设置页/创建/吊销）也按认证成功滑动。
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         self.assertEqual(
-            source.count('_slide_session(_redirect("/admin/password"), token)'), 6
+            source.count('_slide_session(_redirect("/admin/password"), token)'), 7
         )
 
     def test_sliding_never_replaces_clearing_or_error_responses(self) -> None:
@@ -317,6 +331,40 @@ class AdminRouteStaticTests(unittest.TestCase):
         self.assertIn('name="confirm" value="{{ confirm_value }}"', confirm)
         self.assertIn("删除后不可恢复", confirm)
         self.assertIn("筛选", listing)
+
+    def test_runtime_settings_form_and_route_are_fixed(self) -> None:
+        settings = (TEMPLATES / "admin_settings.html").read_text(encoding="utf-8")
+        for name in RUNTIME_FIELDS:
+            self.assertIn(f'name="{name}"', settings)
+            self.assertIn(f'id="{name}"', settings)
+        self.assertIn('action="/admin/settings/runtime"', settings)
+        self.assertIn('name="csrf"', settings)
+        self.assertIn("运行参数", settings)
+        self.assertNotIn("|safe", settings)
+        self.assertNotIn("<script", settings)
+        self.assertNotIn("onclick=", settings)
+        body = function_source("update_runtime_settings")
+        for name in RUNTIME_FIELDS:
+            self.assertIn(f'{name}: str = Form("")', body)
+        self.assertIn("admin.authenticate_csrf(token, csrf)", body)
+        self.assertIn("auth.must_change", body)
+        self.assertIn("runtime.update(payload)", body)
+        self.assertIn("except RuntimeSettingsError:", body)
+        self.assertIn("error=INVALID_RUNTIME_SETTINGS", body)
+        self.assertIn("status_code=400", body)
+        self.assertIn('return _slide_session(_redirect("/admin/settings"), token)', body)
+        self.assertLess(
+            body.index("admin.authenticate_csrf(token, csrf)"),
+            body.index("auth.must_change"),
+        )
+        self.assertLess(
+            body.index("auth.must_change"), body.index("runtime.update(payload)")
+        )
+        # 固定重定向、无开放重定向、无审计、无任意键回显。
+        self.assertNotIn("next=", body)
+        self.assertNotIn("audit", body)
+        self.assertNotIn("request.form", body)
+        self.assertNotIn("queue.arbitrary", body)
 
     def test_navigation_contains_only_necessary_links(self) -> None:
         base = (TEMPLATES / "base.html").read_text(encoding="utf-8")
@@ -589,6 +637,37 @@ class AdminTemplateRenderTests(unittest.TestCase):
         self.assertIn("/admin/accounts/" + "a" * 32 + "/delete", html)
         for match in re.finditer("a" * 32, html):
             self.assertTrue(html[: match.start()].endswith("/admin/accounts/"))
+
+    def test_settings_template_renders_runtime_inputs(self) -> None:
+        from app.runtime_settings.models import (
+            RUNTIME_SETTING_SPECS,
+            decode_runtime_settings,
+            format_runtime_values,
+        )
+
+        snapshot = decode_runtime_settings({"queue.capacity": "42"})
+        html = self._render(
+            "admin_settings.html",
+            csrf_token="c" * 64,
+            keys=[],
+            created_token=None,
+            error="",
+            runtime_text=format_runtime_values(snapshot.values),
+            saved_fields=frozenset(
+                spec.form_name
+                for spec in RUNTIME_SETTING_SPECS
+                if spec.key in snapshot.saved_keys
+            ),
+        )
+        for spec in RUNTIME_SETTING_SPECS:
+            self.assertIn(f'name="{spec.form_name}"', html)
+        self.assertIn('value="42"', html)
+        self.assertIn('value="0.1"', html)
+        self.assertIn('value="1073741824"', html)
+        self.assertIn("已保存", html)
+        self.assertIn("默认", html)
+        self.assertIn('action="/admin/settings/runtime"', html)
+        self.assertNotIn("|safe", html)
 
     def test_login_template_still_renders_without_nav(self) -> None:
         html = self._render("login.html", csrf_token="c" * 64, error="")
@@ -945,6 +1024,102 @@ class AdminHttpFlowTests(unittest.TestCase):
         )
         self.assertEqual(missing.status_code, 404)
         self.assertNotIn("0" * 32, missing.text)
+
+    def _runtime_form(self, csrf: str, **overrides: str) -> dict[str, str]:
+        data = {
+            "queue_max_concurrency": "1",
+            "queue_capacity": "10",
+            "queue_max_wait_seconds": "300",
+            "queue_retry_after_seconds": "5",
+            "media_retention_days": "30",
+            "media_url_ttl_seconds": "600",
+            "media_min_free_ratio": "0.10",
+            "media_min_free_bytes": "1073741824",
+            "csrf": csrf,
+        }
+        data.update(overrides)
+        return data
+
+    def test_runtime_settings_page_and_update_are_fixed(self) -> None:
+        # 强制改密期间禁止写运行参数，跳转改密页。
+        self.assertEqual(self._login(self.initial_password).status_code, 303)
+        password_page = self.client.get("/admin/password")
+        blocked = self.client.post(
+            "/admin/settings/runtime",
+            data=self._runtime_form(self._csrf(password_page)),
+        )
+        self.assertEqual(blocked.status_code, 303)
+        self.assertEqual(blocked.headers["location"], "/admin/password")
+        changed = self.client.post(
+            "/admin/password",
+            data={
+                "current_password": self.initial_password,
+                "new_password": NEW_PASSWORD,
+                "csrf": self._csrf(password_page),
+            },
+        )
+        self.assertEqual(changed.status_code, 303)
+        self.assertEqual(self._login(NEW_PASSWORD).status_code, 303)
+
+        # 设置页渲染 8 个默认值输入 + CSRF。
+        settings_page = self.client.get("/admin/settings")
+        self.assertEqual(settings_page.status_code, 200)
+        self.assertIn('name="csrf"', settings_page.text)
+        for name in RUNTIME_FIELDS:
+            self.assertIn(f'name="{name}"', settings_page.text)
+        self.assertIn('value="1"', settings_page.text)
+        self.assertIn('value="0.1"', settings_page.text)
+        csrf = self._csrf(settings_page)
+
+        # CSRF 失败固定 403，不写入。
+        denied = self.client.post(
+            "/admin/settings/runtime",
+            data=self._runtime_form("0" * 64, queue_capacity="42"),
+        )
+        self.assertEqual(denied.status_code, 403)
+
+        # 合法更新：303 固定回设置页 + 滑动 cookie + 落库。
+        updated = self.client.post(
+            "/admin/settings/runtime",
+            data=self._runtime_form(csrf, queue_capacity="42"),
+        )
+        self.assertEqual(updated.status_code, 303)
+        self.assertEqual(updated.headers["location"], "/admin/settings")
+        token = self.client.cookies.get(SESSION_COOKIE)
+        self.assertTrue(token)
+        self._assert_slide_cookie(updated, token)
+        page = self.client.get("/admin/settings")
+        self.assertIn('value="42"', page.text)
+        self.assertIn("已保存", page.text)
+        self.assertEqual(self._audit_actions(), [])
+
+        # 非法输入固定 400 设置页，不回显提交值，且不落库。
+        invalid = self.client.post(
+            "/admin/settings/runtime",
+            data=self._runtime_form(self._csrf(page), queue_capacity="10001"),
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("设置值无效", invalid.text)
+        self.assertNotIn("10001", invalid.text)
+        self._assert_slide_cookie(invalid, token)
+        after = self.client.get("/admin/settings")
+        self.assertIn('value="42"', after.text)
+        self.assertNotIn('value="10001"', after.text)
+
+        # 已存在的非法已保存值 fail-closed 为固定 500，不渲染原始值。
+        conn = connect(self.settings.paths.db_path)
+        try:
+            conn.execute(
+                "UPDATE settings SET value_json = ? WHERE key = ?",
+                ("{broken", "queue.capacity"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        broken = self.client.get("/admin/settings")
+        self.assertEqual(broken.status_code, 500)
+        self.assertEqual(broken.headers["cache-control"], "no-store")
+        self.assertNotIn("{broken", broken.text)
 
 
     # ------------------------------------------------------------ 账号页

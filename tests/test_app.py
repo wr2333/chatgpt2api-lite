@@ -25,6 +25,7 @@ ALLOWED_ROUTES = {
     ("/admin/settings", frozenset({"GET", "HEAD"})),
     ("/admin/settings/api-keys", frozenset({"POST"})),
     ("/admin/settings/api-keys/{key_id}/revoke", frozenset({"POST"})),
+    ("/admin/settings/runtime", frozenset({"POST"})),
     ("/admin/accounts", frozenset({"GET", "HEAD"})),
     ("/admin/accounts/{account_id}/enable", frozenset({"POST"})),
     ("/admin/accounts/{account_id}/disable", frozenset({"POST"})),
