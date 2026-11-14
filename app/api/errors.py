@@ -7,6 +7,8 @@
 * 未知或非字符串 code 一律安全回退到 ``internal_error``（500），不回显输入；
 * 图片契约中由客户端输入/模型目录校验触发的 code 全部固定映射为 400，
   仅内部结果不可信（``invalid_result``）显式别名到 500 ``internal_error``；
+* ``payload_too_large`` 是唯一 413 code：只用于请求体超过 ``MAX_BODY_BYTES``
+  的传输层拒绝，不携带任何请求长度/内容；
 * 只有 :data:`QUEUE_FULL` 携带 ``retry_after``：缺省固定 1 秒；调用方可用
   ``error_spec(QUEUE_FULL, retry_after=<配置整数>)`` 传入严格 ``1..3600`` 的真正
   ``int``（排 bool），非法值安全回退到默认 1 且不回显输入；其他 code 一律
@@ -41,6 +43,7 @@ __all__ = [
     "N_EXCEEDS_MODEL_LIMIT",
     "NOT_IMPLEMENTED",
     "OpenAIErrorBody",
+    "PAYLOAD_TOO_LARGE",
     "QUEUE_FULL",
     "RESPONSE_FORMAT_UNSUPPORTED",
     "RETRY_AFTER_CODES",
@@ -62,6 +65,8 @@ QUEUE_FULL: Final = "queue_full"
 NOT_IMPLEMENTED: Final = "not_implemented"
 UPSTREAM_NOT_CONFIGURED: Final = "upstream_not_configured"
 INTERNAL_ERROR: Final = "internal_error"
+# 传输层 413：请求体超过 ``MAX_BODY_BYTES``；不携带实际长度。
+PAYLOAD_TOO_LARGE: Final = "payload_too_large"
 
 # 图片契约错误：可由客户端输入或模型目录校验触发。
 INVALID_PROMPT: Final = "invalid_prompt"
@@ -99,6 +104,7 @@ ERROR_CODES: Final = frozenset(
         NOT_IMPLEMENTED,
         UPSTREAM_NOT_CONFIGURED,
         INTERNAL_ERROR,
+        PAYLOAD_TOO_LARGE,
     }
 )
 
@@ -166,6 +172,7 @@ _CANONICAL: Final[dict[str, tuple[int, str, str]]] = {
     NOT_IMPLEMENTED: (501, _TYPE_SERVER, "Not implemented."),
     UPSTREAM_NOT_CONFIGURED: (503, _TYPE_SERVER, "Upstream is not configured."),
     INTERNAL_ERROR: (500, _TYPE_SERVER, "Internal error."),
+    PAYLOAD_TOO_LARGE: (413, _TYPE_INVALID, "Request body is too large."),
 }
 
 # 固定 param 归属：仅用于声明出错位置，值仍是常量。

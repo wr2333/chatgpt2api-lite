@@ -25,14 +25,20 @@ ALLOWED_ROUTES = {
     ("/admin/settings", frozenset({"GET", "HEAD"})),
     ("/admin/settings/api-keys", frozenset({"POST"})),
     ("/admin/settings/api-keys/{key_id}/revoke", frozenset({"POST"})),
+    ("/v1/models", frozenset({"GET", "HEAD"})),
+    ("/v1/images/generations", frozenset({"POST"})),
+    ("/v1/images/edits", frozenset({"POST"})),
     ("/static", frozenset()),
 }
 
 FORBIDDEN_PATHS = (
     "/healthz",
     "/health",
-    "/v1/models",
-    "/v1/images/generations",
+    "/v1/chat/completions",
+    "/v1/responses",
+    "/v1/embeddings",
+    "/v1/audio/speech",
+    "/v1/images/variations",
     "/media/images/deadbeef",
     "/admin/accounts",
     "/admin/images",

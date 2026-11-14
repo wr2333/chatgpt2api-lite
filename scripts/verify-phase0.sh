@@ -30,6 +30,8 @@ SKELETON_FILES=(
     scripts/verify-phase0.sh
     app/main.py
     app/admin/routes.py
+    app/api/routes.py
+    app/api/multipart.py
     app/templates/base.html
     app/templates/login.html
     app/templates/admin_password.html
@@ -108,14 +110,17 @@ has 'docs_url=None' app/main.py "docs_url 关闭"
 has 'redoc_url=None' app/main.py "redoc_url 关闭"
 has 'openapi_url=None' app/main.py "openapi_url 关闭"
 has '^from app\.admin\.routes import router as admin_router$' app/main.py "main 只导入 admin router"
+has '^from app\.api\.routes import router as api_router$' app/main.py "main 只导入 api router"
 has '^[[:space:]]*application\.include_router\(admin_router\)[[:space:]]*$' app/main.py "main include admin_router"
+has '^[[:space:]]*application\.include_router\(api_router\)[[:space:]]*$' app/main.py "main include api_router"
 has '^[[:space:]]*application\.mount\("/static", StaticFiles\(directory=str\(STATIC_DIR\)\), name="static"\)[[:space:]]*$' app/main.py "main 只挂载 /static 静态资源"
 include_lines="$(grep -E 'include_router\(' app/main.py)"
-if [ "$(printf '%s\n' "$include_lines" | grep -c .)" -eq 1 ] \
-    && printf '%s\n' "$include_lines" | grep -Eq '^[[:space:]]*application\.include_router\(admin_router\)[[:space:]]*$'; then
-    pass "include_router 仅 admin_router（无其他 router）"
+if [ "$(printf '%s\n' "$include_lines" | grep -c .)" -eq 2 ] \
+    && printf '%s\n' "$include_lines" | grep -Eq '^[[:space:]]*application\.include_router\(admin_router\)[[:space:]]*$' \
+    && printf '%s\n' "$include_lines" | grep -Eq '^[[:space:]]*application\.include_router\(api_router\)[[:space:]]*$'; then
+    pass "include_router 仅 admin_router + api_router（无其他 router）"
 else
-    bad "include_router 不是唯一 admin_router"
+    bad "include_router 不是精确的 admin_router + api_router"
 fi
 mount_lines="$(grep -E '\.mount\(' app/main.py)"
 if [ "$(printf '%s\n' "$mount_lines" | grep -c .)" -eq 1 ] \
@@ -185,6 +190,68 @@ if [ -f tests/test_admin_routes.py ] && grep -q 'EXPECTED_ROUTES' tests/test_adm
 else
     bad "缺少精确路由白名单测试"
 fi
+
+printf '\n== api router 源级精确白名单（app/api/routes.py）==\n'
+# 直接扫描对外 API 路由源码：不依赖测试文件名/测试名。
+hasnt '/media|/healthz|/health|/chat|/responses|/anthropic|/oauth|text/event-stream|EventSource|SSE' app/api/routes.py \
+    "api router 源码不含 media/health/chat/responses/anthropic/oauth/SSE 等路径字面量"
+hasnt 'WebSocket|websocket|StreamingResponse|EventSourceResponse' app/api/routes.py \
+    "api router 源码不含 SSE/WebSocket 流式响应"
+hasnt 'app\.images\.adapter|UnconfiguredImageAdapter|UpstreamImageAdapter' app/api/routes.py \
+    "api router 不 import/调用上游 adapter（只返回固定 503）"
+hasnt 'accountFile|AccountService|read_temporary_credentials' app/api/routes.py \
+    "api router 不读账号凭据/账号服务"
+hasnt 'httpx|requests|urllib|socket|aiohttp|subprocess' app/api/routes.py \
+    "api router 无网络/子进程客户端"
+hasnt 'media_dir|media_tmp_dir|write_bytes|write_text|open\(' app/api/routes.py \
+    "api router 不落盘/不写媒体目录"
+hasnt 'print\(|logging' app/api/routes.py "api router 不打印/不记日志"
+hasnt '@router\.(put|patch|delete|head|options)\(' app/api/routes.py \
+    "api router 只有 GET/POST 装饰器"
+hasnt 'include_router|add_api_route|add_route|APIRouter\(prefix' app/api/routes.py \
+    "api router 无追加/前缀路由注册手段"
+
+API_EXPECTED_ROUTES=(
+    'get /v1/models'
+    'post /v1/images/generations'
+    'post /v1/images/edits'
+)
+api_decorators="$(grep -E '@router\.[a-z]+\(' app/api/routes.py)"
+api_routes_normalized="$(printf '%s\n' "$api_decorators" \
+    | sed -nE 's/^@router\.(get|post)\("([^"]*)"\)$/\1 \2/p')"
+api_actual_count="$(printf '%s\n' "$api_decorators" | grep -c .)"
+api_normalized_count="$(printf '%s\n' "$api_routes_normalized" | grep -c .)"
+if [ "$api_actual_count" -eq "${#API_EXPECTED_ROUTES[@]}" ] \
+    && [ "$api_normalized_count" -eq "$api_actual_count" ]; then
+    pass "api router 装饰器共 ${#API_EXPECTED_ROUTES[@]} 条且格式严格"
+else
+    bad "api router 装饰器数量/格式不符（实际 $api_actual_count，可归一 $api_normalized_count，应为 ${#API_EXPECTED_ROUTES[@]}）"
+fi
+api_expected_sorted="$(printf '%s\n' "${API_EXPECTED_ROUTES[@]}" | sort)"
+api_actual_sorted="$(printf '%s\n' "$api_routes_normalized" | grep . | sort)"
+if [ "$api_actual_sorted" = "$api_expected_sorted" ]; then
+    pass "api router 路径/方法集合精确等于 3 条白名单（无缺漏/无额外）"
+else
+    bad "api router 路径/方法集合与 3 条白名单不一致"
+    printf '%s\n' "$api_actual_sorted" | sed 's/^/      actual: /'
+fi
+for route in "${API_EXPECTED_ROUTES[@]}"; do
+    if printf '%s\n' "$api_routes_normalized" | grep -Fqx "$route"; then
+        pass "api 白名单存在：$route"
+    else
+        bad "api 白名单缺失：$route"
+    fi
+done
+# 补充证据：测试侧集合与固定错误/头契约。
+if [ -f tests/test_api_routes.py ] && grep -q 'EXPECTED_ROUTES' tests/test_api_routes.py; then
+    pass "api 路由测试含精确白名单集合（补充证据）"
+else
+    bad "缺少 api 路由精确白名单测试"
+fi
+has 'Cache-Control' app/api/routes.py "api 成功/错误响应含 Cache-Control 常量"
+has 'X-Content-Type-Options' app/api/routes.py "api 响应含 X-Content-Type-Options 常量"
+has 'error_spec\(|error_body\(' app/api/routes.py "api 错误体只来自固定错误规格"
+has 'UPSTREAM_NOT_CONFIGURED' app/api/routes.py "api 合法请求固定 503 upstream_not_configured"
 
 printf '\n== 只读路径最小静态约束 ==\n'
 has 'read_only=True' app/readiness.py "readiness 显式走只读路径"

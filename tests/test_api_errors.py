@@ -33,6 +33,7 @@ class ErrorCodeTableTests(unittest.TestCase):
                     "not_implemented",
                     "upstream_not_configured",
                     "internal_error",
+                    "payload_too_large",
                 }
             ),
         )
@@ -58,6 +59,7 @@ class ErrorCodeTableTests(unittest.TestCase):
             "not_implemented": 501,
             "upstream_not_configured": 503,
             "internal_error": 500,
+            "payload_too_large": 413,
         }
         self.assertEqual(
             {code: errors.error_spec(code).status for code in expected}, expected

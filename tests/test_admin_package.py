@@ -113,7 +113,11 @@ class AdminPackageBoundaryTests(unittest.TestCase):
         self.assertIn("from app.admin.routes import router as admin_router", source)
         self.assertIn("application.include_router(admin_router)", source)
         self.assertIn('application.mount("/static", StaticFiles(', source)
-        self.assertEqual(source.count("include_router("), 1)
+        # Phase 4D：追加且仅追加对外 API router（main 不内联任何路由）。
+        self.assertIn("from app.api.routes import router as api_router", source)
+        self.assertIn("application.include_router(api_router)", source)
+        self.assertEqual(source.count("include_router("), 2)
+        self.assertEqual(source.count(".mount("), 1)
         self.assertIsNone(
             re.search(
                 r"@[A-Za-z_][A-Za-z0-9_]*\.(get|post|put|patch|delete)\(",
