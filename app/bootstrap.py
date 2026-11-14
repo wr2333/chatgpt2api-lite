@@ -21,6 +21,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app import db, migrate
+from app.admin import initial as admin_initial
+from app.admin import repository as admin_repository
+from app.admin.models import utc_now as admin_utc_now
 from app.config import Paths
 from app.imports.models import ImportFailure
 from app.imports.staging import LocalImportStaging
@@ -121,6 +124,33 @@ def bootstrap(
             raise BootstrapError(
                 "OAuth 会话清理失败：无法完成启动前的过期会话清理"
             ) from None
+        # Phase 4C：登录前/启动时的管理员会话安全清理，再确保唯一管理员。
+        try:
+            admin_repository.purge_expired_sessions(conn, now=admin_utc_now())
+        except sqlite3.Error:
+            raise BootstrapError(
+                "管理员会话清理失败：无法完成启动前的过期会话清理"
+            ) from None
+        try:
+            admin_result = admin_initial.ensure_initial_admin(
+                conn,
+                path=paths.admin_initial_password_path,
+                allow_non_posix=allow_non_posix,
+                uid=uid,
+            )
+        except Exception:
+            # 固定安全消息：不转发路径、文件内容、密码或 SQLite 文本。
+            raise BootstrapError("管理员初始化失败") from None
+        if (
+            admin_result.created_password_file
+            or admin_result.used_existing_password_file
+        ):
+            # 只在“新建文件”或“复用既有文件完成初始化”时记录**固定文件路径**，
+            # 绝不记录文件内容/密码值；目录 fsync 失败后重试的运维可据此定位。
+            logger.info(
+                "管理员初始化完成：初始密码文件=%s",
+                paths.admin_initial_password_path,
+            )
     except migrate.MigrationError as exc:
         raise BootstrapError(str(exc)) from None
     finally:

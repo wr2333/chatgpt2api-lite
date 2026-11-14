@@ -30,6 +30,8 @@ __all__ = [
     "CreatedApiKey",
     "INVALID_FORMAT",
     "LAST_USED_MIN_INTERVAL_SECONDS",
+    "LIST_MAX_LIMIT",
+    "LIST_DEFAULT_LIMIT",
     "MAX_API_KEY_NAME_BYTES",
     "REVOKED_KEY",
     "UNKNOWN_KEY",
@@ -54,6 +56,10 @@ API_KEY_DIGEST_LABEL = "api_key.token"
 
 # last_used 节流：60 秒内不重复写入。
 LAST_USED_MIN_INTERVAL_SECONDS = 60
+
+# 设置页只读列表：默认/最大 100 条，按 created_at DESC, id DESC。
+LIST_DEFAULT_LIMIT = 100
+LIST_MAX_LIMIT = 100
 
 API_KEY_CREATE = "api_key.create"
 API_KEY_REVOKE = "api_key.revoke"

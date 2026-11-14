@@ -34,6 +34,7 @@ from tests.test_api_keys_support import (
     audit_rows,
     audit_text,
     digest_of,
+    insert_api_key_row,
     open_service,
 )
 
@@ -627,6 +628,68 @@ class ConstructorTests(unittest.TestCase):
         self.assertEqual(ApiKeyRejected("bogus").code, UNKNOWN_KEY)
         self.assertEqual(ApiKeyRejected(REVOKED_KEY).code, REVOKED_KEY)
         self.assertEqual(models.INVALID_FORMAT, INVALID_FORMAT)
+
+
+class ListKeysTests(_Base):
+    """Phase 4C：只读安全列表（不改 schema/审计，不返回 hash/token）。"""
+
+    def test_list_returns_safe_views_in_created_desc_id_desc_order(self) -> None:
+        insert_api_key_row(
+            self.conn, id="a" * 32, key_hash="1" * 64, name="first",
+            created_at="2025-01-01T00:00:00.000000Z",
+        )
+        insert_api_key_row(
+            self.conn, id="b" * 32, key_hash="2" * 64, name="second",
+            created_at="2025-01-01T00:00:00.000000Z",
+        )
+        insert_api_key_row(
+            self.conn, id="c" * 32, key_hash="3" * 64, name="third",
+            created_at="2025-01-02T00:00:00.000000Z",
+        )
+        views = self.service.list_keys()
+        self.assertEqual([view.id for view in views], ["c" * 32, "b" * 32, "a" * 32])
+        for view in views:
+            self.assertFalse(hasattr(view, "key_hash"))
+            self.assertFalse(hasattr(view, "token"))
+            self.assertNotIn("sk-lite", repr(view))
+            self.assertNotIn(view.name, repr(view))
+        self.assertEqual(self.service.list_keys(limit=2)[0].id, "c" * 32)
+        self.assertEqual(len(self.service.list_keys(limit=2)), 2)
+        self.assertEqual(self.service.list_keys(limit=100).__len__(), 3)
+        self.assertEqual(audit_actions(self.conn), [])
+
+    def test_revoked_keys_remain_visible_with_status(self) -> None:
+        created = self._create("listed")
+        self.service.revoke(created.key.id)
+        view = self.service.list_keys()[0]
+        self.assertEqual(view.id, created.key.id)
+        self.assertIsNotNone(view.revoked_at)
+        self.assertEqual(view.prefix, created.key.prefix)
+
+    def test_limit_is_bounded_and_bool_is_rejected(self) -> None:
+        for limit in (0, -1, 101, True, False, 1.5, "10", None):
+            with self.subTest(limit=limit):
+                with self.assertRaises(ApiKeyValidationError):
+                    self.service.list_keys(limit)  # type: ignore[arg-type]
+        self.assertEqual(self.service.list_keys(1), ())
+
+    def test_list_does_not_modify_schema_or_audit(self) -> None:
+        before = self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='api_keys'"
+        ).fetchone()[0]
+        self.service.list_keys()
+        after = self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='api_keys'"
+        ).fetchone()[0]
+        self.assertEqual(before, after)
+        self.assertEqual(audit_rows(self.conn), [])
+
+    def test_repository_list_also_validates_limit(self) -> None:
+        with self.assertRaises(ValueError):
+            repository.list_keys(self.conn, limit=101)
+        with self.assertRaises(ValueError):
+            repository.list_keys(self.conn, limit=True)
+        self.assertEqual(repository.list_keys(self.conn, limit=100), ())
 
 
 if __name__ == "__main__":

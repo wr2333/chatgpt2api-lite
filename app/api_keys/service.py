@@ -37,6 +37,7 @@ from app.api_keys.models import (
     API_KEY_RANDOM_BYTES,
     API_KEY_REVOKE,
     LAST_USED_MIN_INTERVAL_SECONDS,
+    LIST_DEFAULT_LIMIT,
     REVOKED_KEY,
     UNKNOWN_KEY,
     ApiKeyError,
@@ -265,6 +266,16 @@ class ApiKeyService:
         if stored.revoked_at is not None:
             raise ApiKeyRejected(REVOKED_KEY)
         return stored
+
+    # ---------------------------------------------------------------- 只读列表
+    def list_keys(self, limit: object = LIST_DEFAULT_LIMIT) -> tuple[ApiKeyView, ...]:
+        """设置页只读列表；不写审计、不改 schema、绝不返回 hash/token。"""
+        try:
+            return repository.list_keys(self._conn, limit=limit)  # type: ignore[arg-type]
+        except ValueError:
+            raise ApiKeyValidationError("limit 必须是 1..100 的整数") from None
+        except sqlite3.Error:
+            raise ApiKeyError("API Key 查询失败") from None
 
     # ---------------------------------------------------------------- 吊销
     def revoke(

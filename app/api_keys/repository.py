@@ -12,7 +12,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass, field
 
-from app.api_keys.models import ApiKeyView
+from app.api_keys.models import LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, ApiKeyView
 
 __all__ = [
     "StoredApiKey",
@@ -21,6 +21,7 @@ __all__ = [
     "get_api_key",
     "insert_api_key",
     "insert_audit",
+    "list_keys",
     "revoke_api_key",
     "touch_last_used",
 ]
@@ -95,6 +96,26 @@ def get_api_key(conn: sqlite3.Connection, key_id: str) -> ApiKeyView | None:
         f"SELECT {_COLUMNS} FROM api_keys WHERE id = ?", (key_id,)
     ).fetchone()
     return None if row is None else _row_to_stored(row).view()
+
+
+def list_keys(
+    conn: sqlite3.Connection, *, limit: int = LIST_DEFAULT_LIMIT
+) -> tuple[ApiKeyView, ...]:
+    """只读列表：created_at DESC, id DESC；limit 1..100。
+
+    只返回 :class:`ApiKeyView`（不含 key_hash / 明文 token / 名称以外的值）。
+    """
+    if type(limit) is not int or not (1 <= limit <= LIST_MAX_LIMIT):
+        raise ValueError("limit 必须是 1..100 的整数")
+    rows = conn.execute(
+        f"""
+        SELECT {_COLUMNS} FROM api_keys
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return tuple(_row_to_stored(row).view() for row in rows)
 
 
 def confirm_active_key(

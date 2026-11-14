@@ -29,6 +29,13 @@ SKELETON_FILES=(
     scripts/entrypoint.sh
     scripts/verify-phase0.sh
     app/main.py
+    app/admin/routes.py
+    app/templates/base.html
+    app/templates/login.html
+    app/templates/admin_password.html
+    app/templates/admin_settings.html
+    app/static/app.css
+    app/static/app.js
     app/bootstrap.py
     app/db.py
     app/migrate.py
@@ -96,12 +103,88 @@ has '密钥校验失败' app/bootstrap.py "校验失败转为 BootstrapError（�
 has 'allow_non_posix' app/bootstrap.py "bootstrap 提供显式测试放宽参数"
 hasnt 'allow_non_posix' app/main.py "main 绝不传 allow_non_posix"
 
-printf '\n== app/main.py 禁用面 ==\n'
+printf '\n== app/main.py 路由白名单 ==\n'
 has 'docs_url=None' app/main.py "docs_url 关闭"
 has 'redoc_url=None' app/main.py "redoc_url 关闭"
 has 'openapi_url=None' app/main.py "openapi_url 关闭"
+has '^from app\.admin\.routes import router as admin_router$' app/main.py "main 只导入 admin router"
+has '^[[:space:]]*application\.include_router\(admin_router\)[[:space:]]*$' app/main.py "main include admin_router"
+has '^[[:space:]]*application\.mount\("/static", StaticFiles\(directory=str\(STATIC_DIR\)\), name="static"\)[[:space:]]*$' app/main.py "main 只挂载 /static 静态资源"
+include_lines="$(grep -E 'include_router\(' app/main.py)"
+if [ "$(printf '%s\n' "$include_lines" | grep -c .)" -eq 1 ] \
+    && printf '%s\n' "$include_lines" | grep -Eq '^[[:space:]]*application\.include_router\(admin_router\)[[:space:]]*$'; then
+    pass "include_router 仅 admin_router（无其他 router）"
+else
+    bad "include_router 不是唯一 admin_router"
+fi
+mount_lines="$(grep -E '\.mount\(' app/main.py)"
+if [ "$(printf '%s\n' "$mount_lines" | grep -c .)" -eq 1 ] \
+    && printf '%s\n' "$mount_lines" | grep -Eq '^[[:space:]]*application\.mount\("/static", StaticFiles'; then
+    pass "mount 仅 /static（无其他挂载）"
+else
+    bad "mount 不是唯一 /static"
+fi
 hasnt '@[A-Za-z_][A-Za-z0-9_]*\.(get|post|put|patch|delete|head|options)\(' app/main.py "main 不含路由装饰器"
-hasnt 'APIRouter|add_api_route|include_router|add_route' app/main.py "main 不注册路由/APIRouter"
+hasnt 'add_api_route|add_route|APIRouter\(' app/main.py "main 不直接建路由/APIRouter"
+hasnt '/v1|/media|/healthz|/health|/chat|/responses|/anthropic|text/event-stream|EventSource|SSE' app/main.py "main 不含 v1/media/health/chat/SSE 路由字面量"
+
+printf '\n== admin router 源级精确白名单（app/admin/routes.py）==\n'
+# 直接扫描路由源码，不依赖测试文件是否存在或测试名称是否含 EXPECTED_ROUTES。
+hasnt '/v1|/media|/healthz|/health|/chat|/responses|/anthropic|text/event-stream|EventSource|SSE' app/admin/routes.py \
+    "admin router 源码不含 v1/media/health/chat/responses/anthropic/SSE 等公共路由字面量"
+hasnt 'WebSocket|websocket|StreamingResponse|EventSourceResponse' app/admin/routes.py \
+    "admin router 源码不含 SSE/WebSocket 流式响应"
+# /static 是 main 的 StaticFiles mount，不是 router 装饰器：router 源码不得出现 /static 路径字面量。
+hasnt '"/static|=/static' app/admin/routes.py "admin router 不注册 /static（仅 main 挂载）"
+hasnt '@router\.(put|patch|delete|head|options)\(' app/admin/routes.py \
+    "admin router 只有 GET/POST 装饰器"
+hasnt 'include_router|add_api_route|add_route|APIRouter\(prefix' app/admin/routes.py \
+    "admin router 无追加/前缀路由注册手段"
+
+ADMIN_EXPECTED_ROUTES=(
+    'get /'
+    'get /admin/login'
+    'post /admin/login'
+    'post /admin/logout'
+    'get /admin/password'
+    'post /admin/password'
+    'get /admin/settings'
+    'post /admin/settings/api-keys'
+    'post /admin/settings/api-keys/{key_id}/revoke'
+)
+admin_decorators="$(grep -E '@router\.[a-z]+\(' app/admin/routes.py)"
+# 每条装饰器必须是单行 @router.<method>("<path>")，带额外参数/多行都会被计数与集合比对拒绝。
+admin_routes_normalized="$(printf '%s\n' "$admin_decorators" \
+    | sed -nE 's/^@router\.(get|post)\("([^"]*)"\)$/\1 \2/p')"
+admin_actual_count="$(printf '%s\n' "$admin_decorators" | grep -c .)"
+admin_normalized_count="$(printf '%s\n' "$admin_routes_normalized" | grep -c .)"
+if [ "$admin_actual_count" -eq "${#ADMIN_EXPECTED_ROUTES[@]}" ] \
+    && [ "$admin_normalized_count" -eq "$admin_actual_count" ]; then
+    pass "admin router 装饰器共 ${#ADMIN_EXPECTED_ROUTES[@]} 条且格式严格"
+else
+    bad "admin router 装饰器数量/格式不符（实际 $admin_actual_count，可归一 $admin_normalized_count，应为 ${#ADMIN_EXPECTED_ROUTES[@]}）"
+fi
+admin_expected_sorted="$(printf '%s\n' "${ADMIN_EXPECTED_ROUTES[@]}" | sort)"
+admin_actual_sorted="$(printf '%s\n' "$admin_routes_normalized" | grep . | sort)"
+if [ "$admin_actual_sorted" = "$admin_expected_sorted" ]; then
+    pass "admin router 路径/方法集合精确等于 9 条白名单（无缺漏/无额外）"
+else
+    bad "admin router 路径/方法集合与 9 条白名单不一致"
+    printf '%s\n' "$admin_actual_sorted" | sed 's/^/      actual: /'
+fi
+for route in "${ADMIN_EXPECTED_ROUTES[@]}"; do
+    if printf '%s\n' "$admin_routes_normalized" | grep -Fqx "$route"; then
+        pass "admin 白名单存在：$route"
+    else
+        bad "admin 白名单缺失：$route"
+    fi
+done
+# 测试侧的精确集合是补充证据，不能替代上面的源码扫描。
+if [ -f tests/test_admin_routes.py ] && grep -q 'EXPECTED_ROUTES' tests/test_admin_routes.py; then
+    pass "路由测试含精确白名单集合（补充证据）"
+else
+    bad "缺少精确路由白名单测试"
+fi
 
 printf '\n== 只读路径最小静态约束 ==\n'
 has 'read_only=True' app/readiness.py "readiness 显式走只读路径"

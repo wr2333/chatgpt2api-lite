@@ -66,14 +66,14 @@ class AccountsMigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
 
-        self.assertEqual(first, (1, 2, 3, 4))
+        self.assertEqual(first, (1, 2, 3, 4, 5))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4))
-        self.assertEqual(state.current_version, 4)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5))
+        self.assertEqual(state.current_version, 5)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
-            [(1, "init"), (2, "accounts"), (3, "oauth_sessions"), (4, "api_keys")],
+            [(1, "init"), (2, "accounts"), (3, "oauth_sessions"), (4, "api_keys"), (5, "admin")],
         )
         self.assertLessEqual(
             {"app_meta", "settings", "accounts", "account_secrets", "audit_log"},

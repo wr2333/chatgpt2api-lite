@@ -21,6 +21,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 __all__ = [
+    "ADMIN_INITIAL_PASSWORD_FILENAME",
     "ConfigError",
     "OAuthAvailability",
     "OAuthConfigError",
@@ -58,6 +59,8 @@ CONFIG_DIRNAME = "config"
 SECRETS_DIRNAME = "secrets"
 BACKUP_DIRNAME = "backup"
 DB_FILENAME = "app.sqlite3"
+# Phase 4C：密钥卷内固定初始管理员密码文件（文件名不随环境变化）。
+ADMIN_INITIAL_PASSWORD_FILENAME = "admin-initial-password.txt"
 
 
 class ConfigError(ValueError):
@@ -161,6 +164,11 @@ class Paths:
     def writable_dirs(self) -> tuple[Path, ...]:
         """就绪检查需要可写的目录。"""
         return (self.db_dir, self.media_dir, self.media_tmp_dir, self.backup_dir)
+
+    @property
+    def admin_initial_password_path(self) -> Path:
+        """初始管理员密码文件路径（密钥卷内固定文件名）。"""
+        return self.secrets_dir / ADMIN_INITIAL_PASSWORD_FILENAME
 
 
 @dataclass(frozen=True, slots=True)

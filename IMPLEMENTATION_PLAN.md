@@ -1,10 +1,14 @@
 # chatgpt2api-lite 实施计划（冻结框架规范）
 
-> 状态：**v1.25 已冻结（框架规范）**。本文档只定义**框架结构**：接口、阶段、错误与空缺；**不承诺完成可运行的全功能产品**。当前仅框架基础有效；所有真正依赖受限上游、真实凭据或自动化验证的能力保持未实现/占位。任何偏离（新增端点、新增功能、放宽安全约束、扩大范围）必须由 Master 显式批准，并先升版本、再改代码。
+> 状态：**v1.29 已冻结（框架规范；当前文档事实未提交）**。本文档只定义**框架结构**：接口、阶段、错误与空缺；**不承诺完成可运行的全功能产品**。当前仅框架基础有效；所有真正依赖受限上游、真实凭据或自动化验证的能力保持未实现/占位。任何偏离（新增端点、新增功能、放宽安全约束、扩大范围）必须由 Master 显式批准，并先升版本、再改代码。
+> v1.29 准确性小修（2026-11-14，提交前；只改文档与 `app/admin/__init__.py` 文档字符串，无行为改变）：①修正包说明：核心服务无 HTTP，`routes.py` 是本包唯一精确白名单管理路由模块，无网络/上游/账号凭据读取仍成立；②删除无精确命令来源的 admin 聚合测试数字，只保留可精确归属的最终全量 `Ran 750 tests, OK (skipped=40)` 与定向 `python -m unittest tests.test_admin_routes tests.test_admin_package tests.test_admin_service tests.test_app` = `Ran 57 tests, OK (skipped=10)`；③记录本机 Windows 严格生产权限下已有 initial password 文件的真实重启路径无法验证且会 fail-closed（生产目标 Debian/POSIX，测试仅 `allow_non_posix`/mock 覆盖，不提供恢复/替代路径）；④F1–F16 事实、原因与占位不变，不新增替代方案/人工路径/重评路线；⑤计划 v1.29、边界 v2.11、memory 同步，v1.28/v2.10 明确为**历史最终验证快照**。**本次纯准确性修正，未运行测试、无网络/Docker/git 操作，未访问或列出 `accountFile/`。**
+> v1.28 最终验证事实同步（**历史最终验证快照；当前事实只以 v1.29/v2.11 为准**；2026-11-14，只改文档，未提交文档事实）：本切片（Phase 4C 单管理员后台 + API Key 生命周期 HTTP/UI 接线）的最终验证已完成。经管理者授权的本切片唯一一次最终全量：`python -m compileall -q app tests` OK；`python -m unittest discover -s tests -t .` = **Ran 750 tests, OK (skipped=40)**，即 **710 个未跳过测试通过**（不得写成 750 全部通过）；`bash scripts/verify-phase0.sh` PASS；`git diff --check` 无输出（仅 CRLF warning）。该全量是本切片跨迁移/bootstrap/共享安全/main 路由/static 脚本的唯一一次最终例外，后续局部修复应只跑定向测试。此前 `Ran 743 tests, OK (skipped=39)` 为局部收口前的历史基线；定向证据为 `python -m unittest tests.test_admin_routes tests.test_admin_package tests.test_admin_service tests.test_app` = `Ran 57 tests, OK (skipped=10)`。功能与边界不变：仅管理白名单路由 + `/static`；F13 部分实现，F11/F12 仍空；无 `/v1`、图片/媒体、账号导入、OAuth 回调、health/chat/SSE；无真实上游请求或真实凭据读取。**未验证**：FastAPI/httpx 运行时流程（依赖缺失 skip）、真实 HTTPS/浏览器 Cookie/CSRF、Docker/Caddy、真实 AES-256-GCM；POSIX 权限部分用例 skip。下一步不是设置注册表，而是在 Phase 5/6 范围内选择仍未实现的功能。
+> v1.27 变更（**历史实施/收口快照：测试数字已被 v1.28 最终验证取代；当前事实只以 v1.29/v2.11 为准**；2026-11-14，未提交文档事实）：Phase 4C 单管理员后台 + API Key 生命周期的 HTTP/UI 接线**已落地**——`app/admin/routes.py` 只注册 9 条精确白名单路由（根路径跳转、登录/登出/改密、设置页、API Key 列表/创建与 `{key_id}` 吊销），`app/main.py` 仅 include 该 router 并 mount `/static`，`docs`/`redoc`/`openapi` 仍为 `None`；`0005` 与 §11 一致（`admin_credentials`：`password_verifier`/`must_change`/`failed_attempts`/`locked_until`/`created_at`/`updated_at`；`admin_sessions`：`id`/`token_hash`/`created_at`/`last_seen_at`/`idle_expires_at`/`absolute_expires_at`；CSRF 由服务端派生、不是 DB 列）。登录前独立 `__Host-` 预登录 cookie（600s），登录后 `__Host-` 会话 cookie（Secure/HttpOnly/SameSite=Lax/Path=/、Max-Age=1800）；认证成功且不清理 cookie 的管理响应重发同名 cookie 以实现 30 分钟闲置滑动，绝对 12 小时仍由数据库拒绝；登出/改密成功清除 cookie，认证或 CSRF 失败、未认证请求、登录前 cookie 路径不重发。全非 GET CSRF、强制改密、API Key 一次性展示/幂等吊销、统一 `no-store` 已接入；`scripts/verify-phase0.sh` 对 admin router 源码做 9 条装饰器精确集合 + 禁用公共路由扫描。**测试证据**：`compileall` OK、`verify-phase0.sh` PASS；全量 `Ran 743 tests, OK (skipped=39)` 是**局部收口前的历史基线**；局部收口后当时只有定向证据 `57 tests OK (skipped=10)`（命令见 v1.28/v1.29 记录）；最终工作树当时尚待管理者按跨迁移/启动/路由/安全边界例外执行一次最终全量（该次全量已由 v1.28 完成：`Ran 750 tests, OK (skipped=40)`）。真实 HTTPS/浏览器 Cookie/CSRF、Docker 未验证。仍无 `/v1`、图片/媒体、账号导入、OAuth 回调、health/chat/SSE。
+> v1.26 变更（**历史批准快照：记录时尚未实施；当前实施事实只以 v1.29/v2.11 为准**）：**批准下一个代码纵切片（单管理员后台 + API Key 生命周期），本记录时尚未实施**——①Master 明确优先实现真正功能，并明确搁置/撤销低价值“设置注册表/运行时蓝图”方向（该方向不进入本切片，也不保留为待办）；②本切片只冻结 §13 Phase 4C 列出的管理路径：首启单管理员、`GET/POST` 登录、`POST` 登出、`GET/POST` 改密、`GET` 设置页、`POST` 创建/吊销 API Key、根路径安全跳转；**不新增** `/v1`、图片/媒体、账号导入、OAuth 回调等任何端点；③安全定格：首启生成随机初始密码到密钥卷内固定初始化文件（`0400` + app UID，日志只记路径不记值），DB 只存密码 verifier，首登强制改密并在成功后删除初始化文件；标准库 `PBKDF2-HMAC-SHA256`（600000 迭代、16B 随机 salt、32B derived key、版本化编码）；密码 12..256 UTF-8 bytes、拒控制字符；不存储/显示/记录明文；④会话/CSRF：服务端会话只存 token 的域隔离摘要，cookie 为 `__Host-` + `Secure`/`HttpOnly`/`SameSite=Lax`/`Path=/`，闲置 30 分钟滑动、绝对 12 小时；全部非 GET 校验 CSRF（登录用独立预登录 cookie + 派生表单 token，认证后用会话派生 token）；改密清除全部会话；登录失败 5 次后 60 秒起指数退避、上限 15 分钟、通用失败消息；⑤设置页只展示安全 view（name/prefix/times/status），新建 token 只在同一不缓存 HTML 响应中展示一次；创建/吊销复用既有 `ApiKeyService`（审计 `actor=admin`、`ip=None`），新增只读 list 查询且**不改 `api_keys` schema**；不扩 `audit_log.action`，登录/会话不新增审计事件；⑥数据/路由：新增 forward-only `0005`，仅管理员 credentials/sessions 表及索引，不改旧迁移；允许接入 FastAPI/Jinja2/StaticFiles 与该管理路由，`docs`/`openapi` 仍关闭；`app/main.py` 的禁路由静态检查改为**只允许上述管理路由 + 静态路由**的显式白名单，不放宽为任意路由；⑦`COMPLIANCE_BOUNDARIES.md` 升 **v2.8**（F13 改为 `已批准、未实施`，目标为“部分实现 placeholder：仅单管理员认证与 API Key 管理；账号/图片管理仍空”；F11/F12 仍空；F1–F8/F14–F16 不变），memory 同步；⑧验收预案见 §13 Phase 4C。**本记录只改三份文档：无代码/测试/路由/迁移/部署改动，无网络/Docker，未读取或列出 `accountFile/`。**
 > v1.25 变更：**最终文档口径校正（只改文档，无功能改变）**——①全量测试表述统一为命令输出语义 `Ran 648 tests, OK (skipped=31)`（其中 617 个未跳过测试通过），不再把跳过数并列成通过数；`test_api_*.py` **111**、`test_images_*.py` **163**、`test_api_keys_*.py` **56** 均为 0 skip 定向结果，保留；历史版本条目明确标注为历史快照；②`COMPLIANCE_BOUNDARIES.md` 升 **v2.7**：按该文件自身“不含 endpoint/header 细节”承诺，抽象 F9/F11/F13 名称中的 endpoint 前缀、公开探测名与模板文件名，改为“非图片对话/流式/公共探测能力”“图片 API HTTP 服务”“管理 HTTP 服务/会话/CSRF”等抽象功能名；F 条目数量与原因/占位事实不变，不新增替代或路线；③memory 同步。**无代码/路由/依赖/迁移改动。**
-> v1.24 变更（历史快照：测试数字表述已由 v1.25 校正，当前以 v1.25 为准）：**文档精确化（只改文档，无功能改变）**——①`COMPLIANCE_BOUNDARIES.md` 升 **v2.6**：按其自身“无 endpoint/request header 细节”声明，去掉“已实施切片”与 F12 中的具体媒体路径字符串（改为“受限媒体路径语法”）和请求头字面量（改为“固定凭据头解析 + 鸭子类型服务认证桥，仅调用 `verify`、不 import 具体服务类”），F8/F12/F15 占位事实不削弱；②修正 §12 与内部实现的矛盾：内部 DTO 已定格 prompt ≤4000 字符、单个 bytes 输入 ≤8 MiB、编辑图结构性 ≤16 上限（`app/images/models.py`），但 HTTP multipart/MIME 真实解码与公开请求体语义仍未实现、不构成服务；§5.3 的 prompt 长度上限已直接写为内部 DTO 定格值（不再悬空指向 §12），§5.4 同步；③签名纯函数已实现 HMAC-SHA256/严格 input 校验，但媒体读取路由/DB/storage/对外交付仍空，不宣称 public API 已可用；④测试数字按 glob 重叠口径记录：`test_api_*.py` **111** = Phase 4B `app/api` 专属 **55**（`test_api_auth.py` 28 + `test_api_errors.py` 21 + `test_api_package.py` 6）+ `test_api_keys_*.py` **56**（同批用例被两个 glob 同时匹配，不可相加），`test_images_*.py` **163**，全量 `Ran 648 tests, OK (skipped=31)`；⑤Phase 4A“本切片未实施 queue/签名/目录”明确限定为“Phase 4A 切片当时”，并修复紧贴 blockquote 的 Markdown 空行；memory 同步。**无代码/测试/路由/上游/依赖/迁移/部署改动。**
-> v1.23 变更（历史快照：测试数字口径与 §5.3/§12 表述已由 v1.24/v1.25 校正，当前以 v1.25 为准）：**同步 Phase 4B 最终文档事实与最终真实测试数字**——①确认 Phase 4B 为**已实施纯内部框架**（无 HTTP 路由）：`app/api` 固定错误规格 + `Authorization: Bearer`/`x-api-key` 头解析 + 服务认证桥（含直接值对象与恶意 `Iterable` fail-closed）、`app/images` validated DTO/空 catalog/无默认模型、Adapter Protocol + `Unconfigured`、严格 HMAC 媒体签名（无路由、无 I/O，含硬编码 known-answer 测试）、纯同步有界 FIFO（无 worker/线程/async/DB/凭据，含到期/槽位语义）；②运行时接口事实：头认证桥**不是 HTTP middleware**，签名纯函数**不是媒体服务**，FIFO **不是 worker**，均不构成可用图片服务；③真实测试数字：全量 `Ran 648 tests, OK (skipped=31)`、`test_api_*.py` **111 OK**、`test_images_*.py` **163 OK**、`test_api_keys_*.py` **56 OK**、`verify-phase0.sh` PASS，本次新模块 unittest 无 skip；真实 AES/Docker/FastAPI TestClient/真实上游/多线程多进程仍未验证；④`Retry-After` 按代码精确：内部 `ErrorSpec` 默认 1 秒、`queue_full` 可安全配置 1..3600，无 HTTP 路由故不构成对外承诺，历史“建议 5–30”标注为历史未生效；⑤`COMPLIANCE_BOUNDARIES.md` 升 **v2.5**（F8/F12/F15 准确 placeholder，F11/F13 保持空且明确无 routes），memory 同步；v1.21/v2.3 保留历史批准快照，v1.22/v2.4 测试数字降为历史快照。**只改文档：无代码/测试/迁移/部署改动，无路由/上游/假图/网络。**
-> v1.22 变更（历史快照：其中 625/152/99 等测试数字已被 v1.23 的 648/163/111 取代，当前状态以 v1.25 为准）：**回填 Phase 4B 已实施内部框架层（无 HTTP 路由）的文档状态**——①Phase 4B 由“已批准、未实施”改为“已实施内部框架层”，精确记录实际模块与语义：`app/api`（固定错误规格 + `Authorization: Bearer`/`x-api-key` 头解析 + 只调用现有 `ApiKeyService` 的服务认证桥）、`app/images`（生成/编辑 DTO、空 catalog/显式模型条目、错误类型、Adapter Protocol + `Unconfigured`、HMAC 媒体签名纯函数、纯同步内存有界 FIFO）；②明确仍无 HTTP 路由：`app/main.py` 与 `scripts/verify-phase0.sh` 未改，无 `/v1`、`/media`、`/admin`，无网络/DB/凭据读取/真实 adapter/假图 runtime/worker 线程/async/迁移；`pyproject.toml` 仅新增 `app.api`、`app.images` 两包；③`COMPLIANCE_BOUNDARIES.md` 升 **v2.4**（F8/F12/F15 回填准确 placeholder，F11/F13 仍空且明确无路由；代码基线不绑定未提交 commit）；④memory 升 v1.22 并记录真实测试数；v1.21/v2.3 保留为历史批准快照。**本记录只同步文档与实际已完成代码；真实 AES/Docker/FastAPI/真实上游仍未验证。**
+> v1.24 变更（历史快照：测试数字表述已由 v1.25 校正，当前以 v1.29/v2.11 为准）：**文档精确化（只改文档，无功能改变）**——①`COMPLIANCE_BOUNDARIES.md` 升 **v2.6**：按其自身“无 endpoint/request header 细节”声明，去掉“已实施切片”与 F12 中的具体媒体路径字符串（改为“受限媒体路径语法”）和请求头字面量（改为“固定凭据头解析 + 鸭子类型服务认证桥，仅调用 `verify`、不 import 具体服务类”），F8/F12/F15 占位事实不削弱；②修正 §12 与内部实现的矛盾：内部 DTO 已定格 prompt ≤4000 字符、单个 bytes 输入 ≤8 MiB、编辑图结构性 ≤16 上限（`app/images/models.py`），但 HTTP multipart/MIME 真实解码与公开请求体语义仍未实现、不构成服务；§5.3 的 prompt 长度上限已直接写为内部 DTO 定格值（不再悬空指向 §12），§5.4 同步；③签名纯函数已实现 HMAC-SHA256/严格 input 校验，但媒体读取路由/DB/storage/对外交付仍空，不宣称 public API 已可用；④测试数字按 glob 重叠口径记录：`test_api_*.py` **111** = Phase 4B `app/api` 专属 **55**（`test_api_auth.py` 28 + `test_api_errors.py` 21 + `test_api_package.py` 6）+ `test_api_keys_*.py` **56**（同批用例被两个 glob 同时匹配，不可相加），`test_images_*.py` **163**，全量 `Ran 648 tests, OK (skipped=31)`；⑤Phase 4A“本切片未实施 queue/签名/目录”明确限定为“Phase 4A 切片当时”，并修复紧贴 blockquote 的 Markdown 空行；memory 同步。**无代码/测试/路由/上游/依赖/迁移/部署改动。**
+> v1.23 变更（历史快照：测试数字口径与 §5.3/§12 表述已由 v1.24/v1.25 校正，当前以 v1.29/v2.11 为准）：**同步 Phase 4B 最终文档事实与最终真实测试数字**——①确认 Phase 4B 为**已实施纯内部框架**（无 HTTP 路由）：`app/api` 固定错误规格 + `Authorization: Bearer`/`x-api-key` 头解析 + 服务认证桥（含直接值对象与恶意 `Iterable` fail-closed）、`app/images` validated DTO/空 catalog/无默认模型、Adapter Protocol + `Unconfigured`、严格 HMAC 媒体签名（无路由、无 I/O，含硬编码 known-answer 测试）、纯同步有界 FIFO（无 worker/线程/async/DB/凭据，含到期/槽位语义）；②运行时接口事实：头认证桥**不是 HTTP middleware**，签名纯函数**不是媒体服务**，FIFO **不是 worker**，均不构成可用图片服务；③真实测试数字：全量 `Ran 648 tests, OK (skipped=31)`、`test_api_*.py` **111 OK**、`test_images_*.py` **163 OK**、`test_api_keys_*.py` **56 OK**、`verify-phase0.sh` PASS，本次新模块 unittest 无 skip；真实 AES/Docker/FastAPI TestClient/真实上游/多线程多进程仍未验证；④`Retry-After` 按代码精确：内部 `ErrorSpec` 默认 1 秒、`queue_full` 可安全配置 1..3600，无 HTTP 路由故不构成对外承诺，历史“建议 5–30”标注为历史未生效；⑤`COMPLIANCE_BOUNDARIES.md` 升 **v2.5**（F8/F12/F15 准确 placeholder，F11/F13 保持空且明确无 routes），memory 同步；v1.21/v2.3 保留历史批准快照，v1.22/v2.4 测试数字降为历史快照。**只改文档：无代码/测试/迁移/部署改动，无路由/上游/假图/网络。**
+> v1.22 变更（历史快照：其中 625/152/99 等测试数字已被 v1.23 的 648/163/111 取代，当前状态以 v1.29/v2.11 为准）：**回填 Phase 4B 已实施内部框架层（无 HTTP 路由）的文档状态**——①Phase 4B 由“已批准、未实施”改为“已实施内部框架层”，精确记录实际模块与语义：`app/api`（固定错误规格 + `Authorization: Bearer`/`x-api-key` 头解析 + 只调用现有 `ApiKeyService` 的服务认证桥）、`app/images`（生成/编辑 DTO、空 catalog/显式模型条目、错误类型、Adapter Protocol + `Unconfigured`、HMAC 媒体签名纯函数、纯同步内存有界 FIFO）；②明确仍无 HTTP 路由：`app/main.py` 与 `scripts/verify-phase0.sh` 未改，无 `/v1`、`/media`、`/admin`，无网络/DB/凭据读取/真实 adapter/假图 runtime/worker 线程/async/迁移；`pyproject.toml` 仅新增 `app.api`、`app.images` 两包；③`COMPLIANCE_BOUNDARIES.md` 升 **v2.4**（F8/F12/F15 回填准确 placeholder，F11/F13 仍空且明确无路由；代码基线不绑定未提交 commit）；④memory 升 v1.22 并记录真实测试数；v1.21/v2.3 保留为历史批准快照。**本记录只同步文档与实际已完成代码；真实 AES/Docker/FastAPI/真实上游仍未验证。**
 > v1.21 变更（历史批准快照：当时尚未实施，v1.22 已回填）：**批准下一代码切片（内部框架层，无 HTTP 路由）**——①新增 Phase 4B，精确定格五个纯内部框架槽位：`app/api` 纯 Python 契约（OpenAI 风格固定错误对象/映射 + `Authorization: Bearer`/`x-api-key` 头解析与安全认证桥接，桥接只调用现有 `ApiKeyService`，不引入 FastAPI 路由/依赖注入/HTTP 响应对象）、`app/images` 纯 Python 契约（生成/编辑 DTO、空模型目录/显式模型条目类型、输入/输出错误类型，不含真实模型名/上游请求/凭据读取/图片生成）、进程内有界 FIFO 纯内存实现（容量/全局并发 1–4/账号并发固定 1/任务状态/取消/过期/回压，不启动 worker/后台线程/任务循环、不持久化、不接 HTTP、不读账号凭据）、upstream Adapter Protocol + `Unconfigured` placeholder（无网络 import，调用只抛固定 not-configured/not-implemented，fake 仅限 test 文件，生产包不输出假图片）、媒体签名纯函数（HMAC 签名/验签/到期/路径约束/恒时比较，不注册 `/media` 路由、不读写媒体、不生成图片记录）；②明确不变：无 `/v1`、`/media`、`/admin` 路由，不改 `app/main.py` 路由面与 `scripts/verify-phase0.sh` 禁路由检查，不引入真实上游 adapter/网络/真实凭据/验证自动化，无迁移、不建 `images`/`import_sessions` 表，不引入 Redis/Celery/broker/multiworker，不实现 runtime fake 结果；③边界清单预期变化（**后续实现后**才生效，当前仍为 `空（未实现）`）：F8、F12、F15 由空调整为准确 placeholder（Protocol+Unconfigured／签名纯函数／内存 FIFO），F11（无路由）与 F13 保持空，不写替代方案/人工流程/重新评估；④`COMPLIANCE_BOUNDARIES.md` 升 **v2.3**，memory 同步。**无代码改动：本记录只批准下一代码切片，当前仓库仍无 `app/api`、`app/images`、FIFO、Adapter Protocol、签名函数实现，无路由/上游/依赖/迁移。**
 > v1.20 变更：文档措辞精确化（业务代码与框架范围不变）——①三处文档的清单结构说明统一为“编号 + 功能名称/原因/当前占位状态（表格 4 列）”，F1–F16 编号列保留；②§11 中 `images`/`api_keys`/`import_sessions` 的占位说明明确限定为“截至 Phase 3”（`api_keys` 已在 Phase 4A 由 `0004` 创建）；③`COMPLIANCE_BOUNDARIES.md` 升 **v2.2**，memory 同步。未新增替代方案、人工路径或评估路线。**无代码改动：无路由/上游/依赖/迁移。**
 > v1.19 变更：文档事实/分类精确化（业务代码与框架范围不变）——①`read_temporary_credentials` 的说明改为中性“服务层占位，不构成 adapter/接线承诺”；②账号/OAuth 的替代式状态措辞改为中性“授权状态异常/标记”；③显式阶段路线措辞改为“保持占位”，不承诺路线；④风险表中的上游可用性缓解表述改为框架当前不实现真实 adapter、非生产承诺；⑤`COMPLIANCE_BOUNDARIES.md` 升 **v2.1**（原因列加类别前缀，F11–F13 属框架范围），memory 同步。**只改文档：无代码改动，无路由/上游/依赖/迁移。**
@@ -32,7 +36,7 @@
 
 ### 1.1 目标（框架优先）
 
-本项目的目标是搭建**安全、可审查、可扩展、空缺明确的框架**，不是交付可运行的全功能产品。当前只有框架基础有效：配置、迁移、密钥、账户/导入/API Key 等服务边界与测试骨架，以及 Phase 4B 的纯内部框架模块（`app/api`、`app/images`，无 HTTP 路由）；依赖受限上游、真实凭据或自动化验证的能力一律保持未实现/占位（见 `COMPLIANCE_BOUNDARIES.md` v2.7）。
+本项目的目标是搭建**安全、可审查、可扩展、空缺明确的框架**，不是交付可运行的全功能产品。当前代码包含 Phase 0–4B 的服务边界/内部框架，以及 Phase 4C 的**单管理员后台 + API Key 管理 HTTP/UI 接线**（仅白名单管理路由与静态资源）；`/v1`、图片/媒体、账号导入、OAuth 回调、health/chat/SSE 仍不存在，依赖受限上游、真实凭据或自动化验证的能力一律保持未实现/占位（见 `COMPLIANCE_BOUNDARIES.md` v2.11）。
 
 - 框架内定义（不承诺实现）OpenAI Images 兼容 API 的接口形状与错误语义；
 - 框架内定义（不承诺实现）**轻量单管理员管理面**的页面与鉴权槽位；
@@ -49,7 +53,7 @@
 | 存储 | SQLite（WAL）、私有媒体目录、具名持久卷 |
 | 部署 | Docker Compose 两容器（app + Caddy）、自动 HTTPS、备份与升级回滚流程（部署配置已写，未实跑） |
 
-> **当前状态（v1.25）：** 上表全部为框架槽位，**均未实现**。`app/main.py` 只有 lifespan + bootstrap，没有 `/v1`、`/media`、`/admin` 路由。Phase 4B 已在 `app/api` / `app/images` 落地纯内部 Python 契约（固定错误规格、头解析、DTO、空目录、Adapter Protocol + `Unconfigured`、签名纯函数、纯同步有界 FIFO），但**未注册任何业务 HTTP 路由**：头认证桥不是 HTTP middleware，签名纯函数不是媒体服务，FIFO 不是 worker；适配器为未配置占位，当前**不存在可用的图片生成/编辑服务**。
+> **当前状态（v1.28 最终验证快照，v1.29 沿用）：** `/v1`、媒体签名读取与图片生成/编辑仍为框架槽位，**未实现**；Phase 4C 的管理面已注册精确白名单：根路径跳转、登录/登出/改密/设置页与 API Key 创建/吊销 + `/static`，`app/main.py` 不注册其他业务路由。Phase 4B 已在 `app/api` / `app/images` 落地纯内部 Python 契约（固定错误规格、头解析、DTO、空目录、Adapter Protocol + `Unconfigured`、签名纯函数、纯同步有界 FIFO），但**未注册任何业务 HTTP 路由**：头认证桥不是 HTTP middleware，签名纯函数不是媒体服务，FIFO 不是 worker；适配器为未配置占位，当前**不存在可用的图片生成/编辑服务**。
 
 ### 1.3 明确不在范围内（Out of Scope，硬性）
 
@@ -148,7 +152,7 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 
 ## 4. 功能清单
 
-> **当前状态（v1.25）：** 本章为功能槽位定义；§4.1/§4.2 的 API 与管理面能力均未实现，不构成可用服务。
+> **当前状态（v1.28 最终验证快照，v1.29 沿用）：** §4.1 的对外 API 仍未实现；§4.2 仅 Phase 4C 的单管理员登录/登出/改密与设置页 API Key 部分已接入 HTTP/UI。账号页、图片库与 §4.1 全部保持未实现。
 
 ### 4.1 API
 
@@ -301,15 +305,20 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 
 ### 6.1 登录与会话
 
-- 单管理员账号；首次启动**幂等**初始化：若无管理员凭据，则生成随机初始密码并写入密钥卷内的初始化文件（密钥卷文件统一按 §9 第 3 条：`0400` 且属主为 app 运行 UID；组与其他用户均不可读），**日志只提示文件路径，不打印明文**；首次登录后强制修改。
-- 会话：`HttpOnly` + `Secure` + `SameSite=Lax` Cookie，服务端保存会话（短期 + 滑动过期）。
-- CSRF：所有非 GET 请求校验令牌（同步令牌或双提交），校验失败 → `403`。
-- 登录失败限速（简单计数 + 退避），不锁定到不可恢复。
-- `/admin/logout` 清除会话。
+**当前状态（v1.28 最终验证快照，v1.29 沿用）：以下 Phase 4C 定格已按白名单接入 HTTP/UI。** 本切片只有单管理员，无多用户/角色/注册。
+
+- **首启初始化**：无管理员凭据时**幂等**生成随机初始密码，写入密钥卷内**固定初始化文件**（文件名是代码常量，不随环境变化）；文件 `0400` 且属主为 app 运行 UID（组与其他用户不可读）；日志只记录文件路径，**不记录明文**；DB 只保存密码 verifier。
+- **密码 verifier**：标准库 `hashlib.pbkdf2_hmac("sha256", ...)`，**600000** 迭代、随机 **16 字节** salt、**32 字节** derived key，版本化编码（算法/版本 + 迭代数 + salt + derived key），比较使用恒定时间函数。密码长度 **12..256 UTF-8 bytes**，拒绝控制字符。不保存/不显示/不记录明文密码。
+- **首登强制改密**：仍使用初始化密码时，仅允许访问改密页与登出；改密成功后删除初始化文件。**不提供初始密码恢复/替代路径**（本切片不新增该能力）。
+- **会话**：服务端会话只存 token 的域隔离摘要（不存 token 明文）；Cookie 为 `__Host-` 前缀 + `Secure`、`HttpOnly`、`SameSite=Lax`、`Path=/`；**闲置 30 分钟滑动**续期（服务端 `last_seen`/`idle` 与浏览器 cookie `Max-Age=1800` 同步）、**绝对 12 小时**上限（仅由数据库拒绝，路由层不写入/不延长）；登出清除当前会话，**改密清除该管理员全部会话**。会话 cookie 只在认证成功且不清理 cookie 的管理响应上重发同名 `Max-Age=1800` cookie（设置页 GET、强制改密跳转、API Key 创建成功/校验错误、吊销成功）；登出/改密成功清除 cookie，认证或 CSRF 失败、未认证请求、登录前 cookie 路径不重发。未用真实浏览器验证 Cookie 行为。
+- **CSRF**：所有非 GET 请求校验令牌；登录使用独立预登录 cookie + 由其派生的表单 token，认证后使用会话派生 token；校验失败固定 `403`。
+- **登录失败限速**：连续失败 5 次后从 **60 秒**起指数退避，上限 **15 分钟**；统一使用**通用失败消息**（不区分账号是否存在/密码错误）；不做不可恢复锁定。
+- **日志与错误**：不记录密码、token、verifier、salt 或初始化文件内容；错误响应不回显输入。
+- 管理面路由集合固定为 Phase 4C 白名单（§13），不新增其他管理端点。
 
 ### 6.2 页面与信息架构
 
-视觉遵循 `design.md`（`#1e40af` 主蓝、`#f8fafc` 画布、白卡 + 1px 描边 + 12px 圆角、焦点环带 offset、动效 ≤200ms）。复用上游账号页的**信息架构**，但实现为服务端模板 + 原生 JS，不引入前端框架。界面只保留必要文字，不加解释性段落。
+**当前状态（v1.28 最终验证快照，v1.29 沿用）：** Phase 4C 已实现登录/登出/改密、设置页 API Key 安全 view 与创建/吊销，以及根路径安全跳转；`/admin/accounts`、`/admin/images` 与设置页其余项仍为未实现槽位。视觉遵循 `design.md`（`#1e40af` 主蓝、`#f8fafc` 画布、白卡 + 1px 描边 + 12px 圆角、焦点环带 offset、动效 ≤200ms）。复用上游账号页的**信息架构**，但实现为服务端模板 + 原生 JS，不引入前端框架。界面只保留必要文字，不加解释性段落。
 
 **`/admin/accounts`**
 
@@ -334,7 +343,7 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 - 全局并发：1–4；
 - 队列：容量、最大等待时间；
 - 图片保留：**仅一个全局策略**（保留 N 天 / 永久），默认规则只影响新图；不提供单图“设为永久”或每图 override；「重算历史」是**唯一**能把既有永久图重新纳入全局到期规则的显式管理员操作，按钮需**二次确认**并先显示将影响的数量；
-- API Key：创建（明文仅显示一次）、吊销、最近使用时间；
+- **API Key（Phase 4C 范围）**：列表只显示安全 view（name/prefix/created/last_used/status），不显示 token/hash；创建时 token **只在同一不缓存 HTML 响应中展示一次**（`Cache-Control: no-store`）；吊销幂等；创建/吊销复用既有 `ApiKeyService`（审计 `actor=admin`、`ip=None`），新增只读 list 查询且**不改 `api_keys` schema**；**不扩 `audit_log.action`**，登录/会话不新增审计事件；其余设置项仍为槽位；
 - 模型别名：别名 → 上游模型映射，启用/禁用；
 - 签名 URL 有效期、必填 `public_base_url`（须与 Caddy 域名/TLS 一致，不从 `Host` 头推导）、磁盘水位阈值、导入条数/文件大小上限；
 - 保存即生效（不需要重启），并写入 `settings` 表。
@@ -606,6 +615,8 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 | `settings` | `key`、`value_json`、`updated_at` |
 | `api_keys` | `id`、`name`、`key_hash`、`prefix`、`created_at`、`last_used_at`、`revoked_at` |
 | `oauth_sessions` | `id`、`state_hash`、`admin_subject_hash`、`redirect_uri_hash`、`verifier_key_version`、`verifier_nonce`、`verifier_ciphertext`、`created_at`、`expires_at`、`consumed_at`、`consumed_mode`、`outcome_code` |
+| `admin_credentials` | `id`（固定 1）、`password_verifier`（版本化 PBKDF2 编码，无明文）、`must_change`、`failed_attempts`、`locked_until`、`created_at`、`updated_at` |
+| `admin_sessions` | `id`、`token_hash`（token 域隔离摘要）、`created_at`、`last_seen_at`、`idle_expires_at`、`absolute_expires_at`（CSRF 由服务端派生，非 DB 列） |
 | `import_sessions` | `id`、`kind`、`status`、`counts_json`、`created_at`、`expires_at` |
 | `audit_log` | `id`、`actor`、`action`、`target_ref`、`ip`、`created_at`（无敏感值） |
 
@@ -616,6 +627,8 @@ Phase 1（v1.8）已按此模型落地 `accounts` / `account_secrets` / `audit_l
 Phase 3（v1.11）已落地 `oauth_sessions`（forward-only `0003`）：`id` 为 32 位小写 hex 主键；`state_hash`/`admin_subject_hash`/`redirect_uri_hash` 均为 64 hex；PKCE verifier 只以 `verifier_key_version` + 12 字节 `verifier_nonce` + ≥16 字节 `verifier_ciphertext` 保存；CHECK 保证未消费行 verifier 完整且消费字段全 NULL、已消费行 verifier 全部 NULL 且 `consumed_mode` 仅 callback/raw_code、`outcome_code` 为小写安全码；`state_hash` partial unique，`expires_at`/`consumed_at` 建索引。**表中没有 state/raw code/callback URL/token/client_secret 明文列。** `images` / `api_keys` / `import_sessions` 截至 Phase 3 结束时保持占位（Phase 3 不创建；其中 `api_keys` 已在 Phase 4A 由 `0004` 创建）。
 
 Phase 4A（v1.13）已落地 `api_keys`（forward-only `0004`）：`id` 为 32 位小写 hex 主键；`key_hash` 为 `FieldCipher.sealed_digest(token, "api_key.token")` 的 64 hex 且唯一；`prefix` 固定 12 字符（`sk-lite-` + 4 位 URL-safe）仅作展示，不足以鉴权；`name` 1..64 UTF-8 字节并拒绝控制字符（含 NUL）；`created_at`/`last_used_at`/`revoked_at` 为 UTC 时间戳且后两者不小于创建时间；索引覆盖 `key_hash` 唯一、`created_at`、`revoked_at`。**表中没有明文 token/secret 列。** 同一迁移以表重建方式扩展 `audit_log.action`：保留全部历史行、两个既有索引与 AUTOINCREMENT 序列，新增 `api_key.create`/`api_key.revoke`，旧动作全部仍合法。`images` / `import_sessions` 保持占位（当前未创建）。
+
+Phase 4C（v1.28 最终验证快照，v1.29 沿用）新增 forward-only `0005`：`admin_credentials`（单行 `id=1`，`password_verifier` 为版本化 PBKDF2 编码，`must_change` 标记是否仍使用初始化密码，另有 `failed_attempts`/`locked_until`/`created_at`/`updated_at`）与 `admin_sessions`（`id`、`token_hash` token 域隔离摘要、`created_at`/`last_seen_at`/`idle_expires_at`/`absolute_expires_at`；**无 CSRF 列、无 token 明文、无吊销时间列**）；索引为 `token_hash` 唯一、`idle_expires_at`、`absolute_expires_at`。**只建本切片所需表与索引，不修改 0001–0004**，不建 `images`/`import_sessions`；`api_keys` 与 `audit_log` schema 不改。
 
 ---
 
@@ -632,7 +645,7 @@ Phase 4A（v1.13）已落地 `api_keys`（forward-only `0004`）：`id` 为 32 �
 7. **OAuth（仅槽位）**：只接受官方允许的 OAuth/PKCE `client_id` 与 `redirect_uri`；官方参数不可配置时固定禁用（`oauth_disabled`），不伪造/猜测参数。**v1.11 只落地本地校验骨架（start/complete、0003 表、启动 purge），没有真实端点调用/token 兑换/账号写入；该能力在框架中保持未实现/占位，本文不提供其他实现路径，也不承诺实现时点。**
 8. **额度/恢复时间**：字段来源与计算方式、时区与精度。
 9. **部署**：镜像仓库名与最终固定 tag/digest、CI 平台与 multiarch 构建方式、域名与 TLS 配置的注入方式（由部署者提供，不入库）；app/Caddy 内存限制、Docker 日志轮转 `max-size`/`max-file` 默认值；必填 `public_base_url` 与 Caddy 域名/TLS 的一致性。
-10. **管理员初始化**：初始密码的交付方式（文件路径 + 首次登录强制修改）在部署文档中的表述。
+10. **管理员初始化**：Phase 4C 已实施（v1.28 事实）“密钥卷内固定初始化文件（`0400` + app UID，日志只记路径）+ 首登强制改密并删除文件、DB 只存 verifier、不提供恢复/替代路径”；仍待核实的只是部署文档中的具体表述。
 11. **上游非公开接口的法律/条款合规**：上线前由 Master 确认。
 12. **密钥卷运维**：`chatgpt2api_secrets` 的首启生成、管理员提供文件时的权限校验（entrypoint 归一化属主/模式至 0400+app UID 且不改内容，bootstrap 启动时再校验长度/权限），以及 app 容器重建后历史密文仍可解密的验收命令。
 
@@ -729,7 +742,7 @@ Phase 4A（v1.13）已落地 `api_keys`（forward-only `0004`）：`id` 为 32 �
 
 **明确不变（已核对）**
 
-- 无 `/v1`、`/media`、`/admin` 路由；`app/main.py` 与 `scripts/verify-phase0.sh` 的禁路由检查均未修改；
+- Phase 4B 切片当时无 `/v1`、`/media`、`/admin` 路由，`app/main.py` 与 `scripts/verify-phase0.sh` 当时未修改（Phase 4C 才接入管理路由与显式白名单检查）；
 - 不引入真实上游 adapter、网络请求、真实凭据读取或验证自动化；
 - 无迁移、不建 `images` / `import_sessions` 表；`pyproject.toml` 仅新增 `app.api`、`app.images` 两个包；
 - 不引入 Redis / Celery / broker / multiworker；
@@ -739,14 +752,64 @@ Phase 4A（v1.13）已落地 `api_keys`（forward-only `0004`）：`id` 为 32 �
 
 - 新增包的边界测试断言包内禁止 `httpx` / `requests` / `socket` / `urllib` / `fastapi` / `APIRouter` / `accountFile` / 浏览器 / 代理关键词；
 - fake-only 单测覆盖：固定错误规格与头解析（含直接值对象与恶意 `Iterable` fail-closed）、DTO 边界、FIFO 顺序/容量/账号锁/取消/过期/回压、`Unconfigured` 固定错误、签名往返/篡改/过期/路径穿越与硬编码 known-answer；
-- 全量 `python -m unittest discover -s tests -t .`：**Ran 648 tests, OK (skipped=31)**（617 个未跳过测试通过）；`test_images_*.py`：**163 OK**（0 skip）；`bash scripts/verify-phase0.sh`：`PHASE0-STATIC-CHECKS: PASS`；
+- Phase 4B 当时全量 `python -m unittest discover -s tests -t .`：**Ran 648 tests, OK (skipped=31)**（617 个未跳过测试通过）；`test_images_*.py`：**163 OK**（0 skip）；`bash scripts/verify-phase0.sh`：`PHASE0-STATIC-CHECKS: PASS`；
 - 新增模块的 glob 口径（禁止相加）：`test_api_*.py` **111 OK** = Phase 4B `app/api` 专属 **55 OK**（`test_api_auth.py` 28 + `test_api_errors.py` 21 + `test_api_package.py` 6）+ `test_api_keys_*.py` **56 OK**（`test_api_keys_migration.py` 14 + `test_api_keys_package.py` 8 + `test_api_keys_service.py` 34 + `test_api_keys_support.py` 0）；`test_api_keys_*.py` 同时被 `test_api_*.py` 匹配，111 与 56 重叠，不能相加；
 - 本次新增模块（`test_api_*.py`、`test_images_*.py`）的 unittest **无 skip**；skip 均来自既有依赖缺失/仅 POSIX 用例；
 - 本机缺 `cryptography` / `fastapi` / `httpx` 等依赖，保留既有 skip，不以 skip 冒充通过。
 
-**边界清单回填（v2.7 已生效）**：F8 = Adapter Protocol + `Unconfigured` placeholder；F12 = HMAC 签名验签纯函数 placeholder；F15 = 进程内有界 FIFO 纯内存 placeholder；F11（无路由）与 F13 仍为 `空（未实现）`。不写替代方案、人工流程或重新评估。
+**边界清单回填（v2.11 生效 + Phase 4C 实施）**：F8 = Adapter Protocol + `Unconfigured` placeholder；F12 = HMAC 签名验签纯函数 placeholder（对外媒体服务仍空）；F15 = 进程内有界 FIFO 纯内存 placeholder；F11 仍为 `空（未实现）`；F13 = **部分实现 placeholder**（单管理员认证、会话/CSRF 与 API Key 列表/创建/吊销；账号/图片/其余设置仍空）。不写替代方案、人工流程或重新评估。
 
 **未验证**：真实 AES-256-GCM 往返、Docker/Caddy 实跑、FastAPI TestClient、真实上游/网络、真实凭据、多线程/多进程并发；本切片不构成生产能力或可用性承诺。
+
+### Phase 4C — 单管理员后台 + API Key 生命周期（v1.28 最终验证，v1.29 沿用：**已实施 HTTP/UI 接线并完成最终验证**）
+
+> Master 已明确优先实现真正功能，并明确搁置/撤销低价值“设置注册表/运行时蓝图”方向；本切片**不包含**设置注册表、运行时蓝图或任何配置注册表抽象。以下为当前实施定格；源树已按此接入管理路由与静态资源（未提交）。
+
+**范围（唯一允许的管理路由集合 + 静态资源）**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/` | 根路径安全跳转：已登录 → 设置页；未登录 → 登录页 |
+| GET | `/admin/login` | 登录页 |
+| POST | `/admin/login` | 登录（CSRF：独立预登录 cookie + 派生表单 token） |
+| POST | `/admin/logout` | 登出（清除当前会话） |
+| GET | `/admin/password` | 改密页 |
+| POST | `/admin/password` | 改密（成功后删除初始化文件并清除全部会话） |
+| GET | `/admin/settings` | 设置页（API Key 安全 view） |
+| POST | `/admin/settings/api-keys` | 创建 API Key（token 仅响应展示一次） |
+| POST | `/admin/settings/api-keys/{key_id}/revoke` | 吊销 API Key |
+| GET | `/static/*` | `StaticFiles` 静态资源（`app.css` / `app.js`） |
+
+**明确不做**：`/admin/accounts`、`/admin/images`、`/media/*`、`/v1/*`、图片/媒体、账号导入、OAuth 回调、公开 health；无真实上游/网络/凭据读取/假图；不改 `api_keys` schema；不扩 `audit_log.action`（登录/会话不新增审计事件）；不建 `images`/`import_sessions`；不引入 Redis/Celery/broker/multiworker。
+
+**管理安全**（完整定格见 §6.1）
+
+- 首启单管理员 + 随机初始密码写入密钥卷内固定初始化文件（`0400` + app UID，日志仅路径）；DB 只存 verifier；首登强制改密，成功后删初始化文件；**不提供恢复/替代路径**。
+- `PBKDF2-HMAC-SHA256`：600000 迭代、随机 16B salt、32B derived key、版本化编码；密码 12..256 UTF-8 bytes、拒控制字符；不存储/显示/记录明文。
+- 会话只存 token 域隔离摘要；`__Host-` cookie + `Secure`/`HttpOnly`/`SameSite=Lax`/`Path=/`；闲置 30 分钟滑动（认证成功且不清理 cookie 的管理响应重发同名 cookie，`Max-Age=1800`）、绝对 12 小时仅由数据库拒绝；改密清除全部会话；登出/改密成功清 cookie，认证或 CSRF 失败、未认证请求、登录前 cookie 路径不重发。
+- 非 GET 全 CSRF（登录预登录 cookie 派生、认证后会话派生）；连续失败 5 次后 60 秒起指数退避、上限 15 分钟、通用失败消息。
+
+**API Key 设置页**
+
+- 列表只读安全 view（name/prefix/created/last_used/status），不显示 token/hash；新增只读 list 查询，不改 schema。
+- 创建：token 只在同一不缓存 HTML 响应（`Cache-Control: no-store`）中展示一次，不写日志/不回显。
+- 创建/吊销复用 `ApiKeyService`（`actor=admin`、`ip=None`）；吊销幂等；未知/已吊销 id 返回固定安全结果。
+
+**数据/路由接入**
+
+- forward-only `0005`：仅 `admin_credentials`/`admin_sessions` 及索引；不改 0001–0004。
+- 允许新增管理包、接入 FastAPI 路由、Jinja2 模板与 `StaticFiles`；`docs_url`/`redoc_url`/`openapi_url` 仍为 `None`。
+- `app/main.py` 禁路由静态检查改为**显式白名单**：只允许上表管理路由 + 静态路由，**不得**放宽容许任意路由/任意前缀。
+
+**验收（已执行：最终全量 + 定向证据）**
+
+- 纯 service/DB fake tests：初始化文件权限/只读/日志无值、PBKDF2 编码与迭代、密码边界（11/12/256/257 bytes、控制字符）、首登强制改密、初始化文件删除失败的安全行为、会话滑动/绝对过期/改密清除全部会话、CSRF 预登录/会话派生 token、退避与通用消息、API Key list/create/revoke 与一次性展示。
+- 迁移测试：`0005` 版本、表/索引/CHECK、旧迁移未改。
+- 路由/HTTP 测试：FastAPI `TestClient` 覆盖**路由白名单**（不存在额外路由）、CSRF 缺失/错误被拒、`__Host-` 与 cookie 属性、`no-store`、未登录跳转、改密后旧会话失效；**若缺 `fastapi`/`httpx` 依赖则跳过并如实记录，不以 skip 冒充通过**。
+- 静态检查：禁路由白名单、`accountFile` 禁读/禁列、互链版本一致、无替代/人工/重评路径扫描。
+- 现有全量回归：`python -m unittest discover -s tests -t .`（记录实际命令与输出）。
+- 未验证项如实记录（Docker/Caddy、真实 HTTPS Cookie 行为、真实浏览器 CSRF 等）。
+- **当前证据（2026-11-14，最终验证）**：`python -m compileall -q app tests` OK；`python -m unittest discover -s tests -t .` = **Ran 750 tests, OK (skipped=40)**（**710 个未跳过测试通过**，非 750 全部通过）；`bash scripts/verify-phase0.sh` PASS；`git diff --check` 无输出（仅 CRLF warning）。该全量是本切片跨迁移/bootstrap/共享安全/main 路由/static 脚本的**唯一一次最终全量例外**，后续局部修复只跑定向：`python -m unittest tests.test_admin_routes tests.test_admin_package tests.test_admin_service tests.test_app` = `Ran 57 tests, OK (skipped=10)`。此前全量 `Ran 743 tests, OK (skipped=39)` 降为**局部收口前的历史基线**。本机缺 `fastapi`/`httpx`，TestClient 流程测试仍 skip；真实 HTTPS/浏览器/Docker/Caddy/AES 未验证，POSIX 权限部分 skip。另：当前本机 Windows 严格生产权限下，已有 initial password 文件的真实重启路径无法验证且会 fail-closed；生产目标为 Debian/POSIX，相关行为仅通过 `allow_non_posix`/mock 测试覆盖，不提供恢复/替代路径。
 
 ### Phase 5 — 图片留存与管理面图片库（框架规范/占位规划）
 
@@ -758,7 +821,7 @@ Phase 4A（v1.13）已落地 `api_keys`（forward-only `0004`）：`id` 为 32 �
 
 ### Phase 6 — 管理面其余页面与部署（框架规范/占位规划）
 
-> 本阶段只定义页面/部署槽位与验收口径，**不构成生产部署承诺**；管理面路由、会话与真实账号操作均未实现。
+> 本阶段只定义页面/部署槽位与验收口径，**不构成生产部署承诺**；其中登录/会话/CSRF 与设置页 API Key 管理已由 Phase 4C 实施（仅管理白名单 + 静态资源），本阶段其余部分（账号页、图片库、其余设置项、部署）仍未实现。
 
 - 登录/会话/CSRF、`/admin/accounts`（指标卡/筛选/分页/批量/导入弹窗/进度）、`/admin/settings`；按 `design.md` 落地样式与焦点/减少动效处理；
 - Compose 两服务 + 具名卷 + 固定 digest/tag + multiarch CI + 首启幂等 + 迁移前备份 + 升级/回滚文档；
@@ -768,7 +831,7 @@ Phase 4A（v1.13）已落地 `api_keys`（forward-only `0004`）：`id` 为 32 �
 
 - 框架一致性：文档间版本/互链一致，`COMPLIANCE_BOUNDARIES.md` 清单与计划、memory 不冲突；
 - 安全不变式逐条自查（§9 / §14.1），确认无新增真实凭据、验证自动化或绕过路径；
-- **验收口径**：§9 每条不变式有对应的静态检查记录；占位状态与 `COMPLIANCE_BOUNDARIES.md` v2.7 一致；Phase 4B 模块与其“无路由/无网络/无凭据/无假图”边界已按 v1.24 核对。**不包含**生产部署、真实上游验证或备份/恢复演练，也不承诺这些能力存在。
+- **验收口径**：§9 每条不变式有对应的静态检查记录；占位状态与 `COMPLIANCE_BOUNDARIES.md` v2.11 一致；Phase 4B 模块与其“无路由/无网络/无凭据/无假图”边界已按 v1.24/v1.28 核对。**不包含**生产部署、真实上游验证或备份/恢复演练，也不承诺这些能力存在。
 
 ---
 
@@ -793,6 +856,9 @@ Phase 4A（v1.13）已落地 `api_keys`（forward-only `0004`）：`id` 为 32 �
 15. 升级/迁移备份必须包含 SQLite + 媒体 + manifest；快照必须先在**停止 app 的静止点**创建（非在线备份，不得在运行中分别抽取 DB 与媒体）；回滚恢复同一快照的 DB 与 media，并向管理员确认“快照之后的变更不合并恢复”。
 16. V1 仅支持全局图片保留策略；不提供单图永久或每图 override；“重算历史”是唯一下调既有永久图的显式操作，且必二次确认。
 17. 导入格式兼容只能通过**显式、受限、可审计**的 adapter/extractor 扩展（含最大深度与最大候选数上限）；**不得**引入不受限 JSON 深搜、任意键探测或模糊/猜测 token 提取。
+18. 管理面 HTTP 路由只允许 Phase 4C 白名单（登录/登出/改密/设置页/API Key 创建与吊销/根路径跳转）+ 静态资源；`app/main.py` 禁路由检查必须保持显式白名单，不得放宽为任意路由或任意前缀。
+19. 管理员密码只以版本化 PBKDF2 verifier 存在于 DB；明文密码、初始密码、会话 token 不进入日志/错误响应/审计；初始化文件只在首登改密成功后删除，不提供恢复/替代路径。
+20. 会话只存 token 域隔离摘要，cookie 必须 `__Host-` + `Secure`/`HttpOnly`/`SameSite=Lax`/`Path=/`；全部非 GET 校验 CSRF；改密清除全部会话。
 
 ### 14.2 主要风险与缓解
 
@@ -818,7 +884,7 @@ Phase 4A（v1.13）已落地 `api_keys`（forward-only `0004`）：`id` 为 32 �
   1. 提升文档版本并在"变更记录"补一行；
   2. 再改代码。
 - 未获批准的偏离不得进入代码或部署。
-- **边界清单联动（v1.25）：** `COMPLIANCE_BOUNDARIES.md` 是与本计划、`memory.md` **同步维护**的“无法实现功能清单（框架基线）”，当前版本为 **v2.7**（F1–F16，只写“编号 + 功能名称/无法实现的原因/当前占位状态”三项内容，表格 4 列，原因列带类别前缀）；以其“最后更新/版本”为准。该清单不是实现路线，也不包含 endpoint/header/凭据/绕过细节。修改清单须同步本计划与 memory 并经 Master 确认；新增/收紧条目按同一顺序先改三处文档。
+- **边界清单联动（v1.28 最终验证，v1.29 沿用）：** `COMPLIANCE_BOUNDARIES.md` 是与本计划、`memory.md` **同步维护**的“无法实现功能清单（框架基线）”，当前版本为 **v2.11**（F13 为部分实现；F1–F16，只写“编号 + 功能名称/无法实现的原因/当前占位状态”三项内容，表格 4 列，原因列带类别前缀）；以其“最后更新/版本”为准。该清单不是实现路线，也不包含 endpoint/header/凭据/绕过细节。修改清单须同步本计划与 memory 并经 Master 确认；新增/收紧条目按同一顺序先改三处文档。
 
 ### 变更记录
 
@@ -826,10 +892,14 @@ Phase 4A（v1.13）已落地 `api_keys`（forward-only `0004`）：`id` 为 32 �
 
 | 版本 | 变更 |
 |---|---|
-| v1.25 | **最终文档口径校正（只改文档）**：①全量测试表述统一为命令输出语义 `Ran 648 tests, OK (skipped=31)`（617 个未跳过测试通过），不再把跳过数并列成通过数；`test_api_*.py` **111**、`test_images_*.py` **163**、`test_api_keys_*.py` **56** 为 0 skip 定向结果，保留；v1.23/v1.24 相关表述标注为历史快照；②`COMPLIANCE_BOUNDARIES.md` 升 **v2.7**：按该文件自身“不含 endpoint/header 细节”承诺，抽象 F9/F11/F13 名称中的 endpoint 前缀、公开探测名与模板文件名，改为“非图片对话/流式/公共探测能力”“图片 API HTTP 服务”“管理 HTTP 服务/会话/CSRF”等抽象功能名；F 条目数量与原因/占位事实不变，不新增替代或路线；③memory 同步，v1.24/v2.6 保留为历史快照。**无代码/路由/依赖/迁移改动。** |
-| v1.24 | **历史快照（测试数字表述已由 v1.25 校正，当前以 v1.25 为准）——文档精确化（只改文档，无功能改变）**：①`COMPLIANCE_BOUNDARIES.md` 升 **v2.6**，按其“无 endpoint/request header 细节”声明去掉具体媒体路径字符串与请求头字面量，改为抽象表述（受限媒体路径语法／固定凭据头解析 + 鸭子类型 `verify` 认证桥，不 import 具体服务类），F8/F12/F15 占位事实不削弱；②§12 修正为与内部实现一致：内部 DTO 已定格 prompt ≤4000 字符、单个 bytes 输入 ≤8 MiB、编辑图结构性 ≤16，但 HTTP multipart/MIME 真实解码与公开请求体语义仍未实现、不构成服务；签名纯函数（HMAC-SHA256/严格 input）已实现，但媒体读取路由/DB/storage/对外交付仍空；不宣称 public API 可用；③§5.3 的 prompt 长度上限改为内部 DTO 定格值（不再悬空指向 §12），§5.4 同步；④测试数字按 glob 重叠口径：`test_api_*.py` **111** = `app/api` 专属 **55** + `test_api_keys_*.py` **56**（重叠不可相加）、`test_images_*.py` **163**、全量 `Ran 648 tests, OK (skipped=31)`；⑤Phase 4A“本切片未实施”限定为“Phase 4A 切片当时”，修复紧贴 blockquote 的 Markdown 空行；⑥memory 同步，删除已证伪的“缺 jinja2”表述（本机 `python -c` 只读探测为已安装 3.1.6），保留缺 `cryptography`/`fastapi`/`httpx` 等未验证事实。**无代码/测试/路由/上游/依赖/迁移/部署改动。** |
-| v1.23 | **历史快照（测试数字口径与 §5.3/§12 表述已由 v1.24/v1.25 校正，当前状态以 v1.25 为准）——同步 Phase 4B 最终文档事实与最终真实测试数字（只改文档）**：①Phase 4B 记为**已实施纯内部框架**：`app/api` 固定错误规格 + Bearer/`x-api-key` 头解析 + 服务认证桥（含直接值对象与恶意 `Iterable` fail-closed）、`app/images` validated DTO/空 catalog/无默认模型、Adapter Protocol + `Unconfigured`、严格 HMAC 媒体签名（无路由/无 I/O，含硬编码 known-answer 测试）、纯同步有界 FIFO（无 worker/线程/async/DB/凭据，含到期/槽位语义）；②运行时接口事实：头认证桥不是 HTTP middleware、签名不是媒体服务、FIFO 不是 worker，不得误写为可用图片服务；③真实测试数字：全量 `Ran 648 tests, OK (skipped=31)`、`test_api_*.py` **111 OK**、`test_images_*.py` **163 OK**、`test_api_keys_*.py` **56 OK**、`verify-phase0.sh` PASS，新增模块 unittest 无 skip；真实 AES/Docker/FastAPI TestClient/真实上游/多线程多进程仍未验证；④`Retry-After` 按代码精确：内部 `ErrorSpec` 默认 1 秒、`queue_full` 可安全配置 1..3600，§5.6/§8.2/§12 的旧“建议 5–30”标为历史未生效，无 HTTP 路由故不构成对外承诺；⑤`COMPLIANCE_BOUNDARIES.md` 升 **v2.5**（F8/F12/F15 准确 placeholder，F11/F13 保持空且明确无 routes），memory 同步；v1.21/v2.3 保留历史批准快照，v1.22/v2.4 测试数字降为历史快照。**无代码/测试/迁移/部署改动，无路由/上游/假图/网络。** |
-| v1.22 | **历史快照（测试数字 625/152/99 等已被 v1.23 的 648/163/111 取代，当前状态以 v1.25 为准）——回填 Phase 4B 已实施内部框架层（无 HTTP 路由）的文档状态**：①Phase 4B 改为“已实施内部框架层”，记录实际模块与语义——`app/api/errors.py` 固定错误规格、`app/api/auth.py` Bearer/`x-api-key` 头解析 + 只调用现有 `ApiKeyService` 的服务认证桥（异常折叠为固定 `authentication_failed`）、`app/images/models.py`+`catalog.py` DTO/空 catalog/显式模型条目、`app/images/adapter.py` Protocol + `Unconfigured`（固定 `upstream_not_configured`）、`app/images/signing.py` HMAC-SHA256 签名/验签/到期/路径约束/恒时比较纯函数、`app/images/queue.py` 纯同步内存有界 FIFO（容量/全局并发 1–4/账号并发 1/取消/过期/回压）；②明确无 HTTP 路由：`app/main.py` 与 `scripts/verify-phase0.sh` 未改，无 `/v1`、`/media`、`/admin`，无网络/DB/凭据读取/真实 adapter/假图 runtime/worker 线程/async/迁移，`pyproject.toml` 仅新增两包；③`COMPLIANCE_BOUNDARIES.md` 升 **v2.4**（F8/F12/F15 回填准确 placeholder，F11/F13 仍空且无路由；代码基线不绑定未提交 commit）；④memory 升 v1.22，记录全量 **Ran 625 tests, OK (skipped=31)**、images **152 OK**、verify-phase0 PASS；v1.21/v2.3 保留为历史批准快照。**只同步文档与已完成代码；真实 AES/Docker/FastAPI/真实上游仍未验证。** |
+| v1.29 | **准确性小修（提交前；只改文档与 `app/admin/__init__.py` 文档字符串，无行为改变）**：①修正 `app/admin` 包说明：核心服务无 HTTP，`routes.py` 是唯一精确白名单管理路由模块（9 条 GET/POST，不注册 `/static`），无网络/上游/账号凭据读取仍成立；②删除无精确命令来源的 admin 聚合数字，保留最终全量 `Ran 750 tests, OK (skipped=40)`（命令 `python -m unittest discover -s tests -t .`）与定向 `python -m unittest tests.test_admin_routes tests.test_admin_package tests.test_admin_service tests.test_app` = `Ran 57 tests, OK (skipped=10)`；③记录本机 Windows 严格生产权限下已有 initial password 文件的真实重启路径无法验证且会 fail-closed；生产目标 Debian/POSIX，测试仅 `allow_non_posix`/mock 覆盖，不提供恢复/替代路径；④F1–F16 编号/原因/占位事实不变，不新增替代方案/人工路径/重评路线；⑤计划升 v1.29、边界升 v2.11、memory 同步，v1.28/v2.10 明确为**历史最终验证快照**。**未运行测试、无网络/Docker/git 操作，未访问或列出 `accountFile/`。** |
+| v1.28 | **历史最终验证快照（只改三份文档，未提交文档事实）**：①本切片唯一一次最终全量（管理者授权）实际结果：`python -m compileall -q app tests` OK、`python -m unittest discover -s tests -t .` = **Ran 750 tests, OK (skipped=40)**（**710 个未跳过测试通过**，不表述为 750 全部通过）、`bash scripts/verify-phase0.sh` PASS、`git diff --check` 无输出（仅 CRLF warning）；②该全量是本切片跨迁移/bootstrap/共享安全/main 路由/static 脚本的唯一一次最终例外，后续局部修复只跑定向；`Ran 743 tests, OK (skipped=39)` 降为局部收口前历史基线，定向证据仍为 `python -m unittest tests.test_admin_routes tests.test_admin_package tests.test_admin_service tests.test_app` = `Ran 57 tests, OK (skipped=10)`；③功能与边界不变：仅管理白名单路由 + `/static`，F13 部分实现、F11/F12 空，无 `/v1`、图片/媒体、账号导入、OAuth 回调、health/chat/SSE，无真实上游/真实凭据读取；④未验证项保持如实记录（FastAPI/httpx 运行时流程 skip、真实 HTTPS/浏览器/Docker/Caddy/AES、POSIX 权限部分 skip）；⑤`COMPLIANCE_BOUNDARIES.md` 升 **v2.10**（仅版本与测试/未验证事实同步，F1–F16 原因/占位不变），memory 同步；v1.27/v2.9 明确为**历史实施/收口快照**；⑥下一步不是设置注册表，而是在 Phase 5/6 范围内选择仍未实现的功能。**无代码/测试/迁移/部署改动，本次纯文档未运行测试、无网络/Docker/git 操作，未访问或列出 `accountFile/`。** |
+| v1.27 | **历史实施/收口快照（测试数字已被 v1.28 最终全量取代；当前事实只以 v1.29/v2.11 为准）——Phase 4C 实施事实同步（只改三份文档，未提交文档事实）**：①明确 v1.26/v2.8 仅为**历史批准快照**，当时实施事实只写入 v1.27/v2.9；②§6.1/§11/§13 按源树校正：9 条管理白名单路由 + `/static`、吊销路径 `{key_id}`、`0005` 两表列名与索引（`admin_credentials` 含 `must_change`/`failed_attempts`/`locked_until`，`admin_sessions` 含 `token_hash` 与时间列；CSRF 服务端派生、非 DB 列）；③会话 cookie 仅认证成功且不清理 cookie 的管理响应重发同名 `Max-Age=1800` cookie 实现闲置滑动，绝对 12 小时仍由 DB 拒绝，登出/改密清 cookie、失败/未认证不重发；④测试证据区分历史基线（局部收口前全量 `Ran 743 tests, OK (skipped=39)`）与当前定向（`57 tests OK (skipped=10)`、`verify-phase0.sh` PASS），最终全量当时待管理者执行（已由 v1.28 完成：`Ran 750 tests, OK (skipped=40)`）；⑤`COMPLIANCE_BOUNDARIES.md` 升 **v2.9**（F13 为部分实现 placeholder：单管理员认证、会话/CSRF 与 API Key 列表/创建/吊销；账号/图片/其余设置仍空；F11 仍空、F12 对外媒体服务仍空；F1–F8/F14–F16 不变），memory 同步；⑥版本互链与历史快照标注统一。**无代码/测试/迁移/部署改动，无网络/Docker/git 操作，未访问或列出 `accountFile/`。** |
+| v1.26 | **历史批准快照（记录时尚未实施；当前实施事实只以 v1.29/v2.11 为准）——批准并定格下一个代码纵切片（单管理员后台 + API Key 生命周期），本记录时尚未实施**：①Master 明确优先实现真正功能，并明确搁置/撤销低价值“设置注册表/运行时蓝图”方向；②§13 新增 Phase 4C，只允许登录/登出/改密/设置页/API Key 创建与吊销/根路径跳转 + 静态资源，**不新增** `/v1`、图片/媒体、账号导入、OAuth 回调；③§6.1 按 Master 要求精确化：首启单管理员 + 密钥卷固定初始化文件（`0400` + app UID、日志仅路径）、DB 只存 verifier、首登强制改密并删文件、PBKDF2-HMAC-SHA256 600000/16B salt/32B dk、密码 12..256 bytes 拒控制字符、不存/不显/不记明文、不写恢复路径；会话只存 token 摘要、`__Host-` cookie、闲置 30 分钟滑动/绝对 12 小时、全非 GET CSRF、改密清全部会话、失败 5 次后 60 秒起指数退避上限 15 分钟；④API Key 设置页只显示安全 view，token 仅一次展示且 `no-store`，复用 `ApiKeyService`（`actor=admin`/`ip=None`），新增只读 list 且不改 `api_keys` schema、不扩 `audit_log.action`；⑤新增 `0005` 仅 `admin_credentials`/`admin_sessions`，允许接入 FastAPI/Jinja2/StaticFiles，`docs`/`openapi` 仍关，`app/main.py` 禁路由检查改为显式白名单；⑥§14.1 新增第 18–20 条硬不变式；⑦`COMPLIANCE_BOUNDARIES.md` 升 **v2.8**（F13 为“已批准、未实施”，目标状态“部分实现 placeholder：仅单管理员认证与 API Key 管理；账号/图片管理仍空”；F11/F12 仍空；F1–F8/F14–F16 不变），memory 同步。**只改三份文档：无代码/测试/路由/迁移/部署改动，无网络/Docker，未读取或列出 `accountFile/`。** |
+| v1.25 | **历史快照（当前以 v1.29/v2.11 为准）——最终文档口径校正（只改文档）**：①全量测试表述统一为命令输出语义 `Ran 648 tests, OK (skipped=31)`（617 个未跳过测试通过），不再把跳过数并列成通过数；`test_api_*.py` **111**、`test_images_*.py` **163**、`test_api_keys_*.py` **56** 为 0 skip 定向结果，保留；v1.23/v1.24 相关表述标注为历史快照；②`COMPLIANCE_BOUNDARIES.md` 升 **v2.7**：按该文件自身“不含 endpoint/header 细节”承诺，抽象 F9/F11/F13 名称中的 endpoint 前缀、公开探测名与模板文件名，改为“非图片对话/流式/公共探测能力”“图片 API HTTP 服务”“管理 HTTP 服务/会话/CSRF”等抽象功能名；F 条目数量与原因/占位事实不变，不新增替代或路线；③memory 同步，v1.24/v2.6 保留为历史快照。**无代码/路由/依赖/迁移改动。** |
+| v1.24 | **历史快照（测试数字表述已由 v1.25 校正，当前以 v1.29/v2.11 为准）——文档精确化（只改文档，无功能改变）**：①`COMPLIANCE_BOUNDARIES.md` 升 **v2.6**，按其“无 endpoint/request header 细节”声明去掉具体媒体路径字符串与请求头字面量，改为抽象表述（受限媒体路径语法／固定凭据头解析 + 鸭子类型 `verify` 认证桥，不 import 具体服务类），F8/F12/F15 占位事实不削弱；②§12 修正为与内部实现一致：内部 DTO 已定格 prompt ≤4000 字符、单个 bytes 输入 ≤8 MiB、编辑图结构性 ≤16，但 HTTP multipart/MIME 真实解码与公开请求体语义仍未实现、不构成服务；签名纯函数（HMAC-SHA256/严格 input）已实现，但媒体读取路由/DB/storage/对外交付仍空；不宣称 public API 可用；③§5.3 的 prompt 长度上限改为内部 DTO 定格值（不再悬空指向 §12），§5.4 同步；④测试数字按 glob 重叠口径：`test_api_*.py` **111** = `app/api` 专属 **55** + `test_api_keys_*.py` **56**（重叠不可相加）、`test_images_*.py` **163**、全量 `Ran 648 tests, OK (skipped=31)`；⑤Phase 4A“本切片未实施”限定为“Phase 4A 切片当时”，修复紧贴 blockquote 的 Markdown 空行；⑥memory 同步，删除已证伪的“缺 jinja2”表述（本机 `python -c` 只读探测为已安装 3.1.6），保留缺 `cryptography`/`fastapi`/`httpx` 等未验证事实。**无代码/测试/路由/上游/依赖/迁移/部署改动。** |
+| v1.23 | **历史快照（测试数字口径与 §5.3/§12 表述已由 v1.24/v1.25 校正，当前状态以 v1.29/v2.11 为准）——同步 Phase 4B 最终文档事实与最终真实测试数字（只改文档）**：①Phase 4B 记为**已实施纯内部框架**：`app/api` 固定错误规格 + Bearer/`x-api-key` 头解析 + 服务认证桥（含直接值对象与恶意 `Iterable` fail-closed）、`app/images` validated DTO/空 catalog/无默认模型、Adapter Protocol + `Unconfigured`、严格 HMAC 媒体签名（无路由/无 I/O，含硬编码 known-answer 测试）、纯同步有界 FIFO（无 worker/线程/async/DB/凭据，含到期/槽位语义）；②运行时接口事实：头认证桥不是 HTTP middleware、签名不是媒体服务、FIFO 不是 worker，不得误写为可用图片服务；③真实测试数字：全量 `Ran 648 tests, OK (skipped=31)`、`test_api_*.py` **111 OK**、`test_images_*.py` **163 OK**、`test_api_keys_*.py` **56 OK**、`verify-phase0.sh` PASS，新增模块 unittest 无 skip；真实 AES/Docker/FastAPI TestClient/真实上游/多线程多进程仍未验证；④`Retry-After` 按代码精确：内部 `ErrorSpec` 默认 1 秒、`queue_full` 可安全配置 1..3600，§5.6/§8.2/§12 的旧“建议 5–30”标为历史未生效，无 HTTP 路由故不构成对外承诺；⑤`COMPLIANCE_BOUNDARIES.md` 升 **v2.5**（F8/F12/F15 准确 placeholder，F11/F13 保持空且明确无 routes），memory 同步；v1.21/v2.3 保留历史批准快照，v1.22/v2.4 测试数字降为历史快照。**无代码/测试/迁移/部署改动，无路由/上游/假图/网络。** |
+| v1.22 | **历史快照（测试数字 625/152/99 等已被 v1.23 的 648/163/111 取代，当前状态以 v1.29/v2.11 为准）——回填 Phase 4B 已实施内部框架层（无 HTTP 路由）的文档状态**：①Phase 4B 改为“已实施内部框架层”，记录实际模块与语义——`app/api/errors.py` 固定错误规格、`app/api/auth.py` Bearer/`x-api-key` 头解析 + 只调用现有 `ApiKeyService` 的服务认证桥（异常折叠为固定 `authentication_failed`）、`app/images/models.py`+`catalog.py` DTO/空 catalog/显式模型条目、`app/images/adapter.py` Protocol + `Unconfigured`（固定 `upstream_not_configured`）、`app/images/signing.py` HMAC-SHA256 签名/验签/到期/路径约束/恒时比较纯函数、`app/images/queue.py` 纯同步内存有界 FIFO（容量/全局并发 1–4/账号并发 1/取消/过期/回压）；②明确无 HTTP 路由：`app/main.py` 与 `scripts/verify-phase0.sh` 未改，无 `/v1`、`/media`、`/admin`，无网络/DB/凭据读取/真实 adapter/假图 runtime/worker 线程/async/迁移，`pyproject.toml` 仅新增两包；③`COMPLIANCE_BOUNDARIES.md` 升 **v2.4**（F8/F12/F15 回填准确 placeholder，F11/F13 仍空且无路由；代码基线不绑定未提交 commit）；④memory 升 v1.22，记录全量 **Ran 625 tests, OK (skipped=31)**、images **152 OK**、verify-phase0 PASS；v1.21/v2.3 保留为历史批准快照。**只同步文档与已完成代码；真实 AES/Docker/FastAPI/真实上游仍未验证。** |
 | v1.21 | **历史批准快照（已被 v1.22 回填）：批准下一代码切片（内部框架层，无 HTTP 路由）**：①新增 Phase 4B 定格五个纯内部框架槽位——`app/api` 纯 Python 契约（固定错误对象/映射 + Bearer/`x-api-key` 头解析与安全认证桥接，只调用现有 `ApiKeyService`，无 FastAPI 路由/DI/HTTP 响应对象）、`app/images` 纯 Python 契约（生成/编辑 DTO、空模型目录/显式模型条目类型、输入/输出错误类型，无真实模型名/上游请求/凭据读取/图片生成）、进程内有界 FIFO（纯内存：容量/全局并发 1–4/账号并发固定 1/状态/取消/过期/回压，无 worker/线程/任务循环/持久化/HTTP/凭据读取）、upstream Adapter Protocol + `Unconfigured`（无网络 import，只抛固定 not-configured/not-implemented，fake 仅限 test 文件，生产包不输出假图片）、媒体签名纯函数（HMAC 签名/验签/到期/路径约束/恒时比较，不注册 `/media` 路由、不读写媒体、不生成记录）；②明确不变：无 `/v1`、`/media`、`/admin` 路由，不改 `app/main.py` 路由面与 `scripts/verify-phase0.sh` 禁路由检查，无真实上游 adapter/网络/凭据/验证自动化，无迁移、不建 `images`/`import_sessions`，无 Redis/Celery/broker/multiworker，不实现 runtime fake 结果；③边界清单 F8/F12/F15 在**后续实现后**才由空调整为准确 placeholder，F11/F13 保持空，不写替代方案/人工流程/重新评估；④`COMPLIANCE_BOUNDARIES.md` 升 v2.3，memory 同步。**无代码改动：本记录只批准下一代码切片，当前状态仍尚未实施。** |
 | v1.20 | **文档措辞精确化（业务代码与框架范围不变）**：①三处文档的清单结构说明统一为“编号 + 功能名称/原因/当前占位状态（表格 4 列）”，F1–F16 编号列保留；②§11 中 `images`/`api_keys`/`import_sessions` 的占位说明明确限定为“截至 Phase 3”，与 Phase 4A 已创建 `api_keys` 的事实一致；③`COMPLIANCE_BOUNDARIES.md` 升 **v2.2**，memory 同步。未新增替代方案、人工路径或评估路线。**无代码改动：无路由/上游/依赖/迁移。** |
 | v1.19 | **文档事实/分类精确化（业务代码与框架范围不变）**：①代码事实统一为 Phase 0–4A / API Key 已在 `b7851c3` 提交并推送，当前仅本次三份文档未提交；②`read_temporary_credentials` 改为“服务层占位，不构成 adapter/接线承诺”；③替代式授权状态措辞改为中性“授权状态异常/标记”；④显式阶段路线措辞改为“保持占位”；⑤风险表去掉上游可用性缓解表述，改为框架当前不实现真实 adapter、非生产承诺；⑥`COMPLIANCE_BOUNDARIES.md` 升 **v2.1**（原因列加类别前缀，F11–F13 属框架范围，F16 全部 7 具名卷），memory 同步。**无代码改动：无路由/上游/依赖/迁移。** |

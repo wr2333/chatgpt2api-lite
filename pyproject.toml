@@ -32,6 +32,7 @@ packages = [
     "app.imports",
     "app.oauth",
     "app.api_keys",
+    "app.admin",
     "app.api",
     "app.images",
 ]
