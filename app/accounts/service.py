@@ -27,6 +27,7 @@ from app.accounts.models import (
     ACCOUNT_CREATE,
     ACCOUNT_CREDENTIALS_UPDATE,
     ACCOUNT_DELETE,
+    ACCOUNT_LIST_PAGE_SIZE,
     ACCOUNT_REFRESH_APPLY,
     ACCOUNT_REFRESH_REQUEST,
     ACCOUNT_STATUS_CHANGE,
@@ -41,10 +42,13 @@ from app.accounts.models import (
     AccountNotFound,
     AccountStatus,
     AccountView,
+    AdminAccountListItem,
+    AdminAccountPage,
     DuplicateAccount,
     ManualRefreshResult,
     RefreshMetadata,
     SecretAccessError,
+    SourceType,
     ValidationError,
     canonical_quota_snapshot,
     ensure_transition,
@@ -344,6 +348,49 @@ class AccountService:
     def get_account(self, account_id: str) -> AccountView | None:
         return repository.get_account(self._conn, require_local_id(account_id))
 
+    def get_account_summary(self, account_id: str) -> AdminAccountListItem | None:
+        """只读安全单项视图（管理面删除确认页）；不解密、不读凭据。"""
+        return repository.get_account_summary(
+            self._conn, require_local_id(account_id)
+        )
+
+    def list_accounts(
+        self,
+        *,
+        page: int = 1,
+        status: AccountStatus | str | None = None,
+        source_type: SourceType | str | None = None,
+    ) -> AdminAccountPage:
+        """只读安全分页列表（管理面）：零解密、零凭据密文表读取、零写入/审计。
+
+        * ``page`` 必须是正整数；固定页面大小 ``ACCOUNT_LIST_PAGE_SIZE``（25）；
+        * 超出最大页（含空结果时的第 1 页之外）一律 :class:`ValidationError`，
+          不会在 SQL 里出现负 ``OFFSET``／巨大页号；
+        * 排序固定 ``created_at DESC, id DESC``，同时间戳也有稳定顺序。
+        """
+        page_number = self._require_page(page)
+        status_filter = None if status is None else AccountStatus.parse(status)
+        source_filter = None if source_type is None else SourceType.parse(source_type)
+        total = repository.count_accounts(
+            self._conn, status=status_filter, source_type=source_filter
+        )
+        total_pages = max(1, (total + ACCOUNT_LIST_PAGE_SIZE - 1) // ACCOUNT_LIST_PAGE_SIZE)
+        if page_number > total_pages:
+            raise ValidationError("页码超出范围")
+        items = repository.list_accounts(
+            self._conn,
+            status=status_filter,
+            source_type=source_filter,
+            limit=ACCOUNT_LIST_PAGE_SIZE,
+            offset=(page_number - 1) * ACCOUNT_LIST_PAGE_SIZE,
+        )
+        return AdminAccountPage(
+            items=items,
+            page=page_number,
+            page_size=ACCOUNT_LIST_PAGE_SIZE,
+            total=total,
+        )
+
     def read_temporary_credentials(
         self, account_id: str, *, fields: Iterable[str] | None = None
     ) -> dict[str, str]:
@@ -601,6 +648,12 @@ class AccountService:
     @staticmethod
     def _new_local_id() -> str:
         return uuid.uuid4().hex
+
+    @staticmethod
+    def _require_page(page: object) -> int:
+        if type(page) is not int or page < 1:
+            raise ValidationError("page 必须是正整数")
+        return page
 
     @staticmethod
     def _require_candidate(candidate: object) -> AccountCandidate:

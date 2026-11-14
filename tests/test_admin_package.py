@@ -65,6 +65,10 @@ class AdminPackageBoundaryTests(unittest.TestCase):
                 '@router.get("/admin/settings")',
                 '@router.post("/admin/settings/api-keys")',
                 '@router.post("/admin/settings/api-keys/{key_id}/revoke")',
+                '@router.get("/admin/accounts")',
+                '@router.post("/admin/accounts/{account_id}/enable")',
+                '@router.post("/admin/accounts/{account_id}/disable")',
+                '@router.post("/admin/accounts/{account_id}/delete")',
             ],
         )
         for forbidden in (

@@ -16,20 +16,25 @@ from collections.abc import Mapping
 from typing import Any
 
 from app.accounts.models import (
+    ACCOUNT_LIST_PAGE_SIZE,
     SECRET_FIELDS,
     AccountStatus,
     AccountView,
+    AdminAccountListItem,
     SourceType,
 )
 from app.security.aead import EncryptedField
 
 __all__ = [
+    "count_accounts",
     "delete_account",
     "find_by",
     "find_duplicate",
     "get_account",
+    "get_account_summary",
     "insert_account",
     "insert_audit",
+    "list_accounts",
     "read_secret",
     "secret_fields",
     "update_metadata",
@@ -56,6 +61,20 @@ _COLUMNS = (
     "plan_type, quota_snapshot, quota_reset_at, last_refresh_at, "
     "consecutive_failures, created_at, updated_at"
 )
+
+# 只读列表列：绝不包含 account_id/jwt_sub/email_hash/quota 快照 JSON，
+# 也不从 account_secrets 取任何列（不解密、不读凭据）。
+_LIST_COLUMNS = (
+    "id",
+    "source_type",
+    "status",
+    "plan_type",
+    "quota_reset_at",
+    "last_refresh_at",
+    "created_at",
+    "CASE WHEN quota_snapshot IS NULL THEN 0 ELSE 1 END AS has_quota_snapshot",
+)
+_LIST_SELECT = ", ".join(_LIST_COLUMNS)
 
 
 def _parse_quota(text: object) -> Mapping[str, Any] | None:
@@ -93,6 +112,81 @@ def get_account(conn: sqlite3.Connection, account_id: str) -> AccountView | None
         f"SELECT {_COLUMNS} FROM accounts WHERE id = ?", (account_id,)
     ).fetchone()
     return None if row is None else _row_to_view(row)
+
+
+def _row_to_list_item(row: sqlite3.Row) -> AdminAccountListItem:
+    return AdminAccountListItem(
+        id=str(row["id"]),
+        source_type=SourceType.parse(row["source_type"]),
+        status=AccountStatus.parse(row["status"]),
+        plan_type=row["plan_type"],
+        quota_reset_at=row["quota_reset_at"],
+        last_refresh_at=row["last_refresh_at"],
+        created_at=str(row["created_at"]),
+        has_quota_snapshot=bool(row["has_quota_snapshot"]),
+    )
+
+
+def _list_where(
+    status: AccountStatus | str | None,
+    source_type: SourceType | str | None,
+) -> tuple[str, list[object]]:
+    """静态列名 + 参数绑定的可选筛选（值只来自枚举白名单）。"""
+    clauses: list[str] = []
+    params: list[object] = []
+    if status is not None:
+        clauses.append("status = ?")
+        params.append(AccountStatus.parse(status).value)
+    if source_type is not None:
+        clauses.append("source_type = ?")
+        params.append(SourceType.parse(source_type).value)
+    if not clauses:
+        return "", params
+    return " WHERE " + " AND ".join(clauses), params
+
+
+def count_accounts(
+    conn: sqlite3.Connection,
+    *,
+    status: AccountStatus | str | None = None,
+    source_type: SourceType | str | None = None,
+) -> int:
+    """只读计数：只碰 ``accounts`` 元数据，不取凭据列。"""
+    where, params = _list_where(status, source_type)
+    row = conn.execute(f"SELECT COUNT(*) FROM accounts{where}", params).fetchone()
+    return 0 if row is None else int(row[0])
+
+
+def list_accounts(
+    conn: sqlite3.Connection,
+    *,
+    status: AccountStatus | str | None = None,
+    source_type: SourceType | str | None = None,
+    limit: int = ACCOUNT_LIST_PAGE_SIZE,
+    offset: int = 0,
+) -> tuple[AdminAccountListItem, ...]:
+    """只读安全列表：``created_at DESC, id DESC`` 稳定序，不解密/不读凭据密文表。"""
+    if type(limit) is not int or limit < 1 or limit > ACCOUNT_LIST_PAGE_SIZE:
+        raise ValueError("limit 必须是 1..固定页面大小的整数")
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset 必须是非负整数")
+    where, params = _list_where(status, source_type)
+    rows = conn.execute(
+        f"SELECT {_LIST_SELECT} FROM accounts{where} "
+        "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        [*params, limit, offset],
+    ).fetchall()
+    return tuple(_row_to_list_item(row) for row in rows)
+
+
+def get_account_summary(
+    conn: sqlite3.Connection, account_id: str
+) -> AdminAccountListItem | None:
+    """单条只读安全视图（删除确认页用）；不含凭据列、不解密。"""
+    row = conn.execute(
+        f"SELECT {_LIST_SELECT} FROM accounts WHERE id = ?", (account_id,)
+    ).fetchone()
+    return None if row is None else _row_to_list_item(row)
 
 
 def find_by(conn: sqlite3.Connection, column: str, value: str) -> str | None:

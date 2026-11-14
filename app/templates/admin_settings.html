@@ -1,5 +1,11 @@
 {% extends "base.html" %}
 {% block title %}设置{% endblock %}
+{% block nav %}
+<nav class="topbar__nav">
+  <a href="/admin/settings">设置</a>
+  <a href="/admin/accounts">账号</a>
+</nav>
+{% endblock %}
 {% block content %}
 <section class="card" data-focus-first>
   <div class="section-head">

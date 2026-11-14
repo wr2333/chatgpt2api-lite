@@ -31,6 +31,10 @@ EXPECTED_ROUTES = {
     ("get", "/admin/settings"),
     ("post", "/admin/settings/api-keys"),
     ("post", "/admin/settings/api-keys/{key_id}/revoke"),
+    ("get", "/admin/accounts"),
+    ("post", "/admin/accounts/{account_id}/enable"),
+    ("post", "/admin/accounts/{account_id}/disable"),
+    ("post", "/admin/accounts/{account_id}/delete"),
 }
 
 FORBIDDEN_IN_UI = (
@@ -49,13 +53,24 @@ FORBIDDEN_IN_UI = (
     "socket",
 )
 
-SLIDING_FUNCTIONS = ("password_form", "settings_page", "create_api_key", "revoke_api_key")
+SLIDING_FUNCTIONS = (
+    "password_form",
+    "settings_page",
+    "create_api_key",
+    "revoke_api_key",
+    "accounts_page",
+    "_status_change",
+    "delete_account",
+)
 NO_SLIDING_FUNCTIONS = ("root", "login_form", "login_submit", "logout", "password_submit")
 AUTH_CALLS = {
     "password_form": "admin.authenticate(token)",
     "settings_page": "admin.authenticate(token)",
     "create_api_key": "admin.authenticate_csrf(token, csrf)",
     "revoke_api_key": "admin.authenticate_csrf(token, csrf)",
+    "accounts_page": "admin.authenticate(token)",
+    "_status_change": "admin.authenticate_csrf(token, csrf)",
+    "delete_account": "admin.authenticate_csrf(token, csrf)",
 }
 
 
@@ -183,7 +198,7 @@ class AdminRouteStaticTests(unittest.TestCase):
         # 强制改密的三个跳转（设置页/创建/吊销）也按认证成功滑动。
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         self.assertEqual(
-            source.count('_slide_session(_redirect("/admin/password"), token)'), 3
+            source.count('_slide_session(_redirect("/admin/password"), token)'), 6
         )
 
     def test_sliding_never_replaces_clearing_or_error_responses(self) -> None:
@@ -272,6 +287,113 @@ class AdminRouteStaticTests(unittest.TestCase):
         self.assertIn("key.revoked_at", settings)
         self.assertIn("/admin/settings/api-keys", settings)
 
+    def test_account_templates_render_only_safe_fields(self) -> None:
+        listing = (TEMPLATES / "admin_accounts.html").read_text(encoding="utf-8")
+        confirm = (TEMPLATES / "admin_account_delete.html").read_text(encoding="utf-8")
+        forbidden = (
+            "account_id",
+            "jwt_sub",
+            "email_hash",
+            "account.quota_snapshot",
+            "access_token",
+            "refresh_token",
+            "id_token",
+            "password",
+            "|safe",
+            "<script",
+            "onclick=",
+            "javascript:",
+        )
+        for name, source in (("accounts", listing), ("delete", confirm)):
+            for item in forbidden:
+                with self.subTest(template=name, forbidden=item):
+                    self.assertNotIn(item, source)
+            self.assertIn('name="csrf"', source)
+            self.assertIn("masked_id", source)
+        # 表单 action 可以使用本地 ID 执行已批准操作，但页面只展示掩码
+        self.assertIn("/admin/accounts/{{ account.id }}/enable", listing)
+        self.assertIn("/admin/accounts/{{ account.id }}/disable", listing)
+        self.assertIn("/admin/accounts/{{ account.id }}/delete", listing)
+        self.assertIn('name="confirm" value="{{ confirm_value }}"', confirm)
+        self.assertIn("删除后不可恢复", confirm)
+        self.assertIn("筛选", listing)
+
+    def test_navigation_contains_only_necessary_links(self) -> None:
+        base = (TEMPLATES / "base.html").read_text(encoding="utf-8")
+        self.assertIn("{% block nav %}{% endblock %}", base)
+        self.assertNotIn('href="/admin', base)
+        settings = (TEMPLATES / "admin_settings.html").read_text(encoding="utf-8")
+        self.assertIn('href="/admin/accounts"', settings)
+        listing = (TEMPLATES / "admin_accounts.html").read_text(encoding="utf-8")
+        self.assertIn('href="/admin/settings"', listing)
+        login = (TEMPLATES / "login.html").read_text(encoding="utf-8")
+        self.assertNotIn("/admin/accounts", login)
+
+    def test_delete_route_is_two_step_and_never_deletes_first(self) -> None:
+        body = function_source("delete_account")
+        self.assertIn("if confirm != DELETE_CONFIRM_VALUE:", body)
+        self.assertIn("admin_account_delete.html", body)
+        self.assertLess(
+            body.index("admin_account_delete.html"), body.index("accounts.delete(")
+        )
+        self.assertIn("accounts.delete(account_id, actor=\"admin\", ip=None)", body)
+        source = ROUTES_SOURCE.read_text(encoding="utf-8")
+        self.assertIn('DELETE_CONFIRM_VALUE = "delete"', source)
+        self.assertIn('ACCOUNTS_PATH = "/admin/accounts"', source)
+        for forbidden in ("restore", "bulk", "confirm=1", "query_params"):
+            self.assertNotIn(forbidden, source)
+
+    def test_account_status_routes_reuse_service_and_fixed_redirects(self) -> None:
+        body = function_source("_status_change")
+        self.assertIn('accounts.enable(account_id, actor="admin", ip=None)', body)
+        self.assertIn('accounts.disable(account_id, actor="admin", ip=None)', body)
+        self.assertIn('return _fixed(404, "未找到")', body)
+        self.assertIn('return _fixed(400, "请求无效")', body)
+        self.assertEqual(body.count("_redirect(ACCOUNTS_PATH)"), 1)
+        self.assertNotIn("_redirect(account_id", body)
+        for name in ("enable_account", "disable_account"):
+            handler = function_source(name)
+            self.assertIn("_status_change(request, account_id, csrf", handler)
+        page = function_source("accounts_page")
+        self.assertIn("_parse_page(page)", page)
+        self.assertIn('return _fixed(400, "请求无效")', page)
+        self.assertIn("_parse_page", ROUTES_SOURCE.read_text(encoding="utf-8"))
+
+    def test_account_route_and_template_action_suffixes_are_exact(self) -> None:
+        suffixes = {
+            path.rsplit("/", 1)[-1]
+            for _method, path in EXPECTED_ROUTES
+            if path.startswith("/admin/accounts/{account_id}/")
+        }
+        self.assertEqual(suffixes, {"enable", "disable", "delete"})
+        listing = (TEMPLATES / "admin_accounts.html").read_text(encoding="utf-8")
+        confirm = (TEMPLATES / "admin_account_delete.html").read_text(encoding="utf-8")
+        used = set(
+            re.findall(
+                r"/admin/accounts/\{\{ account\.id \}\}/([a-z]+)", listing + confirm
+            )
+        )
+        self.assertEqual(used, {"enable", "disable", "delete"})
+        source = ROUTES_SOURCE.read_text(encoding="utf-8")
+        for forbidden in ("unexpected", "restore", "bulk", "/{account_id}/{action}"):
+            self.assertNotIn(forbidden, source + listing + confirm)
+
+    def test_delete_first_step_rejects_malformed_id_as_fixed_400(self) -> None:
+        body = function_source("delete_account")
+        first_step = body[: body.index("accounts.delete(")]
+        self.assertIn("except ValidationError:", first_step)
+        self.assertIn('return _fixed(400, "请求无效")', first_step)
+        self.assertIn('return _fixed(404, "未找到")', first_step)
+        # 畸形本地 ID 固定 400，且必须先于通用 AccountError 分支
+        self.assertLess(
+            first_step.index("except ValidationError:"),
+            first_step.index("except AccountError:"),
+        )
+        # 第一步仍只渲染确认页、绝不删除
+        self.assertIn("admin_account_delete.html", first_step)
+        self.assertNotIn("restore", first_step)
+        self.assertNotIn("bulk", first_step)
+
     def test_static_js_has_no_sensitive_storage_or_network_logic(self) -> None:
         source = (STATIC / "app.js").read_text(encoding="utf-8")
         for forbidden in (
@@ -291,6 +413,189 @@ class AdminRouteStaticTests(unittest.TestCase):
         self.assertIn('"static/*"', source)
 
 
+
+class AdminPageParserTests(unittest.TestCase):
+    """不依赖 FastAPI：执行 ``routes.py`` 中 ``_parse_page`` 的真实源码。"""
+
+    @staticmethod
+    def _load() -> tuple[object, type[Exception]]:
+        import ast
+
+        class _InvalidPage(Exception):
+            pass
+
+        namespace: dict[str, object] = {"ValidationError": _InvalidPage}
+        tree = ast.parse(function_source("_parse_page"))
+        exec(compile(tree, "<_parse_page>", "exec"), namespace)  # noqa: S102
+        return namespace["_parse_page"], _InvalidPage
+
+    def test_absent_page_defaults_to_first_page(self) -> None:
+        parse, _invalid = self._load()
+        self.assertEqual(parse(""), 1)
+        self.assertEqual(parse("1"), 1)
+        self.assertEqual(parse("123456789"), 123456789)
+
+    def test_whitespace_symbol_and_non_ascii_pages_are_rejected(self) -> None:
+        parse, invalid = self._load()
+        for raw in (
+            " ",
+            "   ",
+            " 1",
+            "1 ",
+            "1" + chr(9),
+            chr(9) + "1",
+            chr(10) + "1",
+            "+1",
+            "-1",
+            "1.0",
+            "0x10",
+            "1e3",
+            "1_0",
+            "1,0",
+            "²",  # 上标 2：isdigit 为真但非 ASCII
+            "١٢",  # 阿拉伯-印度数字
+            "１",  # 全角 1
+            "1234567890",  # 超长（10 位）
+            "9" * 20,
+            None,
+            1,
+            b"1",
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaises(invalid):
+                    parse(raw)
+
+    def test_parse_page_no_longer_strips_input(self) -> None:
+        body = function_source("_parse_page")
+        self.assertNotIn("strip()", body)
+        self.assertNotIn("strip(", body)
+        self.assertNotIn("raw.strip", body)
+        self.assertIn('if raw == "":', body)
+
+class AdminTemplateRenderTests(unittest.TestCase):
+    """不依赖 FastAPI 的模板渲染：确认账号页只输出掩码与安全字段。"""
+
+    STATUS_LABELS = {"active": "可用", "disabled": "已禁用"}
+    SOURCE_LABELS = {"cpa": "CPA", "txt": "TXT"}
+
+    def _render(self, name: str, **context: object) -> str:
+        try:
+            from jinja2 import Environment, FileSystemLoader, select_autoescape
+        except ImportError:  # pragma: no cover - 依赖缺失时如实 skip
+            self.skipTest("本机未安装 jinja2（禁止联网安装）")
+        environment = Environment(
+            loader=FileSystemLoader(str(TEMPLATES)),
+            autoescape=select_autoescape(("html",)),
+        )
+        return environment.get_template(name).render(**context)
+
+    def _item(self):
+        from app.accounts.models import AccountStatus, AdminAccountListItem, SourceType
+
+        return AdminAccountListItem(
+            id="a" * 32,
+            source_type=SourceType.CPA,
+            status=AccountStatus.ACTIVE,
+            plan_type="plus",
+            quota_reset_at=None,
+            last_refresh_at=None,
+            created_at="2025-01-01T00:00:00.000000Z",
+            has_quota_snapshot=True,
+        )
+
+    def test_account_list_renders_masked_id_and_actions(self) -> None:
+        html = self._render(
+            "admin_accounts.html",
+            csrf_token="c" * 64,
+            accounts=[self._item()],
+            page=1,
+            page_size=25,
+            total=1,
+            total_pages=1,
+            has_previous=False,
+            has_next=False,
+            status_value="",
+            source_value="",
+            status_labels=self.STATUS_LABELS,
+            source_labels=self.SOURCE_LABELS,
+        )
+        self.assertIn("<code>aaaaaa…aaaaaa</code>", html)
+        self.assertIn("可用", html)
+        self.assertIn("CPA", html)
+        self.assertIn("plus", html)
+        self.assertIn('href="/admin/settings"', html)
+        self.assertIn("/admin/accounts/" + "a" * 32 + "/disable", html)
+        self.assertIn("/admin/accounts/" + "a" * 32 + "/delete", html)
+        self.assertNotIn("上一页", html)
+        self.assertNotIn("下一页", html)
+        self.assertNotIn("&lt;", html)
+        for match in re.finditer("a" * 32, html):
+            self.assertTrue(html[: match.start()].endswith("/admin/accounts/"))
+        # 空列表分支
+        empty = self._render(
+            "admin_accounts.html",
+            csrf_token="c" * 64,
+            accounts=[],
+            page=1,
+            page_size=25,
+            total=0,
+            total_pages=1,
+            has_previous=False,
+            has_next=False,
+            status_value="active",
+            source_value="",
+            status_labels=self.STATUS_LABELS,
+            source_labels=self.SOURCE_LABELS,
+        )
+        self.assertIn("暂无账号", empty)
+        self.assertIn('value="active" selected', empty)
+
+    def test_account_list_renders_pager_links_with_filters(self) -> None:
+        html = self._render(
+            "admin_accounts.html",
+            csrf_token="c" * 64,
+            accounts=[self._item()],
+            page=2,
+            page_size=25,
+            total=26,
+            total_pages=2,
+            has_previous=True,
+            has_next=False,
+            status_value="active",
+            source_value="txt",
+            status_labels=self.STATUS_LABELS,
+            source_labels=self.SOURCE_LABELS,
+        )
+        self.assertIn("第 2 / 2 页，共 26 个账号", html)
+        self.assertIn(
+            "/admin/accounts?page=1&amp;status=active&amp;source=txt", html
+        )
+        self.assertNotIn("?page=3", html)
+        self.assertIn('value="active" selected', html)
+        self.assertIn('value="txt" selected', html)
+
+    def test_delete_confirm_template_renders_fixed_confirm_field(self) -> None:
+        html = self._render(
+            "admin_account_delete.html",
+            csrf_token="c" * 64,
+            account=self._item(),
+            confirm_value="delete",
+            status_labels=self.STATUS_LABELS,
+            source_labels=self.SOURCE_LABELS,
+        )
+        self.assertIn("<code>aaaaaa…aaaaaa</code>", html)
+        self.assertIn('name="confirm" value="delete"', html)
+        self.assertIn('name="csrf"', html)
+        self.assertIn("/admin/accounts/" + "a" * 32 + "/delete", html)
+        for match in re.finditer("a" * 32, html):
+            self.assertTrue(html[: match.start()].endswith("/admin/accounts/"))
+
+    def test_login_template_still_renders_without_nav(self) -> None:
+        html = self._render("login.html", csrf_token="c" * 64, error="")
+        self.assertIn('name="csrf"', html)
+        self.assertNotIn("/admin/accounts", html)
+
+
 if HAS_FASTAPI:
     import functools
     import os
@@ -304,9 +609,11 @@ if HAS_FASTAPI:
         PRELOGIN_COOKIE,
         SESSION_COOKIE,
     )
+    from app.db import connect
     from app.main import create_app
     from app.security.aead import FieldCipher
     from tests.support import bootstrap_for_tests
+    from tests.test_accounts_support import insert_account_row, insert_secret_row
 
     NEW_PASSWORD = "changed-password-0123456789"
     CSRF_RE = re.compile(r'name="csrf" value="([0-9a-f]{64})"')
@@ -639,6 +946,377 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertEqual(missing.status_code, 404)
         self.assertNotIn("0" * 32, missing.text)
 
+
+    # ------------------------------------------------------------ 账号页
+    def _insert_account(self, local_id: str, **overrides: object) -> None:
+        conn = connect(self.settings.paths.db_path)
+        try:
+            insert_account_row(conn, id=local_id, **overrides)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _insert_secret(self, local_id: str, field: str = "access_token") -> None:
+        conn = connect(self.settings.paths.db_path)
+        try:
+            insert_secret_row(conn, local_id, field=field)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _account_row(self, local_id: str):
+        conn = connect(self.settings.paths.db_path)
+        try:
+            return conn.execute(
+                "SELECT status, disabled FROM accounts WHERE id = ?", (local_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+
+    def _secret_count(self, local_id: str) -> int:
+        conn = connect(self.settings.paths.db_path)
+        try:
+            return int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM account_secrets WHERE account_id = ?",
+                    (local_id,),
+                ).fetchone()[0]
+            )
+        finally:
+            conn.close()
+
+    def _audit_actions(self) -> list[str]:
+        conn = connect(self.settings.paths.db_path)
+        try:
+            return [
+                str(row[0])
+                for row in conn.execute("SELECT action FROM audit_log ORDER BY id")
+            ]
+        finally:
+            conn.close()
+
+    def _unlock_accounts(self) -> str:
+        """登录 → 强制改密 → 新密码重登，返回账号页 CSRF。"""
+        self.assertEqual(self._login(self.initial_password).status_code, 303)
+        page = self.client.get("/admin/password")
+        self.assertEqual(page.status_code, 200)
+        changed = self.client.post(
+            "/admin/password",
+            data={
+                "current_password": self.initial_password,
+                "new_password": NEW_PASSWORD,
+                "csrf": self._csrf(page),
+            },
+        )
+        self.assertEqual(changed.status_code, 303)
+        self.assertEqual(self._login(NEW_PASSWORD).status_code, 303)
+        return self._current_csrf("/admin/accounts")
+
+    def _assert_id_only_in_action_paths(self, text: str, local_id: str) -> None:
+        occurrences = [match.start() for match in re.finditer(local_id, text)]
+        self.assertTrue(occurrences, msg="表单 action 应包含本地 ID 以执行已批准操作")
+        for index in occurrences:
+            self.assertTrue(
+                text[:index].endswith("/admin/accounts/"),
+                msg="完整本地 ID 只允许出现在 action 路径中",
+            )
+
+    def test_accounts_page_requires_authentication(self) -> None:
+        unauth = self.client.get("/admin/accounts")
+        self.assertEqual(unauth.status_code, 303)
+        self.assertEqual(unauth.headers["location"], "/admin/login")
+        self._assert_no_session_cookie(unauth)
+        post = self.client.post("/admin/accounts/" + "a" * 32 + "/enable")
+        self.assertEqual(post.status_code, 303)
+        self.assertEqual(post.headers["location"], "/admin/login")
+        self._assert_no_session_cookie(post)
+
+    def test_accounts_page_is_masked_and_slides_session_cookie(self) -> None:
+        local_id = "a" * 32
+        self._insert_account(
+            local_id,
+            account_id="ext-visible-no",
+            jwt_sub="sub-visible-no",
+            email_hash="c" * 64,
+            plan_type="plus",
+            quota_snapshot='{"plan":"fake"}',
+            quota_reset_at="2025-04-01T00:00:00.000000Z",
+            last_refresh_at="2025-03-30T00:00:00.000000Z",
+            created_at="2025-03-01T00:00:00.000000Z",
+        )
+        self._insert_secret(local_id)
+        csrf = self._unlock_accounts()
+        token = self.client.cookies.get(SESSION_COOKIE)
+        page = self.client.get("/admin/accounts")
+        self.assertEqual(page.status_code, 200, msg=page.text)
+        self._assert_slide_cookie(page, token)
+        self.assertEqual(page.headers["cache-control"], "no-store")
+        self.assertEqual(page.headers["referrer-policy"], "no-referrer")
+        self.assertEqual(page.headers["x-frame-options"], "DENY")
+        self.assertIn("第 1 / 1 页", page.text)
+        self.assertIn("共 1 个账号", page.text)
+        self.assertIn("<code>aaaaaa\u2026aaaaaa</code>", page.text)
+        self.assertIn("可用", page.text)
+        self.assertIn("plus", page.text)
+        self.assertIn("有", page.text)
+        # 敏感元数据绝不渲染
+        for forbidden in (
+            "ext-visible-no",
+            "sub-visible-no",
+            "c" * 64,
+            '{"plan":"fake"}',
+            "Bearer",
+            "access_token",
+        ):
+            self.assertNotIn(forbidden, page.text)
+        self._assert_id_only_in_action_paths(page.text, local_id)
+        self.assertIn(f'name="csrf" value="{csrf}"', page.text)
+        # 登录后 GET 不写审计
+        self.assertEqual(self._audit_actions(), [])
+
+    def test_accounts_filters_and_page_errors_are_fixed(self) -> None:
+        self._insert_account("a" * 32, status="active")
+        self._insert_account("b" * 32, status="disabled", disabled=1)
+        self._insert_account("c" * 32, source_type="txt", status="active")
+        self._unlock_accounts()
+
+        active = self.client.get("/admin/accounts?status=active")
+        self.assertEqual(active.status_code, 200)
+        self.assertNotIn("bbbbbb\u2026bbbbbb", active.text)
+        disabled = self.client.get("/admin/accounts?status=disabled")
+        self.assertEqual(disabled.status_code, 200)
+        self.assertIn("bbbbbb\u2026bbbbbb", disabled.text)
+        self.assertNotIn("aaaaaa\u2026aaaaaa", disabled.text)
+        txt = self.client.get("/admin/accounts?source=txt")
+        self.assertEqual(txt.status_code, 200)
+        self.assertIn("cccccc\u2026cccccc", txt.text)
+        self.assertNotIn("aaaaaa\u2026aaaaaa", txt.text)
+        combined = self.client.get("/admin/accounts?status=active&source=txt")
+        self.assertEqual(combined.status_code, 200)
+        self.assertIn("cccccc\u2026cccccc", combined.text)
+        self.assertNotIn("aaaaaa\u2026aaaaaa", combined.text)
+        # 上一页/下一页链接只在需要时出现，且回带已校验的筛选值
+        many = self.client.get("/admin/accounts?status=active")
+        self.assertNotIn("?page=2", many.text)
+
+        for query in (
+            "?status=bogus",
+            "?source=bogus",
+            "?page=0",
+            "?page=2",
+            "?page=abc",
+            "?page=-1",
+            "?page=99999999999999999999",
+            "?page=%20",
+            "?page=1%20",
+            "?page=%2B1",
+            "?page=%EF%BC%91",
+            "?page=%C2%B2",
+            "?page=1234567890",
+        ):
+            with self.subTest(query=query):
+                failed = self.client.get("/admin/accounts" + query)
+                self.assertEqual(failed.status_code, 400)
+                self.assertNotIn("bogus", failed.text)
+                self.assertNotIn("99999999999999999999", failed.text)
+
+    def test_pagination_shows_next_and_previous_links(self) -> None:
+        for index in range(26):
+            self._insert_account(
+                f"{index:032x}", created_at=f"2025-01-01T00:00:{index:02d}.000000Z"
+            )
+        self._unlock_accounts()
+        first = self.client.get("/admin/accounts?status=active")
+        self.assertEqual(first.status_code, 200)
+        self.assertIn("第 1 / 2 页，共 26 个账号", first.text)
+        self.assertIn("?page=2", first.text)
+        self.assertNotIn("?page=0", first.text)
+        second = self.client.get("/admin/accounts?page=2")
+        self.assertEqual(second.status_code, 200)
+        self.assertIn("第 2 / 2 页，共 26 个账号", second.text)
+        self.assertIn("?page=1", second.text)
+        self.assertNotIn("?page=3", second.text)
+
+    def test_enable_and_disable_use_service_audit_and_fixed_errors(self) -> None:
+        local_id = "d" * 32
+        self._insert_account(local_id, status="active")
+        csrf = self._unlock_accounts()
+
+        missing_csrf = self.client.post(f"/admin/accounts/{local_id}/disable")
+        self.assertEqual(missing_csrf.status_code, 403)
+        self._assert_no_session_cookie(missing_csrf)
+        self.assertEqual(self._account_row(local_id)["status"], "active")
+
+        disabled = self.client.post(
+            f"/admin/accounts/{local_id}/disable", data={"csrf": csrf}
+        )
+        self.assertEqual(disabled.status_code, 303)
+        self.assertEqual(disabled.headers["location"], "/admin/accounts")
+        self._assert_slide_cookie(disabled, self.client.cookies.get(SESSION_COOKIE))
+        row = self._account_row(local_id)
+        self.assertEqual((row["status"], row["disabled"]), ("disabled", 1))
+        self.assertEqual(self._audit_actions(), ["account.status.change"])
+
+        # 同态禁用：零写入/零审计，仍 303 回账号页
+        noop = self.client.post(
+            f"/admin/accounts/{local_id}/disable", data={"csrf": csrf}
+        )
+        self.assertEqual(noop.status_code, 303)
+        self.assertEqual(self._audit_actions(), ["account.status.change"])
+
+        enabled = self.client.post(
+            f"/admin/accounts/{local_id}/enable", data={"csrf": csrf}
+        )
+        self.assertEqual(enabled.status_code, 303)
+        self.assertEqual(enabled.headers["location"], "/admin/accounts")
+        row = self._account_row(local_id)
+        self.assertEqual((row["status"], row["disabled"]), ("active", 0))
+        self.assertEqual(
+            self._audit_actions(), ["account.status.change", "account.status.change"]
+        )
+
+        unknown = self.client.post(
+            "/admin/accounts/" + "0" * 32 + "/enable", data={"csrf": csrf}
+        )
+        self.assertEqual(unknown.status_code, 404)
+        self.assertNotIn("0" * 32, unknown.text)
+        malformed = self.client.post(
+            "/admin/accounts/not-a-local-id/disable", data={"csrf": csrf}
+        )
+        self.assertEqual(malformed.status_code, 400)
+        self.assertNotIn("not-a-local-id", malformed.text)
+
+    def test_delete_requires_second_step_with_fixed_confirm(self) -> None:
+        local_id = "e" * 32
+        self._insert_account(local_id, plan_type="plus")
+        self._insert_secret(local_id)
+        self._insert_secret(local_id, field="password")
+        csrf = self._unlock_accounts()
+
+        # 第一步：无 confirm 只渲染确认页，绝不删除
+        first = self.client.post(f"/admin/accounts/{local_id}/delete", data={"csrf": csrf})
+        self.assertEqual(first.status_code, 200, msg=first.text)
+        self.assertEqual(first.headers["cache-control"], "no-store")
+        self._assert_slide_cookie(first, self.client.cookies.get(SESSION_COOKIE))
+        self.assertIn("删除后不可恢复", first.text)
+        self.assertIn("<code>eeeeee\u2026eeeeee</code>", first.text)
+        self.assertIn('name="confirm" value="delete"', first.text)
+        self.assertIn('name="csrf"', first.text)
+        self._assert_id_only_in_action_paths(first.text, local_id)
+        self.assertIsNotNone(self._account_row(local_id))
+        self.assertEqual(self._secret_count(local_id), 2)
+        self.assertEqual(self._audit_actions(), [])
+
+        # 缺少/错误 CSRF、错误 confirm 都不删除
+        no_csrf = self.client.post(f"/admin/accounts/{local_id}/delete")
+        self.assertEqual(no_csrf.status_code, 403)
+        bad_csrf = self.client.post(
+            f"/admin/accounts/{local_id}/delete",
+            data={"csrf": "0" * 64, "confirm": "delete"},
+        )
+        self.assertEqual(bad_csrf.status_code, 403)
+        wrong_confirm = self.client.post(
+            f"/admin/accounts/{local_id}/delete",
+            data={"csrf": csrf, "confirm": "yes"},
+        )
+        self.assertEqual(wrong_confirm.status_code, 200)
+        self.assertEqual(wrong_confirm.headers["cache-control"], "no-store")
+        self.assertIsNotNone(self._account_row(local_id))
+        self.assertEqual(self._audit_actions(), [])
+
+        # 第二步：固定 confirm + CSRF 才删除（密文级联 + 删除审计）
+        deleted = self.client.post(
+            f"/admin/accounts/{local_id}/delete",
+            data={"csrf": csrf, "confirm": "delete"},
+        )
+        self.assertEqual(deleted.status_code, 303)
+        self.assertEqual(deleted.headers["location"], "/admin/accounts")
+        self.assertIsNone(self._account_row(local_id))
+        self.assertEqual(self._secret_count(local_id), 0)
+        self.assertEqual(self._audit_actions(), ["account.delete"])
+        self.assertEqual(self.client.post(
+            f"/admin/accounts/{local_id}/delete",
+            data={"csrf": csrf, "confirm": "delete"},
+        ).status_code, 404)
+        listed = self.client.get("/admin/accounts")
+        self.assertEqual(listed.status_code, 200)
+        self.assertIn("暂无账号", listed.text)
+        self.assertNotIn("eeeeee\u2026eeeeee", listed.text)
+
+    def test_delete_and_status_routes_reject_malformed_ids_as_fixed_400(self) -> None:
+        csrf = self._unlock_accounts()
+        malformed = "not-a-local-id"
+        for suffix, data in (
+            ("delete", {"csrf": csrf}),
+            ("delete", {"csrf": csrf, "confirm": "delete"}),
+            ("enable", {"csrf": csrf}),
+            ("disable", {"csrf": csrf}),
+        ):
+            with self.subTest(suffix=suffix, data=sorted(data)):
+                response = self.client.post(
+                    f"/admin/accounts/{malformed}/{suffix}", data=data
+                )
+                self.assertEqual(response.status_code, 400, msg=response.text)
+                self.assertNotIn(malformed, response.text)
+        # 超长十六进制 ID 同样为畸形输入
+        too_long = self.client.post(
+            "/admin/accounts/" + "a" * 64 + "/delete", data={"csrf": csrf}
+        )
+        self.assertEqual(too_long.status_code, 400)
+        self.assertNotIn("a" * 64, too_long.text)
+        # 格式合法但不存在：两个步骤都固定 404
+        for data in ({"csrf": csrf}, {"csrf": csrf, "confirm": "delete"}):
+            with self.subTest(step=sorted(data)):
+                unknown = self.client.post(
+                    "/admin/accounts/" + "0" * 32 + "/delete", data=data
+                )
+                self.assertEqual(unknown.status_code, 404)
+                self.assertNotIn("0" * 32, unknown.text)
+        self.assertEqual(self._audit_actions(), [])
+
+    def test_unregistered_accounts_subpath_is_404(self) -> None:
+        local_id = "a" * 32
+        self._insert_account(local_id)
+        self._unlock_accounts()
+        token = self.client.cookies.get(SESSION_COOKIE)
+        self.assertTrue(token)
+        for method in ("get", "post"):
+            with self.subTest(method=method):
+                response = getattr(self.client, method)(
+                    f"/admin/accounts/{local_id}/unexpected"
+                )
+                self.assertEqual(response.status_code, 404)
+                self.assertNotIn(token, response.text)
+                self.assertNotIn(local_id, response.text)
+        # 已注册路径仍正常，证明 404 只来自未注册集合
+        self.assertEqual(self.client.get("/admin/accounts").status_code, 200)
+
+    def test_accounts_routes_respect_must_change(self) -> None:
+        local_id = "f" * 32
+        self._insert_account(local_id, status="disabled", disabled=1)
+        # 初始密码登录：must_change 仍为真
+        self.assertEqual(self._login(self.initial_password).status_code, 303)
+        token = self.client.cookies.get(SESSION_COOKIE)
+        page = self.client.get("/admin/accounts")
+        self.assertEqual(page.status_code, 303)
+        self.assertEqual(page.headers["location"], "/admin/password")
+        self._assert_slide_cookie(page, token)
+        password_page = self.client.get("/admin/password")
+        csrf = self._csrf(password_page)
+        blocked = self.client.post(
+            f"/admin/accounts/{local_id}/enable", data={"csrf": csrf}
+        )
+        self.assertEqual(blocked.status_code, 303)
+        self.assertEqual(blocked.headers["location"], "/admin/password")
+        blocked_delete = self.client.post(
+            f"/admin/accounts/{local_id}/delete",
+            data={"csrf": csrf, "confirm": "delete"},
+        )
+        self.assertEqual(blocked_delete.status_code, 303)
+        self.assertEqual(blocked_delete.headers["location"], "/admin/password")
+        row = self._account_row(local_id)
+        self.assertEqual((row["status"], row["disabled"]), ("disabled", 1))
+        self.assertEqual(self._audit_actions(), [])
 
 if __name__ == "__main__":
     unittest.main()

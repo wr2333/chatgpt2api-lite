@@ -27,6 +27,9 @@ __all__ = [
     "ALLOWED_TRANSITIONS",
     "AUDIT_ACTIONS",
     "AUDIT_ACTORS",
+    "ACCOUNT_LIST_PAGE_SIZE",
+    "AdminAccountListItem",
+    "AdminAccountPage",
     "AccountCandidate",
     "AccountError",
     "AccountNotFound",
@@ -48,6 +51,7 @@ __all__ = [
     "canonical_quota_snapshot",
     "ensure_transition",
     "is_local_id",
+    "mask_local_id",
     "normalize_email",
     "optional_secret_text",
     "require_local_id",
@@ -63,6 +67,13 @@ MAX_JWT_SUB_LENGTH = 512
 MAX_PLAN_TYPE_LENGTH = 255
 MAX_EMAIL_LENGTH = 254
 MAX_IP_LENGTH = 45
+
+# 管理面只读列表：固定页面大小 25（不接受调用方自定义，避免一次扫描过多行）。
+ACCOUNT_LIST_PAGE_SIZE = 25
+# 本地 ID 掩码：固定保留前/后 6 位，中间省略，绝不显示完整 ID。
+MASKED_ID_HEAD_LENGTH = 6
+MASKED_ID_TAIL_LENGTH = 6
+MASKED_ID_ELLIPSIS = "…"
 
 EMAIL_DIGEST_LABEL = "account.email"
 MANUAL_REFRESH_NOT_IMPLEMENTED = "not_implemented"
@@ -224,6 +235,16 @@ def require_local_id(value: object) -> str:
     if not is_local_id(value):
         raise ValidationError("账号 ID 必须是 32 位小写十六进制 UUID")
     return str(value)
+
+
+def mask_local_id(value: object) -> str:
+    """把本地 32hex ID 掩码成固定前/后 6 位（结果永远短于完整 ID）。"""
+    local_id = require_local_id(value)
+    return (
+        local_id[:MASKED_ID_HEAD_LENGTH]
+        + MASKED_ID_ELLIPSIS
+        + local_id[-MASKED_ID_TAIL_LENGTH:]
+    )
 
 
 def normalize_email(value: object) -> str:
@@ -391,6 +412,84 @@ class AccountView:
 
 
 _UNSET = object()
+
+
+@dataclass(frozen=True, slots=True)
+class AdminAccountListItem:
+    """管理面只读列表项：**只**包含可以安全展示的元数据。
+
+    绝不包含外部 ``account_id``、``jwt_sub``、``email_hash``、quota 快照 JSON、
+    任何 token/secret；本地 ``id`` 只为已批准的管理操作路径而存在，页面上
+    只展示 :attr:`masked_id`。
+    """
+
+    id: str
+    source_type: SourceType
+    status: AccountStatus
+    plan_type: str | None
+    quota_reset_at: str | None
+    last_refresh_at: str | None
+    created_at: str
+    has_quota_snapshot: bool
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", require_local_id(self.id))
+        object.__setattr__(self, "source_type", SourceType.parse(self.source_type))
+        object.__setattr__(self, "status", AccountStatus.parse(self.status))
+        if type(self.has_quota_snapshot) is not bool:
+            raise ValidationError("has_quota_snapshot 必须是布尔值")
+        for name in ("plan_type", "quota_reset_at", "last_refresh_at"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise ValidationError(f"{name} 必须是字符串或 None")
+        if not isinstance(self.created_at, str) or not self.created_at:
+            raise ValidationError("created_at 必须是非空字符串")
+
+    @property
+    def masked_id(self) -> str:
+        return mask_local_id(self.id)
+
+    def __repr__(self) -> str:  # 只保留掩码与状态，避免完整 ID 进入日志/调试输出
+        return (
+            f"AdminAccountListItem(masked_id={self.masked_id!r}, "
+            f"status={self.status.value!r})"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class AdminAccountPage:
+    """管理面分页结果：页面大小固定、页码从 1 开始。"""
+
+    items: tuple[AdminAccountListItem, ...]
+    page: int
+    page_size: int
+    total: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.items, tuple):
+            raise ValidationError("items 必须是 AdminAccountListItem 元组")
+        for item in self.items:
+            if not isinstance(item, AdminAccountListItem):
+                raise ValidationError("items 必须是 AdminAccountListItem 元组")
+        if type(self.page) is not int or self.page < 1:
+            raise ValidationError("page 必须是正整数")
+        if type(self.page_size) is not int or self.page_size < 1:
+            raise ValidationError("page_size 必须是正整数")
+        if type(self.total) is not int or self.total < 0:
+            raise ValidationError("total 必须是非负整数")
+
+    @property
+    def total_pages(self) -> int:
+        """空结果也算 1 页，保证页码恒在 ``1..total_pages``。"""
+        return max(1, (self.total + self.page_size - 1) // self.page_size)
+
+    @property
+    def has_previous(self) -> bool:
+        return self.page > 1
+
+    @property
+    def has_next(self) -> bool:
+        return self.page < self.total_pages
 
 
 @dataclass(frozen=True, slots=True)

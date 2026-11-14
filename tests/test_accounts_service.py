@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -11,12 +12,15 @@ from unittest import mock
 
 from app.accounts import repository
 from app.accounts.models import (
+    ACCOUNT_LIST_PAGE_SIZE,
     ALLOWED_TRANSITIONS,
     AUDIT_ACTIONS,
     AccountCandidate,
     AccountError,
     AccountNotFound,
     AccountStatus,
+    AdminAccountListItem,
+    AdminAccountPage,
     DuplicateAccount,
     InvalidTransition,
     ManualRefreshResult,
@@ -24,6 +28,7 @@ from app.accounts.models import (
     SourceType,
     ValidationError,
     can_transition,
+    mask_local_id,
 )
 from app.accounts.service import AccountService
 from tests.test_accounts_support import (
@@ -35,11 +40,15 @@ from tests.test_accounts_support import (
     audit_actions,
     audit_rows,
     candidate,
+    insert_account_row,
+    insert_secret_row,
     jwt_token,
     make_cipher,
     open_migrated_db,
     set_account_status,
 )
+
+ACCOUNTS_DIR = Path(__file__).resolve().parent.parent / "app" / "accounts"
 
 EXPECTED_TRANSITIONS = {
     "active": {"quota_exhausted", "pending_manual_oauth", "disabled", "error"},
@@ -682,6 +691,323 @@ class AccountServiceTests(unittest.TestCase):
     def test_empty_access_token_is_rejected(self) -> None:
         with self.assertRaises(ValidationError):
             AccountCandidate(source_type=SourceType.TXT, access_token="")
+
+
+class AdminAccountListTests(unittest.TestCase):
+    """Phase 4E：只读安全列表（分页/筛选/掩码/零凭据访问）。"""
+
+    SAFE_FIELD_NAMES = {
+        "id",
+        "source_type",
+        "status",
+        "plan_type",
+        "quota_reset_at",
+        "last_refresh_at",
+        "created_at",
+        "has_quota_snapshot",
+    }
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.db_path = Path(self._tmp.name) / "db" / "app.sqlite3"
+        self.conn = open_migrated_db(self.db_path.parent)
+        self.addCleanup(self.conn.close)
+        self.service = AccountService(self.conn, make_cipher())
+
+    def insert(self, local_id: str, **overrides: object) -> str:
+        return insert_account_row(self.conn, id=local_id, **overrides)
+
+    # ------------------------------------------------------------ 排序/字段
+    def test_list_is_ordered_by_created_at_then_id_desc(self) -> None:
+        self.insert("1" * 32, created_at="2025-01-01T00:00:00.000000Z")
+        self.insert("2" * 32, created_at="2025-03-01T00:00:00.000000Z")
+        self.insert("3" * 32, created_at="2025-02-01T00:00:00.000000Z")
+        # 同一时间戳时按 id DESC 稳定排序
+        self.insert("a" * 32, created_at="2025-03-01T00:00:00.000000Z")
+        self.insert("9" * 32, created_at="2025-03-01T00:00:00.000000Z")
+        page = self.service.list_accounts()
+        self.assertEqual(
+            [item.id for item in page.items],
+            ["a" * 32, "9" * 32, "2" * 32, "3" * 32, "1" * 32],
+        )
+        self.assertEqual(page.total, 5)
+        self.assertEqual(page.page, 1)
+        self.assertEqual(page.page_size, ACCOUNT_LIST_PAGE_SIZE)
+        self.assertEqual(page.total_pages, 1)
+        self.assertFalse(page.has_previous)
+        self.assertFalse(page.has_next)
+
+    def test_list_item_exposes_only_safe_fields_and_masked_id(self) -> None:
+        local_id = self.insert(
+            "b" * 32,
+            account_id="ext-account-1",
+            jwt_sub="sub-secret-looking",
+            email_hash="f" * 64,
+            plan_type="plus",
+            quota_snapshot='{"plan":"fake"}',
+            quota_reset_at="2025-04-01T00:00:00.000000Z",
+            last_refresh_at="2025-03-30T00:00:00.000000Z",
+            created_at="2025-03-01T00:00:00.000000Z",
+        )
+        insert_secret_row(self.conn, local_id)
+        item = self.service.list_accounts().items[0]
+        self.assertEqual(
+            {field.name for field in dataclasses.fields(item)}, self.SAFE_FIELD_NAMES
+        )
+        self.assertEqual(item.id, local_id)
+        self.assertEqual(item.masked_id, mask_local_id(local_id))
+        self.assertNotEqual(item.masked_id, local_id)
+        self.assertLess(len(item.masked_id), len(local_id))
+        self.assertIn(item.masked_id, repr(item))
+        self.assertTrue(item.has_quota_snapshot)
+        self.assertEqual(item.plan_type, "plus")
+        self.assertEqual(item.status, AccountStatus.ACTIVE)
+        self.assertEqual(item.source_type, SourceType.CPA)
+        for forbidden in (
+            local_id,
+            "ext-account-1",
+            "sub-secret-looking",
+            "f" * 64,
+            '{"plan":"fake"}',
+        ):
+            self.assertNotIn(forbidden, repr(item))
+
+    def test_mask_keeps_fixed_prefix_and_suffix_only(self) -> None:
+        local_id = "0123456789abcdef0123456789abcdef"
+        self.assertEqual(mask_local_id(local_id), "012345\u2026abcdef")
+        self.assertNotEqual(mask_local_id("0" * 32), mask_local_id("1" * 32))
+        for invalid in ("", "not-an-id", "A" * 32, "0" * 31, "0" * 33):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValidationError):
+                    mask_local_id(invalid)
+
+    # ------------------------------------------------------------ 分页
+    def test_pagination_is_fixed_25_and_rejects_page_out_of_range(self) -> None:
+        for index in range(26):
+            self.insert(
+                f"{index:032x}", created_at=f"2025-01-01T00:00:{index:02d}.000000Z"
+            )
+        first = self.service.list_accounts(page=1)
+        second = self.service.list_accounts(page=2)
+        self.assertEqual(len(first.items), 25)
+        self.assertEqual(len(second.items), 1)
+        self.assertEqual(first.total, 26)
+        self.assertEqual(first.total_pages, 2)
+        self.assertTrue(first.has_next)
+        self.assertFalse(first.has_previous)
+        self.assertTrue(second.has_previous)
+        self.assertFalse(second.has_next)
+        self.assertFalse(
+            {item.id for item in first.items} & {item.id for item in second.items}
+        )
+        # 超出最大页不溢出：固定账号错误，不做负 OFFSET/巨大页号查询
+        with self.assertRaises(ValidationError):
+            self.service.list_accounts(page=3)
+        with self.assertRaises(ValidationError):
+            self.service.list_accounts(page=2**31)
+
+    def test_page_must_be_positive_integer(self) -> None:
+        self.insert("c" * 32)
+        for invalid in (0, -1, True, False, "1", 1.0, None):
+            with self.subTest(page=invalid):
+                with self.assertRaises(ValidationError):
+                    self.service.list_accounts(page=invalid)  # type: ignore[arg-type]
+
+    def test_empty_result_is_one_page_and_rejects_page_two(self) -> None:
+        page = self.service.list_accounts()
+        self.assertEqual(page.items, ())
+        self.assertEqual(page.total, 0)
+        self.assertEqual(page.total_pages, 1)
+        self.assertFalse(page.has_next)
+        with self.assertRaises(ValidationError):
+            self.service.list_accounts(page=2)
+
+    def test_repository_limit_and_offset_are_guarded(self) -> None:
+        for invalid_limit in (0, -1, ACCOUNT_LIST_PAGE_SIZE + 1, True):
+            with self.subTest(limit=invalid_limit):
+                with self.assertRaises(ValueError):
+                    repository.list_accounts(  # type: ignore[arg-type]
+                        self.conn, limit=invalid_limit
+                    )
+        for invalid_offset in (-1, True):
+            with self.subTest(offset=invalid_offset):
+                with self.assertRaises(ValueError):
+                    repository.list_accounts(  # type: ignore[arg-type]
+                        self.conn, offset=invalid_offset
+                    )
+        self.assertEqual(repository.count_accounts(self.conn), 0)
+        self.assertEqual(repository.list_accounts(self.conn, offset=1000), ())
+
+    # ------------------------------------------------------------ 筛选
+    def test_status_and_source_filters_are_optional_and_composable(self) -> None:
+        self.insert("1" * 32, status="active")
+        self.insert("2" * 32, status="disabled", disabled=1)
+        self.insert("3" * 32, source_type="txt", status="active")
+        self.insert("4" * 32, source_type="txt", status="error")
+        self.assertEqual(self.service.list_accounts().total, 4)
+        self.assertEqual(self.service.list_accounts(status="active").total, 2)
+        self.assertEqual(
+            self.service.list_accounts(status=AccountStatus.DISABLED).total, 1
+        )
+        self.assertEqual(self.service.list_accounts(source_type="txt").total, 2)
+        self.assertEqual(
+            self.service.list_accounts(source_type=SourceType.TXT).total, 2
+        )
+        combined = self.service.list_accounts(status="active", source_type="txt")
+        self.assertEqual([item.id for item in combined.items], ["3" * 32])
+        self.assertEqual(combined.total, 1)
+        self.assertEqual(repository.count_accounts(self.conn, status="active"), 2)
+
+    def test_invalid_filters_are_fixed_errors(self) -> None:
+        self.insert("d" * 32)
+        for invalid in ("bogus", "ACTIVE", " active", "Active"):
+            with self.subTest(status=invalid):
+                with self.assertRaises(ValidationError):
+                    self.service.list_accounts(status=invalid)
+        for invalid in ("bogus", "CPA", " generic_json"):
+            with self.subTest(source=invalid):
+                with self.assertRaises(ValidationError):
+                    self.service.list_accounts(source_type=invalid)
+        with self.assertRaises(ValidationError):
+            self.service.list_accounts(status=1)  # type: ignore[arg-type]
+
+    # -------------------------------------------------- 零凭据/只读保证
+    def test_list_never_reads_secrets_or_decrypts(self) -> None:
+        local_id = self.insert("e" * 32, quota_snapshot='{"plan":"fake"}')
+        insert_secret_row(self.conn, local_id)
+        insert_secret_row(self.conn, local_id, field="refresh_token")
+
+        class _NoCipherAccess:
+            def __getattr__(self, name: str) -> object:
+                raise AssertionError(f"列表不得使用 cipher.{name}")
+
+        self.service._cipher = _NoCipherAccess()  # type: ignore[assignment]
+        statements: list[str] = []
+        self.conn.set_trace_callback(statements.append)
+        self.addCleanup(self.conn.set_trace_callback, None)
+        with mock.patch.object(
+            repository, "read_secret", side_effect=AssertionError("不得读密文")
+        ), mock.patch.object(
+            repository, "secret_fields", side_effect=AssertionError("不得读密文列")
+        ):
+            page = self.service.list_accounts()
+            summary = self.service.get_account_summary(local_id)
+        self.assertEqual(len(page.items), 1)
+        self.assertIsNotNone(summary)
+        joined = "\n".join(statements).lower()
+        for forbidden in (
+            "account_secrets",
+            "account_id",
+            "jwt_sub",
+            "email_hash",
+        ):
+            self.assertNotIn(forbidden, joined)
+        self.assertIn("order by created_at desc, id desc", joined)
+        self.assertIn("limit 25 offset 0", joined)
+
+    def test_list_is_read_only_and_writes_no_audit(self) -> None:
+        local_id = self.insert("f" * 32)
+        self.conn.execute("DELETE FROM audit_log")
+        before = self.conn.execute(
+            "SELECT updated_at FROM accounts WHERE id = ?", (local_id,)
+        ).fetchone()[0]
+        self.service.list_accounts(status="active")
+        self.service.get_account_summary(local_id)
+        self.assertEqual(audit_rows(self.conn), [])
+        after = self.conn.execute(
+            "SELECT updated_at FROM accounts WHERE id = ?", (local_id,)
+        ).fetchone()[0]
+        self.assertEqual(before, after)
+
+    def test_get_account_summary_is_safe_and_validated(self) -> None:
+        local_id = self.insert("7" * 32, account_id="ext-7", plan_type="pro")
+        item = self.service.get_account_summary(local_id)
+        self.assertIsInstance(item, AdminAccountListItem)
+        self.assertEqual(item.plan_type, "pro")
+        self.assertNotIn("ext-7", repr(item))
+        self.assertIsNone(self.service.get_account_summary("8" * 32))
+        with self.assertRaises(ValidationError):
+            self.service.get_account_summary("not-a-local-id")
+
+    def test_page_model_rejects_invalid_shapes(self) -> None:
+        item = AdminAccountListItem(
+            id="0" * 32,
+            source_type=SourceType.CPA,
+            status=AccountStatus.ACTIVE,
+            plan_type=None,
+            quota_reset_at=None,
+            last_refresh_at=None,
+            created_at="2025-01-01T00:00:00.000000Z",
+            has_quota_snapshot=False,
+        )
+        for overrides in (
+            {"page": 0},
+            {"page": True},
+            {"page_size": 0},
+            {"total": -1},
+            {"items": [item]},
+            {"items": ("not-an-item",)},
+        ):
+            arguments: dict[str, object] = {
+                "items": (item,),
+                "page": 1,
+                "page_size": 25,
+                "total": 1,
+            }
+            arguments.update(overrides)
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(ValidationError):
+                    AdminAccountPage(**arguments)  # type: ignore[arg-type]
+
+    # ------------------------------------------------------ 模块边界（静态）
+    def test_list_api_has_no_admin_http_network_or_credential_imports(self) -> None:
+        service_source = (ACCOUNTS_DIR / "service.py").read_text(encoding="utf-8")
+        repository_source = (ACCOUNTS_DIR / "repository.py").read_text(encoding="utf-8")
+        for source in (service_source, repository_source):
+            self.assertNotIn("app.admin", source)
+            self.assertIsNone(
+                re.search(
+                    r"^\s*(?:from|import)\s+"
+                    r"(fastapi|starlette|httpx|requests|urllib|socket|http|aiohttp)\b",
+                    source,
+                    re.MULTILINE,
+                )
+            )
+        bodies = (
+            _service_method_source(service_source, "list_accounts"),
+            _service_method_source(service_source, "get_account_summary"),
+            _module_function_source(repository_source, "list_accounts"),
+            _module_function_source(repository_source, "count_accounts"),
+            _module_function_source(repository_source, "get_account_summary"),
+            _module_function_source(repository_source, "_list_where"),
+        )
+        for body in bodies:
+            self.assertTrue(body.strip())
+            for forbidden in (
+                "account_secrets",
+                "decrypt",
+                "read_secret",
+                "read_temporary_credentials",
+            ):
+                self.assertNotIn(forbidden, body)
+
+
+def _service_method_source(source: str, name: str) -> str:
+    return _slice(source, rf"^    def {re.escape(name)}\(", r"^    def |^    @")
+
+
+def _module_function_source(source: str, name: str) -> str:
+    return _slice(source, rf"^def {re.escape(name)}\(", r"^def |^@")
+
+
+def _slice(source: str, start_pattern: str, next_pattern: str) -> str:
+    match = re.search(start_pattern, source, re.MULTILINE)
+    if match is None:  # pragma: no cover - 防御性
+        raise AssertionError(f"缺少定义：{start_pattern}")
+    following = re.search(next_pattern, source[match.end() :], re.MULTILINE)
+    end = match.end() + following.start() if following else len(source)
+    return source[match.start() : end]
 
 
 if __name__ == "__main__":

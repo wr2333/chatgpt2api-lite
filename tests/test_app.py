@@ -25,6 +25,10 @@ ALLOWED_ROUTES = {
     ("/admin/settings", frozenset({"GET", "HEAD"})),
     ("/admin/settings/api-keys", frozenset({"POST"})),
     ("/admin/settings/api-keys/{key_id}/revoke", frozenset({"POST"})),
+    ("/admin/accounts", frozenset({"GET", "HEAD"})),
+    ("/admin/accounts/{account_id}/enable", frozenset({"POST"})),
+    ("/admin/accounts/{account_id}/disable", frozenset({"POST"})),
+    ("/admin/accounts/{account_id}/delete", frozenset({"POST"})),
     ("/v1/models", frozenset({"GET", "HEAD"})),
     ("/v1/images/generations", frozenset({"POST"})),
     ("/v1/images/edits", frozenset({"POST"})),
@@ -40,7 +44,7 @@ FORBIDDEN_PATHS = (
     "/v1/audio/speech",
     "/v1/images/variations",
     "/media/images/deadbeef",
-    "/admin/accounts",
+    "/admin/accounts/export",
     "/admin/images",
     "/admin/import",
     "/oauth/callback",
@@ -101,6 +105,14 @@ class AppSkeletonTests(unittest.TestCase):
             self.assertEqual(settings.status_code, 303)
             self.assertEqual(settings.headers["location"], "/admin/login")
             self.assertEqual(client.post("/admin/login").status_code, 403)
+            accounts = client.get("/admin/accounts")
+            self.assertEqual(accounts.status_code, 303)
+            self.assertEqual(accounts.headers["location"], "/admin/login")
+            self.assertEqual(accounts.headers["cache-control"], "no-store")
+            self.assertEqual(
+                client.post("/admin/accounts/" + "a" * 32 + "/delete").status_code,
+                303,
+            )
             self.assertEqual(client.get("/static/app.css").status_code, 200)
 
     def test_startup_runs_phase0_bootstrap(self) -> None:

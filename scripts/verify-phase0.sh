@@ -36,6 +36,8 @@ SKELETON_FILES=(
     app/templates/login.html
     app/templates/admin_password.html
     app/templates/admin_settings.html
+    app/templates/admin_accounts.html
+    app/templates/admin_account_delete.html
     app/static/app.css
     app/static/app.js
     app/bootstrap.py
@@ -156,6 +158,10 @@ ADMIN_EXPECTED_ROUTES=(
     'get /admin/settings'
     'post /admin/settings/api-keys'
     'post /admin/settings/api-keys/{key_id}/revoke'
+    'get /admin/accounts'
+    'post /admin/accounts/{account_id}/enable'
+    'post /admin/accounts/{account_id}/disable'
+    'post /admin/accounts/{account_id}/delete'
 )
 admin_decorators="$(grep -E '@router\.[a-z]+\(' app/admin/routes.py)"
 # 每条装饰器必须是单行 @router.<method>("<path>")，带额外参数/多行都会被计数与集合比对拒绝。
@@ -172,9 +178,9 @@ fi
 admin_expected_sorted="$(printf '%s\n' "${ADMIN_EXPECTED_ROUTES[@]}" | sort)"
 admin_actual_sorted="$(printf '%s\n' "$admin_routes_normalized" | grep . | sort)"
 if [ "$admin_actual_sorted" = "$admin_expected_sorted" ]; then
-    pass "admin router 路径/方法集合精确等于 9 条白名单（无缺漏/无额外）"
+    pass "admin router 路径/方法集合精确等于 13 条白名单（无缺漏/无额外）"
 else
-    bad "admin router 路径/方法集合与 9 条白名单不一致"
+    bad "admin router 路径/方法集合与 13 条白名单不一致"
     printf '%s\n' "$admin_actual_sorted" | sed 's/^/      actual: /'
 fi
 for route in "${ADMIN_EXPECTED_ROUTES[@]}"; do
@@ -190,6 +196,30 @@ if [ -f tests/test_admin_routes.py ] && grep -q 'EXPECTED_ROUTES' tests/test_adm
 else
     bad "缺少精确路由白名单测试"
 fi
+
+printf '\n== 账号页（Phase 4E）静态约束 ==\n'
+# 账号路由只用 AccountService 的既有状态机/审计；不读凭据、不碰密文表。
+has 'AccountService\(' app/admin/routes.py "admin router 构造 AccountService"
+has 'DELETE_CONFIRM_VALUE' app/admin/routes.py "admin router 含固定删除确认值"
+has 'get_account_summary' app/admin/routes.py "删除确认页只读安全单项视图"
+hasnt 'read_temporary_credentials|accountFile' app/admin/routes.py "admin router 不读临时凭据/样本目录"
+hasnt 'account_secrets|decrypt_text' app/admin/routes.py "admin router 不访问密文表/不解密"
+hasnt 'account\.quota_snapshot|quota_snapshot_json' app/templates/admin_accounts.html "账号列表模板不渲染 quota JSON"
+hasnt 'jwt_sub|email_hash|account_id|access_token|refresh_token|id_token|password' \
+    app/templates/admin_accounts.html "账号列表模板不含 account_id/jwt_sub/email_hash/token/secret"
+has 'masked_id' app/templates/admin_accounts.html "账号列表只展示 masked_id"
+has 'name="csrf"' app/templates/admin_accounts.html "账号列表表单含 CSRF"
+hasnt '\|safe|onclick=|javascript:|<script' app/templates/admin_accounts.html \
+    "账号列表模板无 |safe / 内联 JS"
+hasnt 'jwt_sub|email_hash|account_id|quota_snapshot|access_token|refresh_token|id_token|password' \
+    app/templates/admin_account_delete.html "删除确认模板不含外部 ID/hash/quota/token/secret"
+has 'name="csrf"' app/templates/admin_account_delete.html "删除确认页含 CSRF"
+has 'name="confirm"' app/templates/admin_account_delete.html "删除确认页回传固定 confirm"
+has 'masked_id' app/templates/admin_account_delete.html "删除确认页只展示 masked_id"
+hasnt '\|safe|onclick=|javascript:|<script' app/templates/admin_account_delete.html \
+    "删除确认模板无 |safe / 内联 JS"
+has 'href="/admin/accounts"' app/templates/admin_settings.html "设置页含账号入口"
+hasnt 'href="/admin' app/templates/base.html "base 导航不含管理链接（不破坏 login）"
 
 printf '\n== api router 源级精确白名单（app/api/routes.py）==\n'
 # 直接扫描对外 API 路由源码：不依赖测试文件名/测试名。

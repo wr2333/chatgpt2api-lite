@@ -350,3 +350,43 @@ a:hover {
   color: var(--color-slate);
   background: rgba(100, 116, 139, 0.12);
 }
+
+/* 管理面账号页（Phase 4E）：导航、行内操作、分页与确认页元信息。 */
+.topbar__nav {
+  display: flex;
+  gap: var(--spacing-16);
+  margin-left: auto;
+  font-size: var(--text-body-sm);
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-8);
+}
+
+.row-actions form {
+  margin: 0;
+}
+
+.pager {
+  justify-content: space-between;
+}
+
+.meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--spacing-8) var(--spacing-16);
+  margin: 0 0 var(--spacing-16);
+  font-size: var(--text-body-sm);
+}
+
+.meta dt {
+  color: var(--color-slate);
+  font-weight: 500;
+}
+
+.meta dd {
+  margin: 0;
+}
