@@ -1,6 +1,6 @@
 # chatgpt2api-lite 实施计划（冻结框架规范）
 
-> 状态：**v1.57（当前版本；v1.57 = 账号导入后台入口 S1–S4：管理员 multipart 上传到受限暂存、无凭据预览、CSRF + 一次性令牌整批原子入库、取消即删暂存，管理面白名单 19→23，定向验证、未跑全量）；v1.56（上一版本基线；v1.56 = CI 与发布基础：新增唯一 workflow `.github/workflows/ci.yml` 与 `tests/test_build_pins.py`，扩展 `scripts/verify-phase0.sh` 的 CI/构建静态断言与 `RUNBOOK.md` §7；无路由/迁移/依赖改动、无真实发布），详见下条；v1.55 = 部署运维收口：新增 `RUNBOOK.md` + `scripts/ops.sh`、扩展 `scripts/verify-phase0.sh` 部署一致性断言与 `tests/test_deploy_docs.py`，详见下条；v1.54 = 离线备份/恢复维护命令切片（只改 `app/backup/**`、定向测试、`pyproject.toml` 与 `scripts/verify-phase0.sh` 静态断言；无新增路由/迁移/依赖），详见下条；v1.53 = Phase 5C 提交后文档基线校正（代码基线 `eb3a814 feat: add secure image library management`，HEAD=origin/main；只改三份文档，无代码/测试/配置改变）；v1.52 = 提交前最终验证快照：Phase 5C 跨 `0007_image_download_tokens.sql`/bootstrap/logging/admin routes/templates/static whitelist 的**唯一最终全量已通过（最终复验）**（`python -m compileall -q app tests` OK；`python -m unittest discover -s tests -t .` = **`Ran 1088 tests, OK (skipped=80)`**，**1008 个未跳过测试通过**，failures/errors=0，80 skip 不记作通过、不得表述为 1088 全数通过；`bash scripts/verify-phase0.sh` PASS；`git diff --check` clean（仅 CRLF warning）；首次全量仅因 4 个迁移版本期望遗漏失败，仅修 `tests/test_api_keys_migration.py`+`tests/test_readiness.py` 后定向 `Ran 55 tests, OK (skipped=2)`，随后完成同一切片复验；记录时为提交前口径，Phase 5C 现已随 `eb3a814` 提交推送）；v1.51 = 最终验证前的记录快照（含首次失败与迁移期望修复）；v1.50 = Phase 5C 最终全量前局部质量/文档收口（历史收口快照）（图片库列表把 `MediaStorageError` 统一交给 `_media_error_response`：`invalid_input`→400、`not_found`→404、其它含 `db_failed`→500，`ValidationError` 仍固定 400 且不回显；渲染上下文新增安全布尔 `has_selectable_images`（仅 `active`/`expired`），模板只在其为真时渲染「批量删除」submit，deleted-only 页面无可见提交按钮但 batch 表单/CSRF 保留；修正 `0007_image_download_tokens.sql` 名称与 expires/consumed/image 三项索引；定向验证、未跑全量）；v1.49 = Phase 5C 收口一致性修复（现为历史收口快照）（已删除图片行不再渲染批量勾选框，仅 active/expired 可勾选；三份文档统一 Phase 5C 为已实施，5C 未实施项仅重算历史/恢复/真实生图与真实 adapter；v1.48 = Phase 5C 复审局部修复（现为历史收口快照）：日志把一次性下载令牌查询键 `download` 纳入脱敏、图片库文档只保留 `state`/`format`/`page` 筛选且默认只 `active`、UI 按状态门控预览/下载、移除未用非事务 `repository.mark_deleted_many`）；v1.47 = Phase 5C 管理面图片库/一次性下载令牌/软删除与批量删除已实施（定向验证、未跑全量，未提交）；v1.46 = Phase 5B 提交后基线校正 + Phase 5C 精确范围定格（现为历史批准快照）；v1.45 为历史最终验证快照，v1.44 及更早为历史快照；Phase 5B 已提交推送 `c83427f feat: add secure media storage and delivery`，随后 `76efaca test: update media router package assertions` 同步媒体路由包断言，HEAD 与 `origin/main` 一致；Phase 5C（管理面图片库/一次性下载令牌/软删除与批量删除）已实施，其唯一最终全量已通过（v1.52；v1.51 为最终验证前快照：`Ran 1088 tests, OK (skipped=80)`，1008 个未跳过通过））：`/v1` 三端点（`GET /v1/models`、`POST /v1/images/generations`、`POST /v1/images/edits`）与唯一公开签名媒体读取路由 `GET /media/images/{image_id}` 均已注册；媒体结果存储/读取已实现（定向验证），图片生成/编辑仍固定 `503 upstream_not_configured`（无真实 adapter，无运行时图片产物）；`app/main.py` include `admin_router` + `api_router` + `media_router` 三个 router，`/static` 为唯一静态挂载；账号导入、OAuth 回调、health/chat/SSE 仍无路由。F12 = Phase 5B 媒体存储/签名读取 + Phase 5C 图片库/下载令牌/单删与批量软删除均已实现（真实 adapter 仍无）；F13 图片库扩展已实施；F11 不变。**（框架规范；代码基线已随各切片提交推送，本文不记录临时 Git 状态、不绑定当前 commit hash；Phase 5B 已完成本切片**唯一最终全量**（见下 v1.45），后续局部修复只跑定向；仍无真实 adapter、真实凭据读取、真实生图与重算历史/恢复、health/chat/SSE）。本文档只定义**框架结构**：接口、阶段、错误与空缺；**不承诺完成可运行的全功能产品**。当前仅框架基础有效；所有真正依赖受限上游、真实凭据或自动化验证的能力保持未实现/占位。任何偏离（新增端点、新增功能、放宽安全约束、扩大范围）必须由 Master 显式批准，并先升版本、再改代码。
+> 状态：**v1.58（当前版本；v1.58 = 框架完成度与未完成功能清单收尾（只改三份文档）：新增 §4.4「框架收尾与未完成功能」当前清单（必要开发=无 / 外部验证 / 边界内不实现 F1–F16 / 非必要未纳入待办），修正导入入口、运行参数、媒体清理、离线备份与 CI/multiarch 的过时当前表述，Phase 6/7 改为“框架功能已收尾，仅外部验收”，迁移前备份明确为 RUNBOOK 手工停机快照；无代码/测试/配置改动、未运行测试）；v1.57（上一版本基线；v1.57 = 账号导入后台入口 S1–S4：管理员 multipart 上传到受限暂存、无凭据预览、CSRF + 一次性令牌整批原子入库、取消即删暂存，管理面白名单 19→23，定向验证、未跑全量）；v1.56（上一版本基线；v1.56 = CI 与发布基础：新增唯一 workflow `.github/workflows/ci.yml` 与 `tests/test_build_pins.py`，扩展 `scripts/verify-phase0.sh` 的 CI/构建静态断言与 `RUNBOOK.md` §7；无路由/迁移/依赖改动、无真实发布），详见下条；v1.55 = 部署运维收口：新增 `RUNBOOK.md` + `scripts/ops.sh`、扩展 `scripts/verify-phase0.sh` 部署一致性断言与 `tests/test_deploy_docs.py`，详见下条；v1.54 = 离线备份/恢复维护命令切片（只改 `app/backup/**`、定向测试、`pyproject.toml` 与 `scripts/verify-phase0.sh` 静态断言；无新增路由/迁移/依赖），详见下条；v1.53 = Phase 5C 提交后文档基线校正（代码基线 `eb3a814 feat: add secure image library management`，HEAD=origin/main；只改三份文档，无代码/测试/配置改变）；v1.52 = 提交前最终验证快照：Phase 5C 跨 `0007_image_download_tokens.sql`/bootstrap/logging/admin routes/templates/static whitelist 的**唯一最终全量已通过（最终复验）**（`python -m compileall -q app tests` OK；`python -m unittest discover -s tests -t .` = **`Ran 1088 tests, OK (skipped=80)`**，**1008 个未跳过测试通过**，failures/errors=0，80 skip 不记作通过、不得表述为 1088 全数通过；`bash scripts/verify-phase0.sh` PASS；`git diff --check` clean（仅 CRLF warning）；首次全量仅因 4 个迁移版本期望遗漏失败，仅修 `tests/test_api_keys_migration.py`+`tests/test_readiness.py` 后定向 `Ran 55 tests, OK (skipped=2)`，随后完成同一切片复验；记录时为提交前口径，Phase 5C 现已随 `eb3a814` 提交推送）；v1.51 = 最终验证前的记录快照（含首次失败与迁移期望修复）；v1.50 = Phase 5C 最终全量前局部质量/文档收口（历史收口快照）（图片库列表把 `MediaStorageError` 统一交给 `_media_error_response`：`invalid_input`→400、`not_found`→404、其它含 `db_failed`→500，`ValidationError` 仍固定 400 且不回显；渲染上下文新增安全布尔 `has_selectable_images`（仅 `active`/`expired`），模板只在其为真时渲染「批量删除」submit，deleted-only 页面无可见提交按钮但 batch 表单/CSRF 保留；修正 `0007_image_download_tokens.sql` 名称与 expires/consumed/image 三项索引；定向验证、未跑全量）；v1.49 = Phase 5C 收口一致性修复（现为历史收口快照）（已删除图片行不再渲染批量勾选框，仅 active/expired 可勾选；三份文档统一 Phase 5C 为已实施，5C 未实施项仅重算历史/恢复/真实生图与真实 adapter；v1.48 = Phase 5C 复审局部修复（现为历史收口快照）：日志把一次性下载令牌查询键 `download` 纳入脱敏、图片库文档只保留 `state`/`format`/`page` 筛选且默认只 `active`、UI 按状态门控预览/下载、移除未用非事务 `repository.mark_deleted_many`）；v1.47 = Phase 5C 管理面图片库/一次性下载令牌/软删除与批量删除已实施（定向验证、未跑全量，未提交）；v1.46 = Phase 5B 提交后基线校正 + Phase 5C 精确范围定格（现为历史批准快照）；v1.45 为历史最终验证快照，v1.44 及更早为历史快照；Phase 5B 已提交推送 `c83427f feat: add secure media storage and delivery`，随后 `76efaca test: update media router package assertions` 同步媒体路由包断言，HEAD 与 `origin/main` 一致；Phase 5C（管理面图片库/一次性下载令牌/软删除与批量删除）已实施，其唯一最终全量已通过（v1.52；v1.51 为最终验证前快照：`Ran 1088 tests, OK (skipped=80)`，1008 个未跳过通过））：`/v1` 三端点（`GET /v1/models`、`POST /v1/images/generations`、`POST /v1/images/edits`）与唯一公开签名媒体读取路由 `GET /media/images/{image_id}` 均已注册；媒体结果存储/读取已实现（定向验证），图片生成/编辑仍固定 `503 upstream_not_configured`（无真实 adapter，无运行时图片产物）；`app/main.py` include `admin_router` + `api_router` + `media_router` 三个 router，`/static` 为唯一静态挂载；账号导入入口 4 条管理路由已接线（v1.57），OAuth 回调、health/chat/SSE 仍无路由。F12 = Phase 5B 媒体存储/签名读取 + Phase 5C 图片库/下载令牌/单删与批量软删除均已实现（真实 adapter 仍无）；F13 图片库扩展已实施；F11 不变。**（框架规范；代码基线已随各切片提交推送，本文不记录临时 Git 状态、不绑定当前 commit hash；Phase 5B 已完成本切片**唯一最终全量**（见下 v1.45），后续局部修复只跑定向；仍无真实 adapter、真实凭据读取、真实生图与重算历史/恢复、health/chat/SSE）。本文档只定义**框架结构**：接口、阶段、错误与空缺；**不承诺完成可运行的全功能产品**。当前仅框架基础有效；所有真正依赖受限上游、真实凭据或自动化验证的能力保持未实现/占位。任何偏离（新增端点、新增功能、放宽安全约束、扩大范围）必须由 Master 显式批准，并先升版本、再改代码。
 > v1.57 变更（**当前基线；账号导入后台入口 S1–S4 已实施，定向验证、未跑全量；2026-11-14**）：①管理面精确新增 4 条路由（`GET /admin/accounts/import`、`POST /admin/accounts/import`、`POST /admin/accounts/import/confirm`、`POST /admin/accounts/import/cancel`），白名单 19→23；**不新增** GET 预览路由、迁移、表、依赖、后台任务、`import_sessions`、公开 API、下载/导出；不改 `app/main.py` router 结构与 `app/imports` 核心行为。②S1 上传：`kind`/`mode`/`upload`/`csrf` 均为可选默认参数（缺字段由路由固定 400，不交给框架 422 回显输入），kind/mode 只接受既有 `ImportKind`/`ParseMode` 白名单（不按文件名猜格式、不新增 alias），文件流**只**交给现有 `LocalImportStaging(paths.media_tmp_dir)`（8 MiB 单文件 / 32 MiB 总量 / TTL 1 小时），路由自身不 `read`/不打印 bytes/不落盘到项目目录；暂存读写/解析/预览失败统一固定 400「请求无效」。③S2 预览：上传 POST 直接渲染 `no-store` 预览页（不持久化会话），只显示格式/模式/合计/可导入/重复/无效计数与固定中文原因标签；`confirmation_token` 与 opaque `staged_id` 只作为受控表单 hidden input，不进入 query/日志/普通文本；`preview.valid == 0` 时只保留取消、不显示确认提交。④S3 确认：非 GET CSRF → `must_change` 门禁 → 严格校验 staged_id（32 位小写十六进制）与令牌（64 位小写十六进制）及 kind/mode → 重新 `prepare_staged` → `confirm_staged(prepared, confirmation_token=token)`，**不传** `selected`（整批导入全部 valid，无逐项勾选）；令牌/绑定/过期/新重复/暂存删除/写入失败按现有固定安全错误映射为固定 400；成功只显示安全计数（created/跳过重复/跳过无效），不显示新账号 ID。⑤S4 取消：重新 `prepare_staged` 后 `cancel_staged(prepared, confirmation_token=token)`，只有绑定令牌通过才删除暂存；成功 303 回固定 `/admin/accounts`，失败固定 400；TTL 与 bootstrap purge 仍为兜底。⑥沿用 `_services`/`_paths`/`_open_cipher`/`_html`/`_fixed`/`_redirect`/`_slide_session` 与既有认证/CSRF/安全头/滑动语义，构造 `ImportService(AccountService, FieldCipher, DEFAULT_LIMITS, LocalImportStaging(...))`，连接、cipher、staging、token 均**不进** `app.state`；新增模板 `app/templates/admin_import.html`（上传/预览/完成共用，无 `|safe`、无内联 JS、无网络/凭据/样本目录字样），`admin_accounts.html` 仅增加唯一导入入口。⑦`scripts/verify-phase0.sh` 同步 23 条白名单与导入静态断言（含模板骨架文件）；`tests/test_admin_routes.py`、`tests/test_admin_package.py`、`tests/test_app.py` 仅同步精确路由白名单/计数；新增 `tests/test_admin_import_routes.py`（源码静态契约、模板渲染、无 FastAPI 的服务层暂存→预览→确认/取消流程、HTTP 流程）。本机缺 fastapi/httpx 时 HTTP 用例如实 skip，不记作通过。⑧定向验证（**未跑全量**）：`python -m compileall -q` 相关文件 OK；`python -m unittest tests.test_imports_service tests.test_imports_staging tests.test_imports_adapters tests.test_admin_import_routes tests.test_admin_routes tests.test_admin_package tests.test_app` = **Ran 226 tests, OK (skipped=36)**（36 skip：本机缺 fastapi/httpx 的 HTTP 流程等，不记作通过）；`bash scripts/verify-phase0.sh` = `PHASE0-STATIC-CHECKS: PASS`；`git diff --check` 无输出（仅 CRLF warning）。⑨仍未实现：真实 OAuth、真实上游/网络刷新、凭据编辑/读取/解密、导入历史/重算、导入下载导出；未访问或列出凭据样本目录，无网络/Docker/依赖安装。
 > v1.56 变更（**当前基线；CI 与发布基础 S1–S3 已实施，定向验证、未跑全量、未提交、未做真实发布；2026-11-14**）：①S1 新增**唯一** workflow `.github/workflows/ci.yml`：触发 `pull_request` 与 `push` 到 `main`，Python 3.12，按 `pyproject.toml` 的 `dev` extra 安装（`pip install -e ".[dev]"`），依次运行 `bash scripts/verify-phase0.sh`、`python -m compileall -q app tests`、`python -m unittest discover -s tests -t .`；`permissions: contents: read`；不使用 `pull_request_target`、不读取 secrets、无 `continue-on-error`（失败即失败）。②S2 固定版本构建契约：新增 `tests/test_build_pins.py` 静态断言 —— Dockerfile 基础镜像必须为明确 version tag（实际 `python:3.12-slim-bookworm`）且非 `latest`/非浮动；compose app 默认 tag `0.1.0` 与 Caddy `2.8.4-alpine` 非 `latest`；`.env.example` 固定 `APP_IMAGE_TAG=0.1.0`；workflow 构建 tag 为 commit SHA 形式；`.dockerignore` 继续排除 `accountFile/`/`.env`/`.env.*`/`tests/`/`.github/`/`.git/`/`data/`。③S3 multiarch：workflow 使用官方 `docker/setup-qemu-action@v3` + `docker/setup-buildx-action@v3` + `docker/build-push-action@v6`，`platforms: linux/amd64,linux/arm64`，`push: false`（仅构建验证），tag `chatgpt2api-lite-app:sha-${{ github.sha }}`；**无** registry 登录、`docker push`、发布 secret 或自动发布步骤。④`scripts/verify-phase0.sh` 新增“CI 与构建静态约束”段（唯一 workflow、触发分支、Python 版本、dev extra、三条门禁命令、最小权限、无 secrets/`pull_request_target`、QEMU/buildx/构建 action、平台矩阵、`push: false`、无 login/push/发布、Dockerfile/compose/`.dockerignore` 固定 tag、RUNBOOK 说明），**未新增第二套静态脚本**。⑤`RUNBOOK.md` 新增 §7：CI 只做门禁与**非发布** multiarch 构建验证、不等于真实发布；本机与仓库未实测 Docker 构建/registry/真实 arm64；本机不跑全量、全量只在 CI；并说明在 GitHub Actions 查看 `verify`/`multiarch` 两个 job。⑥未改 `Dockerfile` 运行逻辑、`compose.yaml` 拓扑、entrypoint、`scripts/ops.sh`、迁移、`pyproject.toml` 依赖与任何生产凭据；**未写入任何 registry 地址或镜像 digest**；未执行 Docker/网络/依赖安装，未访问 `accountFile/`。⑦定向验证（**未运行全量**；全量只在 CI 配置，不在本机执行）：`python -m unittest tests.test_build_pins tests.test_deploy_docs` = **Ran 64 tests, OK**；`python -m compileall -q tests/test_build_pins.py` OK；`bash scripts/verify-phase0.sh` = `PHASE0-STATIC-CHECKS: PASS`（446 项 ok）；`git diff --check` 仅 CRLF warning。⑧F1–F16 事实不变（未新增/删减条目，不写替代或发布路线）；三份文档同步：计划 v1.56 / 边界 v2.38 / memory 同步。
 > v1.55 变更（**上一版本基线；部署运维收口 S1–S3 已实施，定向验证、未跑全量、未提交；2026-11-14**）：①S1 新增 `RUNBOOK.md`（中文、可执行）与 `scripts/ops.sh`（POSIX `/bin/sh` 薄包装；固定子命令 `readiness` / `backup-create` / `backup-verify <snapshot>` / `backup-restore <snapshot> --confirm`；快照名单段形态校验、`--confirm` 门禁、退出码 0/1/2 透传、无动态求值/无 `eval`/无卷删除/不自动启停 app；`OPS_DRY_RUN=1` 只打印固定命令）——**不新增 HTTP 路由、迁移、依赖或 maintenance service**。②S2 RUNBOOK 串联启动/就绪、停机静止点快照、固定 tag 升级、启动后 `readiness`、失败回滚；明确代码回滚≠数据恢复、restore 只支持当前 schema、DB 与媒体非跨资源崩溃原子、快照之后的写入会在恢复后丢失、密钥卷必须单独安全备份；声明 Docker/Debian/HTTPS 未实测。③S3 只扩展现有 `scripts/verify-phase0.sh`（不新增第二个静态入口）：`/data` 卷布局与 `Paths` 一致、固定镜像 tag（禁 latest）、`no-new-privileges`、日志轮转、app 不发布宿主端口、backup 卷、Caddy/app 网络边界、RUNBOOK/ops 安全关键字与 shebang/可执行位；新增 `tests/test_deploy_docs.py` 静态+行为契约（只在 `OPS_DRY_RUN=1` 或非法参数路径验证，不触 Docker）。④定向验证（未跑全量）：`python -m unittest tests.test_deploy_docs tests.test_backup_cli tests.test_readiness` = `Ran 51 tests, OK (skipped=2)`；`python -m compileall -q tests/test_deploy_docs.py` OK；`bash scripts/verify-phase0.sh` = `PHASE0-STATIC-CHECKS: PASS`；`git diff --check` 无输出。⑤未验证：真实容器停机恢复演练、真实 Docker/Linux/HTTPS、`docker compose run` 退出码透传（本机无 Docker）、ops.sh 非 dry-run 路径。⑥F1–F16 事实不变（F16 仍不提供具名卷删除；RUNBOOK/ops 也不提供）。
@@ -64,11 +64,11 @@
 
 ### 1.1 目标（框架优先）
 
-本项目的目标是搭建**安全、可审查、可扩展、空缺明确的框架**，不是交付可运行的全功能产品。当前代码包含 Phase 0–4B 的服务边界/内部框架，以及 Phase 4C 的**单管理员后台 + API Key 管理 HTTP/UI 接线**（仅白名单管理路由与静态资源）；Phase 4D 的**图片 API transport shell** 已实施并已随 `14ea269` 提交推送（仅三条对外端点、全部 API Key 鉴权、models 空列表、合法生成/编辑固定 `503 upstream_not_configured`，不构成可用图片服务）；Phase 4E 的**管理已有账号**子集已实施并随 `54929ab feat: add safe account management page` 提交推送（`GET /admin/accounts` 分页 + 状态/来源筛选、启用/禁用/删除共 4 条管理路由，管理白名单 13 条，定向验证；无导入/凭据编辑/读取/刷新）；Phase 5A 的**设置持久化运行参数**已实施并随 `d6c67a8 feat: add persistent runtime settings` 提交推送（复用既有 `settings`、固定 8 键、无迁移/无新增 audit action，管理白名单 14 条；持久化不等于已执行）；Phase 5B 的**媒体结果存储/签名读取**已实施并已随 `c83427f feat: add secure media storage and delivery` + `76efaca test: update media router package assertions` 提交推送（切片唯一最终全量 v1.45）：`/v1` 三端点与唯一公开签名媒体读取路由 `GET /media/images/{image_id}` 均已注册，媒体存储/读取已实现，但图片生成/编辑仍固定 `503 upstream_not_configured`（无真实 adapter，无运行时图片产物）；`app/main.py` include `admin_router` + `api_router` + `media_router` 三个 router，`/static` 为唯一静态挂载；账号导入后台入口 4 条管理路由已注册（`GET/POST /admin/accounts/import`、`POST /admin/accounts/import/confirm`、`POST /admin/accounts/import/cancel`，无 GET 预览路由；仍无导入历史/重算/导出），OAuth 回调、health/chat/SSE 仍无路由。依赖受限上游、真实凭据或自动化验证的能力一律保持未实现/占位（见 `COMPLIANCE_BOUNDARIES.md` v2.39）。
+本项目的目标是搭建**安全、可审查、可扩展、空缺明确的框架**，不是交付可运行的全功能产品。当前代码包含 Phase 0–4B 的服务边界/内部框架，以及 Phase 4C 的**单管理员后台 + API Key 管理 HTTP/UI 接线**（仅白名单管理路由与静态资源）；Phase 4D 的**图片 API transport shell** 已实施并已随 `14ea269` 提交推送（仅三条对外端点、全部 API Key 鉴权、models 空列表、合法生成/编辑固定 `503 upstream_not_configured`，不构成可用图片服务）；Phase 4E 的**管理已有账号**子集已实施并随 `54929ab feat: add safe account management page` 提交推送（`GET /admin/accounts` 分页 + 状态/来源筛选、启用/禁用/删除共 4 条管理路由，管理白名单 13 条，定向验证；无导入/凭据编辑/读取/刷新）；Phase 5A 的**设置持久化运行参数**已实施并随 `d6c67a8 feat: add persistent runtime settings` 提交推送（复用既有 `settings`、固定 8 键、无迁移/无新增 audit action，管理白名单 14 条；持久化不等于已执行）；Phase 5B 的**媒体结果存储/签名读取**已实施并已随 `c83427f feat: add secure media storage and delivery` + `76efaca test: update media router package assertions` 提交推送（切片唯一最终全量 v1.45）：`/v1` 三端点与唯一公开签名媒体读取路由 `GET /media/images/{image_id}` 均已注册，媒体存储/读取已实现，但图片生成/编辑仍固定 `503 upstream_not_configured`（无真实 adapter，无运行时图片产物）；`app/main.py` include `admin_router` + `api_router` + `media_router` 三个 router，`/static` 为唯一静态挂载；v1.57 已实施账号导入后台入口 4 条管理路由（管理员主动上传 `POST /admin/accounts/import`、预览页 `GET /admin/accounts/import`、确认 `POST /admin/accounts/import/confirm`、取消 `POST /admin/accounts/import/cancel`，无独立 GET 预览 API 路由；仍无导入历史/重算/导出，无真实凭据读取/解密），OAuth 回调、health/chat/SSE 仍无路由。依赖受限上游、真实凭据或自动化验证的能力一律保持未实现/占位（见 `COMPLIANCE_BOUNDARIES.md` v2.40）。
 
 - 框架内定义（不承诺实现）OpenAI Images 兼容 API 的接口形状与错误语义；
 - 框架内定义（不承诺实现）**轻量单管理员管理面**的页面与鉴权槽位；
-- 以下 §1.2 的 API/媒体/管理面均为**结构槽位**，当前没有任何业务 HTTP 路由，不能视为可用服务。
+- §1.2 的 API/媒体/管理面路由已按当前清单接线，但 `/v1` 仍是无真实 adapter 的 **503 transport shell**，不构成可用生图服务；媒体读取、管理面与账号导入入口仅按已实施范围提供（见 §4.4 与 §11 第 18 条白名单）。
 
 ### 1.2 范围内（In Scope，框架槽位）
 
@@ -79,9 +79,9 @@
 | 管理面 | 单管理员登录、`/admin/accounts`、`/admin/images`、`/admin/settings`；图片下载走管理员会话路径 |
 | 账号 | 账号元数据与状态机、本地文件解析/导入槽位；额度、刷新与重新认证仅为槽位 |
 | 存储 | SQLite（WAL）、私有媒体目录、具名持久卷 |
-| 部署 | Docker Compose 两容器（app + Caddy）、自动 HTTPS、备份与升级回滚流程（部署配置已写，未实跑）；运维步骤与固定包装命令见 `RUNBOOK.md` / `scripts/ops.sh` |
+| 部署 | Docker Compose 两容器（app + Caddy）、自动 HTTPS、备份与升级回滚流程（部署配置、运维步骤与固定包装命令已交付，见 `RUNBOOK.md` / `scripts/ops.sh`；Docker/Caddy/HTTPS 未实跑，属外部验证，见 §4.4） |
 
-> **当前状态（v1.57；当前能力概览）：** 对外 API 仅注册 Phase 4D 的三条路由：`GET /v1/models`（鉴权后返回 `EMPTY_CATALOG` 派生的空列表）、`POST /v1/images/generations`（JSON）、`POST /v1/images/edits`（multipart）；全部 API Key 鉴权，契约错误固定 400、body 超 `Settings.max_body_bytes` 固定 413，合法请求在 transport shell 固定 `503 upstream_not_configured`。因此 `/v1` 仍**不构成可用图片服务**（图片生成/编辑固定 503，无真实 adapter）；媒体结果存储与唯一公开签名读取路由 `GET /media/images/{image_id}` 已实现（Phase 5B）。Phase 4C 的管理面已注册精确白名单：根路径跳转、登录/登出/改密/设置页与 API Key 创建/吊销 + `/static`，`app/main.py` include `admin_router` + `api_router` + `media_router` 三个 router，`/static` 为唯一静态挂载。Phase 4B 的纯内部契约（固定错误规格、头解析、DTO、空目录、Adapter Protocol + `Unconfigured`、签名纯函数、纯同步有界 FIFO）无业务语义变化：适配器仍为未配置占位，队列未接账号调度，头认证桥不是 middleware、签名纯函数不是媒体服务、FIFO 不是 worker。Phase 4E（管理账号页的已有账号子集）已实施：`GET /admin/accounts`（固定页大小 25、状态/来源筛选、掩码展示）与 `POST .../enable`、`.../disable`、`.../delete`（双步确认），管理面共 23 条路由（Phase 5A 新增 `POST /admin/settings/runtime`，Phase 5C 新增 5 条图片库路由，v1.57 新增 4 条账号导入入口路由）；账号导入入口 4 条已接线（上传/预览/确认/取消），仍无导入历史/重算/导出、无凭据编辑/读取、无刷新/额度网络。Phase 5A（设置持久化运行参数）已实施并随 `d6c67a8` 提交推送（持久化不等于已执行）；Phase 5B（媒体结果存储/签名读取）已实施、已随 `c83427f`+`76efaca` 提交推送并完成本切片唯一最终全量（v1.45：`Ran 1014 tests, OK (skipped=72)`，942 个未跳过测试通过）：`0006_images.sql` + `app/media` 安全存储 + 唯一公开签名读取路由；图片库/一次性下载令牌/软删除与批量删除已按 Phase 5C 实施并随 `eb3a814` 提交推送（v1.47 实施；v1.52 为提交前最终验证快照，记录本切片唯一最终全量已通过，见 §13）；真实 adapter 仍无，不生成图片。
+> **当前状态（v1.58；当前能力概览）：** 对外 API 仅注册 Phase 4D 的三条路由：`GET /v1/models`（鉴权后返回 `EMPTY_CATALOG` 派生的空列表）、`POST /v1/images/generations`（JSON）、`POST /v1/images/edits`（multipart）；全部 API Key 鉴权，契约错误固定 400、body 超 `Settings.max_body_bytes` 固定 413，合法请求在 transport shell 固定 `503 upstream_not_configured`。因此 `/v1` 仍**不构成可用图片服务**（图片生成/编辑固定 503，无真实 adapter）；媒体结果存储与唯一公开签名读取路由 `GET /media/images/{image_id}` 已实现（Phase 5B）。Phase 4C 的管理面已注册精确白名单：根路径跳转、登录/登出/改密/设置页与 API Key 创建/吊销 + `/static`，`app/main.py` include `admin_router` + `api_router` + `media_router` 三个 router，`/static` 为唯一静态挂载。Phase 4B 的纯内部契约（固定错误规格、头解析、DTO、空目录、Adapter Protocol + `Unconfigured`、签名纯函数、纯同步有界 FIFO）无业务语义变化：适配器仍为未配置占位，队列未接账号调度，头认证桥不是 middleware、签名纯函数不是媒体服务、FIFO 不是 worker。Phase 4E（管理账号页的已有账号子集）已实施：`GET /admin/accounts`（固定页大小 25、状态/来源筛选、掩码展示）与 `POST .../enable`、`.../disable`、`.../delete`（双步确认），管理面共 23 条路由（Phase 5A 新增 `POST /admin/settings/runtime`，Phase 5C 新增 5 条图片库路由，v1.57 新增 4 条账号导入入口路由）；账号导入入口 4 条已接线（上传/预览/确认/取消），仍无导入历史/重算/导出、无凭据编辑/读取、无刷新/额度网络。Phase 5A（设置持久化运行参数）已实施并随 `d6c67a8` 提交推送（持久化不等于已执行）；Phase 5B（媒体结果存储/签名读取）已实施、已随 `c83427f`+`76efaca` 提交推送并完成本切片唯一最终全量（v1.45：`Ran 1014 tests, OK (skipped=72)`，942 个未跳过测试通过）：`0006_images.sql` + `app/media` 安全存储 + 唯一公开签名读取路由；图片库/一次性下载令牌/软删除与批量删除已按 Phase 5C 实施并随 `eb3a814` 提交推送（v1.47 实施；v1.52 为提交前最终验证快照，记录本切片唯一最终全量已通过，见 §13）；真实 adapter 仍无，不生成图片。
 
 ### 1.3 明确不在范围内（Out of Scope，硬性）
 
@@ -174,41 +174,52 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 | 资源上限 | `MAX_BODY_BYTES` + `RESULT_MAX_BYTES` | compose 显式传入（默认 8388608 = 8 MiB）；`.env.example` 仅为非敏感默认值 |
 | 交互式文档 | 关闭 | 不暴露 schema 文档端点 |
 
-> 仍未定格的是**上游协议细节、请求/结果上限的最终取值、正式镜像 digest**，保留在 §12。
+> 仍未定格的是**上游协议细节与请求/结果上限的最终取值**（保留在 §12）；正式镜像 digest 与 registry 发布属非必要，未纳入待办。
 
 ---
 
 ## 4. 功能清单
 
-> **当前状态（v1.57）：** §4.1 的三个对外端点已按 Phase 4D transport shell 接线（API Key 鉴权 + 固定错误体 + 空 models + 合法请求固定 503）并随 `14ea269` 提交推送，但仍不构成可用图片服务；媒体存储/签名读取已实施并随 `c83427f`+`76efaca` 提交推送（Phase 5B 最终全量见 v1.45），图片库管理、下载令牌、单删与批量软删除已按 Phase 5C 实施（v1.47 实施；v1.52 记录本切片唯一最终全量已通过 `Ran 1088 tests, OK (skipped=80)`，1008 个未跳过通过；v1.51 为最终验证前快照；5C 未实施项仅重算历史、恢复与真实生图）；§4.2 账号页的**已有账号子集**已由 Phase 4E 实施并随 `54929ab` 提交推送（列表/筛选/启用/禁用/删除，共 4 条管理路由，管理白名单 9→13，定向验证），设置持久化运行参数（Phase 5A）已实施并随 `d6c67a8` 提交推送，媒体结果存储/签名读取（Phase 5B）已实施并完成本切片唯一最终全量（v1.45：`Ran 1014 tests, OK (skipped=72)`，942 个未跳过测试通过）；账号导入后台入口 4 条管理路由已接线（上传/预览/确认/取消，白名单 19→23），导入历史/重算/导出与凭据编辑/读取/解密等仍为空。
+> **当前状态（v1.58）：** §4.1 的三个对外端点已按 Phase 4D transport shell 接线（API Key 鉴权 + 固定错误体 + 空 models + 合法请求固定 503）并随 `14ea269` 提交推送，但仍不构成可用图片服务；媒体存储/签名读取已实施并随 `c83427f`+`76efaca` 提交推送（Phase 5B 最终全量见 v1.45），图片库管理、下载令牌、单删与批量软删除已按 Phase 5C 实施（v1.47 实施；v1.52 记录本切片唯一最终全量已通过 `Ran 1088 tests, OK (skipped=80)`，1008 个未跳过通过；v1.51 为最终验证前快照；5C 未实施项仅重算历史、恢复与真实生图）；§4.2 账号页的**已有账号子集**已由 Phase 4E 实施并随 `54929ab` 提交推送（列表/筛选/启用/禁用/删除，共 4 条管理路由，管理白名单 9→13，定向验证），设置持久化运行参数（Phase 5A）已实施并随 `d6c67a8` 提交推送，媒体结果存储/签名读取（Phase 5B）已实施并完成本切片唯一最终全量（v1.45：`Ran 1014 tests, OK (skipped=72)`，942 个未跳过测试通过）；账号导入后台入口 4 条管理路由已接线（上传/预览/确认/取消，白名单 19→23）。当前未完成事项只按 §4.4 四类口径记录：导入历史/重算/导出与凭据编辑/读取/解密归“非必要、未纳入待办”，不是待开发功能。
 
 ### 4.1 API
 
 - 文生图（JSON）与图片编辑（multipart）；
 - 鉴权：`Authorization: Bearer <key>` 或 `x-api-key: <key>`；
 - 响应支持 `b64_json` 与短时效签名 URL 两种形式：显式 `b64_json` 返回 base64，显式 `url` 返回签名 URL；未指定时按模型目录声明的默认格式处理（Phase 0 定格，建议默认 `url`）；
-- 队列满/过载回压（`429` + `Retry-After`）；当前内部规格仅有 `queue_full` 携带 `retry_after`：缺省固定 1 秒，可安全配置 1..3600（非法值回退 1）；无 HTTP 路由，故不构成对外承诺；
+- 队列满/过载回压（`429` + `Retry-After`）；当前内部规格仅有 `queue_full` 携带 `retry_after`：缺省固定 1 秒，可安全配置 1..3600（非法值回退 1）；三条 `/v1` 端点已注册但队列未接账号调度，故不构成对外承诺；
 - 统一 OpenAI 风格错误体。
 
 ### 4.2 管理面
 
 - 单管理员登录（会话 Cookie + CSRF），登出；
-- 账号页：指标卡、筛选、分页表、批量操作、导入弹窗（本地文件 + OAuth）、简洁进度；
-- 图片库：预览、下载、单删/批删、按 `state`/`format` 筛选 + `page` 分页（默认只 `active`；**时间范围筛选与保留状态筛选均未实现**）；
-- 设置页：并发、队列、保留策略、API Key、模型别名。
+- 账号页：指标卡、筛选、分页表、批量操作、导入弹窗（本地文件 + OAuth）、简洁进度；（当前已实现：账号列表/筛选/启用/禁用/删除 + 导入入口独立页面（上传→预览→确认/取消，仅本地文件一种）；OAuth 导入、批量操作、指标卡为未实现槽位，非必要、未纳入待办）
+- 图片库：预览、下载、单删/批删、按 `state`/`format` 筛选 + `page` 分页（默认只 `active`；**时间范围筛选与保留状态筛选未实现，属非必要、未纳入待办**）；
+- 设置页：并发、队列、保留策略、API Key、模型别名。（当前已实现：固定 8 键运行参数与 API Key 管理；模型别名与其余设置项为未实现槽位，非必要、未纳入待办）
 
-### 4.3 后台任务（低频，均为框架槽位，当前未实现）
+### 4.3 后台任务（低频；当前无定时后台任务）
 
-- 过期图片清理；
-- 账号额度/状态刷新与轮换；
-- 导入临时文件 TTL 清理（当前已实现的是“启动 + 每次暂存前”被动清理；定时后台任务仍未实现）；
-- SQLite 备份（迁移前与定期）。
+> 当前不引入调度器/线程/async/broker，清理只在启动与写入/暂存前被动执行；定时调度属非必要，不纳入待办。
+
+- 过期图片/媒体清理：**已实现**为 bootstrap 迁移后一次 + 每次新增媒体结果写入前（无定时调度，且不纳入待办）；
+- 账号额度/状态刷新与轮换：依赖真实上游与真实凭据，**边界内不实现**（F8/F14）；
+- 导入临时文件 TTL 清理：**已实现**为启动一次 + 每次暂存前（TTL 1 小时）；定时调度同样不纳入待办；
+- SQLite 备份：**已实现**为按需维护命令 `python -m app.backup {create|verify|restore}`（配 `scripts/ops.sh` 与 `RUNBOOK.md`）；迁移前快照是 RUNBOOK 手工停机步骤（§10.3 不在 bootstrap 自动备份），定时/自动保留份数不纳入待办。
+
+### 4.4 框架收尾与未完成功能（v1.58 当前清单）
+
+> 当前目标是以“安全、可审查、可部署的框架”为准，不交付全功能产品。以下四类是未完成事项的**唯一**当前口径，不构成新的实施路线。
+
+1. **必要开发：无。** 不存在会阻断启动/readiness、既定用户流程、认证与数据完整性或既定验收的代码缺口。
+2. **外部验证（不等于功能未完成）**：GitHub CI 首次远端运行；Docker/Debian/POSIX 实机（权限位、`O_NOFOLLOW`、真实符号链接）与真实 arm64；Caddy/HTTPS 与真实浏览器；FastAPI/httpx 的 HTTP/TestClient 流程（本机缺依赖时用例如实 skip）；`cryptography` 的真实 AES-GCM 运行时流程；停机快照/升级/恢复的真实演练。这些都是在目标环境验证既有实现，不新增功能。
+3. **明确边界内不实现（引用 F1–F16）**：真实上游 adapter（F8）、真实凭据读取（F1）、浏览器自动化（F5）、验证码/MFA（F3/F4）、OAuth 真实 token exchange（F7）、网络规避（F6）、命名卷删除（F16）等；条目、原因与占位状态一律以 `COMPLIANCE_BOUNDARIES.md` F1–F16 为准，不写替代方案。当前生成/编辑在无真实 adapter 时固定 `503 upstream_not_configured`，绝不伪造图片。
+4. **非必要/未纳入待办（只列类别与原则）**：导入历史/重算/导出；凭据编辑/读取/解密；图片恢复/缩略图/时间范围筛选；定时清理调度、云或远程备份、自动保留份数；registry 发布与镜像 digest 管理；CI 文案或 action SHA 优化。原则：不阻塞启动、既定用户流程或验收，故不做，也不承诺时点。
 
 ---
 
 ## 5. API 契约
 
-> **当前状态（v1.37）：** 本章为**接口规范 + Phase 4D transport shell（已随 `14ea269` 提交推送）**；`/v1/models` 返回 `EMPTY_CATALOG` 派生的显式空列表（仍需鉴权），图片生成/编辑在完成鉴权与 DTO 安全校验后固定 `503 upstream_not_configured`；媒体签名读取仍**未实现**。transport shell **不构成可用图片服务**，媒体读取不在该切片内。
+> **当前状态（v1.58）：** 本章为**接口规范 + Phase 4D transport shell（已随 `14ea269` 提交推送）**；`/v1/models` 返回 `EMPTY_CATALOG` 派生的显式空列表（仍需鉴权），图片生成/编辑在完成鉴权与 DTO 安全校验后固定 `503 upstream_not_configured`（无真实 adapter，绝不伪造图片）；媒体签名读取已由 Phase 5B 实施（`GET /media/images/{image_id}`，不属 `/v1` 路径，见 §5.7/§12）。transport shell **不构成可用图片服务**。
 
 所有 `/v1/*` 端点均要求鉴权，未通过返回 `401` + OpenAI 风格错误体。API 操作端点仅三个：`GET /v1/models`、`POST /v1/images/generations`、`POST /v1/images/edits`。
 
@@ -321,10 +332,10 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 | 缺少/错误凭据 | 401 | `authentication_error` |
 | 参数非法（含 >16 图、非法 mask、`stream=true`） | 400 | `invalid_request_error` |
 | 模型未映射 | 400 | 指明可用模型别名 |
-| 队列满 | 429 | 历史建议（未生效）：带 `Retry-After`。当前内部 `ErrorSpec` 缺省固定 1 秒，`queue_full` 可安全配置 1..3600；无 HTTP 路由，不构成对外承诺 |
+| 队列满 | 429 | 历史建议（未生效）：带 `Retry-After`。当前内部 `ErrorSpec` 缺省固定 1 秒，`queue_full` 可安全配置 1..3600；队列未接账号调度，不构成对外承诺 |
 | 磁盘水位低于阈值 | 429 或 507 | 明确"磁盘空间不足"语义，**不**删除永久图片 |
 | 请求体或单任务结果超过上限 | 413 或 400 | 明确错误信息；若客户端允许 `url` 则仅交付签名 URL，不无界缓冲结果 |
-| 无可用账号 | 503 | 槽位定义（未生效）：附 `Retry-After`；当前内部规格只有 `queue_full` 携带 `retry_after`，且无 HTTP 路由 |
+| 无可用账号 | 503 | 槽位定义（未生效）：附 `Retry-After`；当前内部规格只有 `queue_full` 携带 `retry_after`，且队列未接账号调度 |
 | 上游 adapter 未配置 | 503 | Phase 4D（已实施 transport shell）：鉴权与 DTO 安全校验后固定 `upstream_not_configured`；不触上游、不输出假图 |
 | 上游失败 | 502/504 | 不泄露上游凭据与内部堆栈 |
 
@@ -353,7 +364,7 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 
 ### 6.2 页面与信息架构
 
-**当前状态（v1.53）：** Phase 4C 已实现登录/登出/改密、设置页 API Key 安全 view 与创建/吊销，以及根路径安全跳转；`/admin/images` 已由 Phase 5C 实施（列表/会话预览/一次性下载令牌/单删与批量软删除，v1.47 实施；v1.52 记录本切片唯一最终全量已通过，v1.51 为最终验证前快照）；`/admin/accounts` 的已有账号管理子集已由 v1.31 批准、v1.36 实施、v1.37 复审局部一致性修复，并已随 `54929ab` 提交推送；设置页其余项（导入等）仍为未实现槽位。设置持久化运行参数（Phase 5A）已实施并随 `d6c67a8` 提交推送；媒体结果存储/签名读取（Phase 5B）已实施并随 `c83427f`+`76efaca` 提交推送；Phase 5C 未实施项仅重算历史、恢复与真实生图。视觉遵循 `design.md`（`#1e40af` 主蓝、`#f8fafc` 画布、白卡 + 1px 描边 + 12px 圆角、焦点环带 offset、动效 ≤200ms）。复用上游账号页的**信息架构**，但实现为服务端模板 + 原生 JS，不引入前端框架。界面只保留必要文字，不加解释性段落。
+**当前状态（v1.58）：** Phase 4C 已实现登录/登出/改密、设置页 API Key 安全 view 与创建/吊销，以及根路径安全跳转；`/admin/images` 已由 Phase 5C 实施（列表/会话预览/一次性下载令牌/单删与批量软删除，v1.47 实施；v1.52 记录本切片唯一最终全量已通过，v1.51 为最终验证前快照）；`/admin/accounts` 的已有账号管理子集已由 v1.31 批准、v1.36 实施、v1.37 复审局部一致性修复，并已随 `54929ab` 提交推送；设置页其余项（模型别名等）仍为未实现槽位（非必要，未纳入待办）；账号导入入口 4 条管理路由已于 v1.57 接线。设置持久化运行参数（Phase 5A）已实施并随 `d6c67a8` 提交推送；媒体结果存储/签名读取（Phase 5B）已实施并随 `c83427f`+`76efaca` 提交推送；Phase 5C 未实施项仅重算历史、恢复与真实生图。视觉遵循 `design.md`（`#1e40af` 主蓝、`#f8fafc` 画布、白卡 + 1px 描边 + 12px 圆角、焦点环带 offset、动效 ≤200ms）。复用上游账号页的**信息架构**，但实现为服务端模板 + 原生 JS，不引入前端框架。界面只保留必要文字，不加解释性段落。
 
 **`/admin/accounts`**
 
@@ -543,7 +554,7 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 | 全局并发 | 1–4，设置页可调，默认值见 §12 |
 | 账号并发 | **固定 1**，同一账号不并行 |
 | 队列 | 进程内**小内存 FIFO**，容量与最大等待（队列超时）可配 |
-| 满载 | 立即 `429` + `Retry-After`（内部规格：`queue_full` 缺省 1 秒、可配置 1..3600；无 HTTP 路由，非对外承诺），不无限排队 |
+| 满载 | 立即 `429` + `Retry-After`（内部规格：`queue_full` 缺省 1 秒、可配置 1..3600；队列未接账号调度，非对外承诺），不无限排队 |
 | 请求体/结果上限 | Caddy 与 app 各自强制请求体上限且保持一致；单任务结果/响应字节上限在 Phase 0 定格，超限返回明确错误 |
 | 内存 | app 与 Caddy 均设可配置内存限制；base64 会膨胀内存，禁止无界缓冲 |
 | 超时 | 单任务超时后取消并释放账号槽位，返回 `504` |
@@ -585,7 +596,7 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 
 ## 10. 部署（Docker Compose）
 
-**当前状态（v1.25）：** 本章为部署框架规范；本机未构建/运行 Docker，Caddy 未实跑；不构成已交付的部署能力。
+**当前状态（v1.58）：** 本章为部署框架规范；`compose.yaml`/`Dockerfile`/`Caddyfile`/`RUNBOOK.md`/`scripts/ops.sh`/离线备份命令与 CI 非发布 multiarch 门禁均已交付；本机未构建/运行 Docker，Caddy 未实跑 —— Docker/Debian/HTTPS/真实 arm64 属**外部验证**（§4.4），不是未完成功能。
 
 ### 10.1 组成
 
@@ -624,10 +635,10 @@ Caddy ──► edge 网络（公网入站/ACME 出站） + internal 网络（�
 1. 以最小 init/entrypoint 步骤确保目录结构、卷目录创建与属主/权限初始化（`$DATA_DIR` 根与各一级目录 `0750` + app UID:GID；入口脚本 `umask 077`，**不对媒体等大卷做递归 `chown -R`**），并把密钥目录内**所有既有文件**的属主/模式**归一化**为 §9 的唯一规则（`0400`+属主 app 运行 UID；组与其他用户不可读），**只改元数据、绝不修改密钥内容**；随后 app 丢弃权限、以非 root 用户运行；
 2. 若密钥文件不存在则幂等生成（主密钥、签名密钥）；无论新建还是既有，bootstrap 都会按 §9 规则**再校验长度与权限**，任一不合规立即阻止启动；
 3. 打开/创建 SQLite，设置 WAL；
-4. 执行迁移（若需迁移：**先自动备份**到备份卷，保留最近 K 份）；
+4. 执行迁移（迁移前备份**不在 bootstrap 内自动执行**：按 `RUNBOOK.md` §2/§4 由操作者在停机静止点手工执行 `sh scripts/ops.sh backup-create`，见 §10.4）；
 5. 初始化管理员（不存在时生成并写入初始化文件）；
 6. 写入默认设置（仅缺失项）；
-7. 启动调度器与清理任务（槽位；当前未实现）。
+7. 启动调度器与清理任务：**不实现定时调度**（媒体/暂存清理在启动一次 + 每次写入/暂存前被动执行，见 §4.3）；
 
 ### 10.4 升级流程（顺序固定：先停写 → 再快照 → 后换镜像）
 
@@ -688,14 +699,14 @@ Phase 4C（v1.28 最终验证快照，v1.29/v1.30 沿用）新增 forward-only `
 以下项目只用于定义接口/错误/适配器槽位与占位，**不构成实现承诺**，也不为受限能力定义其他实现路径；未核实项保持空缺，不以猜测填充：
 
 1. **上游网页图片协议（只定义槽位）**：adapter 槽位、固定错误映射与模型目录字段；上游为非公开、未受支持接口，**可能随时变动，本文档不承诺其永久稳定**。框架**不实现**真实请求，也不填写具体请求形状、鉴权头或挑战参数。模型目录默认 `response_format` 仅为槽位定义，绝不虚构上游默认。
-2. **multipart 兼容语义与公开请求体上限（仅结构解析已实施）**：内部 DTO 已定格 prompt ≤4000 字符、单个 bytes 输入 1..8 MiB、编辑图结构性 ≤16（`app/images/models.py`）；`app/api/multipart.py` 已实施**受限内存结构解析**（boundary、总 body、重复 `image`、`mask`），但 **MIME 类型白名单取值、真实图片解码、`mask` 尺寸/透明度要求、通用 OpenAI 完全兼容语义、Caddy 与 app 一致的总请求体上限，以及单任务结果/响应字节上限仍未实现/未定格**（base64 会膨胀内存，必须定格上限），不构成服务。
-3. **签名 URL 与媒体交付（v1.43 已实施；服务方法 + 唯一签名读取路由）**：签名纯函数已在 `app/images/signing.py` 实现（HMAC-SHA256、严格输入校验、到期上界、受限媒体路径语法、恒时比较、先验签再判到期）；签名 URL 默认 TTL **600 秒**、上限 **3600 秒**已定格，媒体读取路由、DB 媒体记录、storage/文件读写与对外签名读取已实施；真实 adapter 仍未配置，故无运行时产物；必填 `public_base_url`（须与 Caddy 域名/TLS 一致，不得从 `Host` 头推导）与真实图片解码仍未定格。
+2. **multipart 兼容语义与结果上限语义（结构解析与两道上限已实施）**：内部 DTO 已定格 prompt ≤4000 字符、单个 bytes 输入 1..8 MiB、编辑图结构性 ≤16（`app/images/models.py`）；`app/api/multipart.py` 已实施**受限内存结构解析**（boundary、总 body、重复 `image`、`mask`），总请求体上限由 `MAX_BODY_BYTES` 强制（超限固定 413），媒体结果字节上限已由 `RESULT_MAX_BYTES` 强制；**未定的是 MIME 类型白名单取值、真实图片解码、`mask` 尺寸/透明度要求、通用 OpenAI 完全兼容语义，以及真实上游单任务结果/响应字节上限**（base64 会膨胀内存），不构成服务。
+3. **签名 URL 与媒体交付（v1.43 已实施；服务方法 + 唯一签名读取路由）**：签名纯函数已在 `app/images/signing.py` 实现（HMAC-SHA256、严格输入校验、到期上界、受限媒体路径语法、恒时比较、先验签再判到期）；签名 URL 默认 TTL **600 秒**、上限 **3600 秒**已定格，媒体读取路由、DB 媒体记录、storage/文件读写与对外签名读取已实施；真实 adapter 仍未配置，故无运行时产物；`PUBLIC_BASE_URL` 已由 `app/config.py` 强制校验（必须为显式 HTTPS origin，无 userinfo/query/fragment，不从 `Host` 头推导），其与 Caddy 域名/TLS 的对应关系属部署时外部验收；该节未定的只剩真实图片解码。
 4. **队列**：Phase 4D transport shell 已实施；Phase 5A（已实施并随 `d6c67a8` 提交推送）把全局并发 **1**（1..4）、容量 **10**（1..10000）、最大等待 **300 秒**（1..86400）、`Retry-After` **5 秒**（1..3600）作为固定白名单持久化到 `settings`；未接账号调度前不得声称实际执行。内部 `ErrorSpec` 仍保留 `queue_full` 可安全配置 1..3600。
-5. **保留策略、备份与水位**：图片结果默认留存 **30 天**（新图 `expires_at = created_at + 30 天`）；磁盘拒绝阈值已定格为可用空间低于总容量 `10%` **或** 低于 `1 GiB`（可配范围 0.01..0.99 / 1048576..1099511627776，默认 0.10 / 1073741824），已按 Phase 5B 实现（水位/清理/保留；无定时后台任务）；到期清理时机已定格为启动一次 + 每次新增媒体结果写入前（**无定时后台任务**）；备份保留份数（K），以及同一升级快照的 DB + 媒体 + manifest 组成与恢复校验仍待定格。
+5. **保留策略、备份与水位**：图片结果默认留存 **30 天**（新图 `expires_at = created_at + 30 天`）；磁盘拒绝阈值已定格为可用空间低于总容量 `10%` **或** 低于 `1 GiB`（可配范围 0.01..0.99 / 1048576..1099511627776，默认 0.10 / 1073741824），已按 Phase 5B 实现（水位/清理/保留；无定时后台任务）；到期清理时机已定格为启动一次 + 每次新增媒体结果写入前（**无定时后台任务**）；备份/校验/恢复已由 `python -m app.backup` 实现（快照 = SQLite 一致性副本 + 媒体（排除 `media/tmp`）+ 固定 manifest，`verify` 复核；`restore` 只在停机维护态且强制 `--confirm`），不再列为待核实；**定时/自动保留份数（K）、云或远程备份属非必要，未纳入待办**。
 6. **导入**：默认单文件大小、单次条数上限；候选提取器的最大容器遍历深度与最大候选数上限**已于 v1.9 定格（8 MiB / 4 层 / 1000 候选）**，imports 目录总容量**已于 v1.10 定格 32 MiB（只允许调小）**；`txt token` 行的确切格式已定为“每行一个非空凭据字符串：**忽略空行、行首尾空白会 trim，内部空白令 token 无效**”（空行只计入 skipped，不产生候选）；`Session JSON` / `Codex JSON` 的确切 schema、JWT 中 `sub` 缺失时的降级路径仍待核实（当前缺 `sub` 即降级为“无 sub 身份”，不影响导入）。
 7. **OAuth（仅槽位）**：只接受官方允许的 OAuth/PKCE `client_id` 与 `redirect_uri`；官方参数不可配置时固定禁用（`oauth_disabled`），不伪造/猜测参数。**v1.11 只落地本地校验骨架（start/complete、0003 表、启动 purge），没有真实端点调用/token 兑换/账号写入；该能力在框架中保持未实现/占位，本文不提供其他实现路径，也不承诺实现时点。**
 8. **额度/恢复时间**：字段来源与计算方式、时区与精度。
-9. **部署**：镜像仓库名与最终固定 tag/digest、CI 平台与 multiarch 构建方式、域名与 TLS 配置的注入方式（由部署者提供，不入库）；app/Caddy 内存限制、Docker 日志轮转 `max-size`/`max-file` 默认值；必填 `public_base_url` 与 Caddy 域名/TLS 的一致性。
+9. **部署**：域名与 TLS 配置的注入方式（由部署者提供，不入库）；app/Caddy 内存限制（默认 `1g` / `128m`）与 Docker 日志轮转（默认 `max-size=10m` / `max-file=3`）已定档（见 `compose.yaml`）。CI 平台与 multiarch 构建方式已定档（GitHub Actions；`linux/amd64,linux/arm64`；`push: false` 非发布验证，见 `RUNBOOK.md` §7）；`PUBLIC_BASE_URL` 已有显式 HTTPS 配置校验，其与 Caddy 域名/TLS 的对应关系属外部验收（见第 3 项）；**镜像仓库名/digest 与 registry 发布属非必要，未纳入待办**。
 10. **管理员初始化**：Phase 4C 已实施（v1.28 事实）“密钥卷内固定初始化文件（`0400` + app UID，日志只记路径）+ 首登强制改密并删除文件、DB 只存 verifier、不提供恢复/替代路径”；仍待核实的只是部署文档中的具体表述。
 11. **上游非公开接口的法律/条款合规**：上线前由 Master 确认。
 12. **密钥卷运维**：`chatgpt2api_secrets` 的首启生成、管理员提供文件时的权限校验（entrypoint 归一化属主/模式至 0400+app UID 且不改内容，bootstrap 启动时再校验长度/权限），以及 app 容器重建后历史密文仍可解密的验收命令。
@@ -731,9 +742,9 @@ Phase 4C（v1.28 最终验证快照，v1.29/v1.30 沿用）新增 forward-only `
 - 状态机冻结边：active→quota_exhausted/pending_manual_oauth/disabled/error；quota_exhausted→active/pending_manual_oauth/disabled/error；pending_manual_oauth→active/disabled/error；error→active/quota_exhausted/pending_manual_oauth/disabled；disabled→active；同态 no-op（无写入/无审计），非法迁移不写。
 - 审计：actor 仅 `admin/system`，action 仅 `account.create` / `account.credentials.update` / `account.status.change` / `account.refresh.apply` / `account.refresh.request` / `account.delete`，`target_ref` 仅本地 32 hex UUID，`ip` 可选 ≤45；严禁 email/token/hash/cipher/nonce/请求体/自由错误原因入库。
 - **验收（本机已执行）**：DB 中无明文凭据（假密码器边界 + 全库文件扫描）、跨账号/跨字段 AAD 失败（假密码器）、禁用/启用与全部合法/非法状态迁移、去重优先级与 email 规范化、JWT sub 不可由候选提供/覆盖、嵌套 SAVEPOINT 回滚不影响外层、IntegrityError 安全映射、`PRAGMA foreign_keys=ON` 断言、`id` NOT NULL、`sealed_digest` 子密钥语义、bootstrap 后端缺失 fail-fast（patch）、手动刷新零网络且仅审计、删除后 secret 级联删除而 audit 保留、审计白名单、`app/accounts` 无 HTTP/网络 import。**真实 AES-256-GCM 往返与跨 AAD/跨 key_version 用例已编写但因本机缺 `cryptography` 跳过**，未声称已实测（见 memory）。
-- **未实施（保持占位，不承诺路线）**：导入的 HTTP/API/admin 路由与上传 UI、显式“更新已有凭据”、OAuth 的 token 兑换/账号写入/HTTP 路由（v1.11 只落地安全骨架）、上游网络调用、图片/队列；本阶段不新增任何 API/admin 路由（Phase 2 解析/暂存/预览/整批确认已在 v1.9 补齐，并在 v1.10 按独立审查修复暂存总容量/清理时机/确认令牌绑定/异常清理；Phase 3 OAuth 安全骨架见下）。
+- **未实施（保持占位，不承诺路线）**：显式“更新已有凭据”、OAuth 的 token 兑换/账号写入/HTTP 路由（v1.11 只落地安全骨架）、上游网络调用、图片/队列；本阶段不新增任何 API/admin 路由（Phase 2 解析/暂存/预览/整批确认已在 v1.9 补齐，并在 v1.10 按独立审查修复暂存总容量/清理时机/确认令牌绑定/异常清理；Phase 3 OAuth 安全骨架见下）。导入的 HTTP/admin 路由与上传入口已于 v1.57 实施（4 条管理路由，见 §4.4）。
 
-### Phase 2 — 导入（本地文件）（v1.10：解析/暂存/预览/整批确认已实施）
+### Phase 2 — 导入（本地文件）（v1.10：解析/暂存/预览/整批确认已实施；v1.57：后台入口 4 条管理路由已接线）
 
 - **已实施（v1.9 + v1.10 安全/生命周期修复）**：
   - 修正上限定格：单文件 ≤8 MiB、封套 ≤4 层、候选 ≤1000，超限硬错误（不截断）；**v1.10 新增 imports 目录总容量硬上限 32 MiB（只允许调小）**；
@@ -746,7 +757,7 @@ Phase 4C（v1.28 最终验证快照，v1.29/v1.30 沿用）新增 forward-only `
   - `app/bootstrap.py`：迁移完成后接入一次 `LocalImportStaging(paths.media_tmp_dir).purge()`，失败 fail-fast 阻止启动；
   - `app/imports/service.py`：`prepare_bytes` / `prepare_staged` / `confirm` / `confirm_staged` / `cancel_staged`；HMAC 绑定 + 确认令牌；**确认/取消必须显式传入 `confirmation_token`**，恒定时间比较三方 token；已验证的暂存确认**在 DB 写入前**删暂存，删除失败不写库；上游返回形状不符契约时固定 `commit_contract_error` 且**不误称未写入**；预览/确认异常固定为 `preview_failed`/`commit_failed` 等安全码；**无状态、无 import_sessions、无 HTTP 路由、无网络**；
   - 验收（已在本机 fake-data 执行）：解析/预览/确认全链路；DB 重复与批内重复优先级；`selected_indexes` 合法性与全批回滚（竞争重复、第二条写异常、加密异常）；token/binding/候选篡改拒绝；无/错 token 不删文件、正确 token 先删暂存再入库、删失败不写库；暂存总量/TTL read 删除/BaseException 清理/启动 purge；公开 repr/异常/日志/DB 文件无敏感明文；无 HTTP/网络 import；
-- **框架槽位（当前未实现，不构成交付承诺）**：上传 UI/管理面与 API 路由、设置项里的上限可配、**定时清理调度**（当前仅启动 + 每次暂存前）、**显式“更新已有凭据”**（需二次确认）、批次内 `pending_manual_oauth` 等后续状态流转。
+- **框架槽位（当前未实现，不构成交付承诺）**：设置项里的上限可配、**定时清理调度**（当前仅启动 + 每次暂存前；非必要，不纳入待办）、**显式“更新已有凭据”**（需二次确认）、批次内 `pending_manual_oauth` 等后续状态流转。（上传 UI/管理面/API 路由已于 v1.57 实施，见 §4.4。）
 
 ### Phase 3 — OAuth 本地骨架与授权状态异常标记（v1.11：安全骨架已实施）
 
@@ -950,7 +961,7 @@ Phase 4C（v1.28 最终验证快照，v1.29/v1.30 沿用）新增 forward-only `
 - 不做：`/admin/images` 图片库管理（预览/下载/单删/批删、重算历史）与下载令牌/批量删除已在 Phase 5C（v1.47）实施；**未做**“重算历史”与批量恢复；无假图、无真实上游 adapter、无账号调度；`public_base_url` 取值仍待定格。
 - 验收：仅新增 `0006_images.sql` 且不改旧迁移/`audit_log.action`；`format`/魔数/大小限制拒绝非法输入；账号删除后图片行仍存在且 `account_id` 为 NULL；软删除后立即删文件；过期/未签名/篡改/超 TTL/已删除的读取统一 404，响应 MIME 仅三种且带 `nosniff`/`no-store`；磁盘阈值命中时拒绝新图且不删永久/未过期图；bootstrap 与写入前清理均不触碰永久/未过期图。
 - 测试：本切片跨迁移/bootstrap/公开媒体路由/共享设置边界，**唯一一次最终全量已在 v1.45 完成**（见上）；此后 Phase 5B 局部修复只跑定向。Phase 5C 跨迁移 + bootstrap 清理令牌 + 公开/管理路由，其**唯一一次最终全量**已在 v1.52 完成并通过（`Ran 1088 tests, OK (skipped=80)`，1008 个未跳过通过；首次全量仅因 4 个迁移版本期望遗漏失败，已修 `tests/test_api_keys_migration.py`+`tests/test_readiness.py` 并完成复验），此后只跑定向。
-- 后续接手：Phase 5B 已随 `c83427f`+`76efaca` 提交推送（HEAD 与 `origin/main` 一致）；图片库管理/下载令牌/单删与批量软删除已按 Phase 5C 实施（v1.47 实施、v1.52 记录本切片唯一最终全量已通过；未实施项仅重算历史、恢复与真实生图，精确范围见下）；Phase 5C 已随 `eb3a814` 提交推送（HEAD=origin/main）；下一步停下供 Master 压缩上下文；真实 adapter 仍无；未验证项按上条保留；无替代/人工/重评路线。
+- 后续接手：Phase 5B 已随 `c83427f`+`76efaca` 提交推送（HEAD 与 `origin/main` 一致）；图片库管理/下载令牌/单删与批量软删除已按 Phase 5C 实施（v1.47 实施、v1.52 记录本切片唯一最终全量已通过；未实施项仅重算历史、恢复与真实生图，精确范围见下）；Phase 5C 已随 `eb3a814` 提交推送（HEAD=origin/main）；本阶段框架功能已收尾，**必要开发为无**，等待 Master 指定（未完成分类见 §4.4）；真实 adapter 仍无；外部验证项按 §4.4 保留；无替代/人工/重评路线。
 
 ### Phase 5 — 图片留存与管理面图片库（框架规范/占位规划；Phase 5B 已实施、随 `c83427f`+`76efaca` 提交并完成切片唯一最终全量（v1.45），Phase 5C 图片库/下载令牌/单删与批量软删除已实施（v1.47 实施、v1.52 记录切片唯一最终全量已通过））
 
@@ -976,19 +987,19 @@ Phase 4C（v1.28 最终验证快照，v1.29/v1.30 沿用）新增 forward-only `
 - 测试：开发默认只跑定向；本切片跨迁移 + bootstrap 清理令牌 + 公开/管理路由，**唯一一次最终全量**已在 v1.52 完成并通过（`Ran 1088 tests, OK (skipped=80)`，1008 个未跳过通过；首次全量仅因 4 个迁移版本期望遗漏失败，仅修 `tests/test_api_keys_migration.py`+`tests/test_readiness.py` 后定向 `Ran 55 tests, OK (skipped=2)` 并完成同一切片复验）；此后局部修复只跑定向。
 - 验收：`0007` 只新增令牌表且不改旧迁移/`audit_log.action`；列表无 account id/path/hash/token，默认筛选不泄露 deleted；raw token 不落 DB/HTML/日志且只经一次 `303 Location`；过期/重复使用/已删除/缺失统一 404（例外：已认证且 `must_change` 的会话预览分支 `303 /admin/password`），content 带 `no-store`/`nosniff`/`no-referrer`；无会话预览被拒、下载必须带已发一次性令牌；软删除后文件立即消失且 `deleted_at` 写入；批量最多 100 项、ID 严格 32hex、任一非法整批不删；不新增 public media 路径、三种凭据互不代偿。
 
-### Phase 6 — 管理面其余页面与部署（框架规范/占位规划）
+### Phase 6 — 管理面其余页面与部署（框架功能已收尾；仅外部验收）
 
-> 本阶段只定义页面/部署槽位与验收口径，**不构成生产部署承诺**；其中登录/会话/CSRF 与设置页 API Key 管理已由 Phase 4C 实施（仅管理白名单 + 静态资源），账号页的**已有账号管理子集**已由 v1.31 批准为 Phase 4E 并于 v1.36 实施（列表/筛选/启用/禁用/删除，定向验证）；本阶段其余部分（导入、图片库、其余设置项、部署）仍未实现。
+> 本阶段只定义页面/部署槽位与验收口径，**不构成生产部署承诺**；其中登录/会话/CSRF 与设置页 API Key 管理已由 Phase 4C 实施，账号页已由 Phase 4E（列表/筛选/启用/禁用/删除）与 v1.57（导入入口 4 条）实施，图片库已由 Phase 5C 实施，Compose/Caddy/`RUNBOOK.md`/离线备份/CI 非发布 multiarch 已落地。**本阶段框架功能已收尾；无待开发项，仅余外部验收（见 §4.4），不新增实施路线。**
 
 - 登录/会话/CSRF、`/admin/accounts`（指标卡/筛选/分页/批量/导入弹窗/进度）、`/admin/settings`；按 `design.md` 落地样式与焦点/减少动效处理；
-- Compose 两服务 + 具名卷 + 固定 digest/tag + multiarch CI + 首启幂等 + 迁移前备份 + 升级/回滚文档；
+- Compose 两服务 + 具名卷 + 固定 tag + multiarch CI（`push: false` 非发布验证）+ 首启幂等 + 停机静止点快照（`RUNBOOK.md` §2/§4 手工步骤，bootstrap 不自动备份）+ 升级/回滚文档；
 - **验收**：CSRF 缺失被拒；指标卡与批量操作正确；`docker compose down`（**不带 `-v`**）→ `up -d` 后 DB/媒体/配置/密钥/证书仍在；`stop` → **同一静止点快照** → 换镜像 → `up` 后数据仍在（快照必须发生在 app 停止之后）；重建 app 容器后历史密文仍可解密且密钥文件权限仍为 §9 唯一规则（`0400`+属主 app 运行 UID；同一密钥卷；组与其他用户不可读）；升级快照含 SQLite + 媒体 + manifest 且可读取；Caddy 与 app 请求体上限一致；日志轮转与内存限制生效；`down -v` / `volume prune` 未被文档或脚本使用。
 
-### Phase 7 — 收尾（框架一致性核对）
+### Phase 7 — 收尾（框架一致性核对：框架功能已收尾；仅外部验收）
 
 - 框架一致性：文档间版本/互链一致，`COMPLIANCE_BOUNDARIES.md` 清单与计划、memory 不冲突；
 - 安全不变式逐条自查（§9 / §14.1），确认无新增真实凭据、验证自动化或绕过路径；
-- **验收口径**：§9 每条不变式有对应的静态检查记录；占位状态与 `COMPLIANCE_BOUNDARIES.md` v2.21 一致；Phase 4B 模块与其“无路由/无网络/无凭据/无假图”边界已按 v1.24/v1.28 核对。**不包含**生产部署、真实上游验证或备份/恢复演练，也不承诺这些能力存在。
+- **验收口径**：§9 每条不变式有对应的静态检查记录；占位状态与 `COMPLIANCE_BOUNDARIES.md` v2.40 一致；Phase 4B 模块与其“无路由/无网络/无凭据/无假图”边界已按 v1.24/v1.28 核对。**本阶段无待开发项：框架必要功能已收尾，仅余外部验收（§4.4）；不包含**生产部署、真实上游验证或备份/恢复演练，也不承诺这些能力存在。
 
 ---
 
@@ -1017,7 +1028,7 @@ Phase 4C（v1.28 最终验证快照，v1.29/v1.30 沿用）新增 forward-only `
 19. 管理员密码只以版本化 PBKDF2 verifier 存在于 DB；明文密码、初始密码、会话 token 不进入日志/错误响应/审计；初始化文件只在首登改密成功后删除，不提供恢复/替代路径。
 20. 会话只存 token 域隔离摘要，cookie 必须 `__Host-` + `Secure`/`HttpOnly`/`SameSite=Lax`/`Path=/`；全部非 GET 校验 CSRF；改密清除全部会话。
 21. `/v1` 只允许 Phase 4D 的三个端点且全部要求 API Key（已实施 transport shell 并随 `14ea269` 提交推送）；`models` 返回 `EMPTY_CATALOG` 派生的显式空列表但**仍须鉴权**；生成/编辑只能在安全校验之后固定 `503 upstream_not_configured`，绝不输出假图、不读账号凭据、不触上游；不得因此新增 `/media`、health、chat、SSE。
-22. 账号页只管理已有账号（列表/筛选/启用/禁用/删除，共 4 条管理路由）；不导入、不编辑/读取凭据、不刷新额度/不触网络；不得渲染本地 `account_id` 明文、email_hash、JWT sub、quota JSON、token、secret 或 hash；删除必须在同一 POST 路径双步确认（首个无 `confirm` 请求只渲染确认表单且不删除，第二个带固定 `confirm` 值 + CSRF 才删除）并复用 `AccountService` 审计；不做批量/恢复；首版不新增迁移。
+22. 账号页只管理已有账号（列表/筛选/启用/禁用/删除，共 4 条管理路由）；导入只经 v1.57 的独立导入入口 4 条路由（上传/预览/确认/取消），不编辑/读取凭据、不刷新额度/不触网络；不得渲染本地 `account_id` 明文、email_hash、JWT sub、quota JSON、token、secret 或 hash；删除必须在同一 POST 路径双步确认（首个无 `confirm` 请求只渲染确认表单且不删除，第二个带固定 `confirm` 值 + CSRF 才删除）并复用 `AccountService` 审计；不做批量/恢复；首版不新增迁移。
 23. 测试默认定向：每个子切片只跑受影响模块的定向测试；只有改动同时跨越迁移/启动/公共路由/共享安全/部署等多个运行边界时，才由主会话明确授权一次最终全量。文档、格式与局部小修一律不得跑全量。
 24. 设置持久化（Phase 5A）只能写固定白名单参数（并发 1..4、容量 1..10000、最大等待 1..86400 秒、`Retry-After` 1..3600 秒、保留 1..3650 天、URL TTL 60..3600 秒、`media_min_free_ratio` 0.01..0.99 默认 0.10、`media_min_free_bytes` 1048576..1099511627776 默认 1073741824），复用既有 `settings` 表且不新增迁移、不新增 audit action；缺失 key 走内置默认，已存在的非法已保存值必须 fail-closed（固定设置错误）；不得接受任意 key、任意 JSON 结构或模型目录编辑；未接真实队列/媒体前不得声称已执行。
 25. 媒体结果（Phase 5B，v1.43 已实施、v1.44 存储安全收口、定向验证）只新增 `0006_images.sql` 的 `images` 表（`id` 32hex、`account_id` 可空 `ON DELETE SET NULL`、`format` 仅 png/jpeg/webp、`bytes`、`sha256`、相对 `path`、`created_at`、`expires_at`、`deleted_at`；有效图片索引覆盖过期/账号/删除；不改旧迁移、不扩 `audit_log.action`）；`app/media` 只接受 PNG/JPEG/WebP 魔数与 bytes 匹配，大小受 `RESULT_MAX_BYTES` 限制，随机 opaque 路径、`0600`、原子写 + `fsync`、失败清理，软删除元数据且立即删文件；新图 `expires_at = created_at + runtime retention_days`（默认 30 天）；账号删除保留图片；清理时机仅 bootstrap 迁移后一次 + 每次新增媒体结果写入前（无定时后台任务）；磁盘准入按 runtime settings 阈值（默认 free <10% 或 <1 GiB 拒绝），绝不删除未过期/永久图；唯一新增公开路由为 `GET /media/images/{image_id}`，只接受有效签名、先验签后查活跃未过期记录与安全路径，任何无效/过期/缺失/删除统一 404，不校 API Key、不从 `Host` 推导 URL，响应仅固定三种 MIME + `nosniff`/`no-store`；`media_url_ttl` 上限 3600 秒仅供未来发 URL 方法，本切片可提供服务方法生成签名 URL，但不得让生成端点假造输出；真实 adapter 未配置，测试直接调用 media service 构造 bytes，不是生产 fake image；图片库/下载令牌（300 秒/一次性/绑定 `image_id`+`download`）/单删与批量软删除已按 Phase 5C 实施（v1.47 实施；v1.52 记录切片唯一最终全量已通过，v1.51 为最终验证前快照；5C 未实施项仅重算历史、恢复与真实生图；见第 26 条）；Phase 5B 已随 `c83427f`+`76efaca` 提交推送。
@@ -1047,7 +1058,7 @@ Phase 4C（v1.28 最终验证快照，v1.29/v1.30 沿用）新增 forward-only `
   1. 提升文档版本并在"变更记录"补一行；
   2. 再改代码。
 - 未获批准的偏离不得进入代码或部署。
-- **边界清单联动（v1.53）：** `COMPLIANCE_BOUNDARIES.md` 是与本计划、`memory.md` **同步维护**的“无法实现功能清单（框架基线）”，当前版本为 **v2.38**（v1.56/v2.38 做 CI 与发布基础：唯一 workflow `.github/workflows/ci.yml`（门禁 + 非发布 multiarch 构建验证）、`tests/test_build_pins.py`、`verify-phase0.sh` CI/构建静态段、`RUNBOOK.md` §7，无路由/迁移/依赖改动、无真实发布、F 事实不变；v1.55/v2.37 做部署运维收口：`RUNBOOK.md`/`scripts/ops.sh`/扩展的部署一致性静态断言/`tests/test_deploy_docs.py`，无路由/迁移/依赖/Compose 拓扑改动，F 事实不变；v1.53/v2.35 做 Phase 5C 提交后文档基线校正：代码基线 `eb3a814`（5C）、`c83427f`+`76efaca`（5B）、`d6c67a8`（5A），HEAD=origin/main，v1.52/v2.34 降为提交前最终验证快照，无代码/测试/配置改变、F 事实不变；v1.52/v2.34 记录 Phase 5C 唯一最终全量已通过（唯一一次、后续只定向；记录时为提交前快照）；v1.51/v2.33 为最终验证前快照，记录 Phase 5C（`Ran 1088 tests, OK (skipped=80)`，1008 个未跳过通过；首次全量仅因 4 个迁移版本期望遗漏失败，仅修 `tests/test_api_keys_migration.py`+`tests/test_readiness.py` 后定向 `Ran 55 tests, OK (skipped=2)` 与同一切片复验通过）；F12 = 5B + 5C 均已实现、F13 图片库扩展已实施、F11 不变；v1.50/v2.32 为最终全量前收口快照（错误分流/`has_selectable_images`/迁移名与索引校正；v1.50 的 `Ran 172 tests, OK (skipped=22)` 为定向）；v1.49/v2.31 做 Phase 5C 收口一致性修复：删除行不渲染勾选框、三份文档统一 5C 已实施、5C 未实施项仅重算历史/恢复/真实生图；v1.48/v2.30 为历史收口快照，记录 Phase 5C 复审修复：日志 `download` 脱敏、列表只 `state`/`format`/`page` 筛选且默认只 `active`、UI 状态门控、移除未用 `mark_deleted_many`、content 404 例外口径；F 条目事实不变；v1.46/v2.28 记录 Phase 5B 提交后基线校正（`c83427f`+`76efaca`，HEAD=origin/main）与 Phase 5C 精确范围定格（`0007` 仅下载令牌表、管理面 5 条路由、令牌一次性/300 秒/明文只经一次 `303 Location`、软删除立即删文件、批量不恢复；F12 = 5B 已实现 + 5C 已批准未实施、F13 注明图片库扩展已批准未实施、F11 不变）；v1.45/v2.27 记录 Phase 5B **切片唯一最终全量验证事实**：`python -m unittest discover -s tests -t .` = `Ran 1014 tests, OK (skipped=72)`，**942 个未跳过测试通过**（不表述为 1014 全部通过）；`compileall` OK、`verify-phase0.sh` PASS、`git diff --check` clean（仅 CRLF warning）；该全量只属 Phase 5B 跨迁移/bootstrap/shared settings/public media route/whitelist 的唯一最终例外，后续局部修复只跑定向，139/10、252/43 等定向与 750/40 等历史全量不与本次相加；媒体存储/签名读取已实现、真实 adapter 仍无、图片生成/编辑仍固定 503、图片库/下载令牌/批量删除仍属 Phase 5C 已批准未实施，F12 仍 partial placeholder、F11/F13/F1/F8 不变；v1.44/v2.26 为历史实施/收口快照（Phase 5B 最终全量前的局部存储安全收口与**文档事实校正（无代码）**）；v1.43 记录 Phase 5B 实施与定向验证；v1.42 做提交后基线校正与 Phase 5B 精确批准范围定格；v1.41/v2.23 为提交前快照。v1.40 做媒体/设置策略定格：水位可配范围 0.01..0.99 与 1048576..1099511627776（默认 0.10/1073741824）、清理时机 = 启动一次 + 每次新增媒体结果前且无定时任务、管理下载令牌 = 会话授权 + 绑定 `image_id`/`download` + 一次性 + 300 秒 + 不写明文 + 不与签名 URL 互相代偿、5A 不新增 audit action/迁移且非法已保存值 fail-closed、5B 账号删除 SET NULL 且永久/未到期图受保护；F12 为 partial placeholder（Phase 5B 媒体存储/签名读取已实施；图片库/下载令牌仍属 Phase 5C 已批准未实施），F1/F8/F11/F13 事实不变；F1–F16，只写“编号 + 功能名称/无法实现的原因/当前占位状态”三项内容，表格 4 列，原因列带类别前缀）；以其“最后更新/版本”为准。该清单不是实现路线，也不包含 endpoint/header/凭据/绕过细节。修改清单须同步本计划与 memory 并经 Master 确认；新增/收紧条目按同一顺序先改三处文档。
+- **边界清单联动（v1.53）：** `COMPLIANCE_BOUNDARIES.md` 是与本计划、`memory.md` **同步维护**的“无法实现功能清单（框架基线）”，当前版本为 **v2.40**（v1.58/v2.40 做框架完成度与未完成功能清单收尾：新增 §4.4 当前清单（必要开发=无 / 外部验证 / 边界内不实现 F1–F16 / 非必要未纳入待办）、修正导入入口/运行参数/媒体清理/离线备份/CI 的过时当前表述、Phase 6/7 改为“框架功能已收尾，仅外部验收”、迁移前备份明确为 RUNBOOK 手工停机快照，F 事实不变；v1.57/v2.39 = 账号导入后台入口 S1–S4；v1.56/v2.38 做 CI 与发布基础：唯一 workflow `.github/workflows/ci.yml`（门禁 + 非发布 multiarch 构建验证）、`tests/test_build_pins.py`、`verify-phase0.sh` CI/构建静态段、`RUNBOOK.md` §7，无路由/迁移/依赖改动、无真实发布、F 事实不变；v1.55/v2.37 做部署运维收口：`RUNBOOK.md`/`scripts/ops.sh`/扩展的部署一致性静态断言/`tests/test_deploy_docs.py`，无路由/迁移/依赖/Compose 拓扑改动，F 事实不变；v1.53/v2.35 做 Phase 5C 提交后文档基线校正：代码基线 `eb3a814`（5C）、`c83427f`+`76efaca`（5B）、`d6c67a8`（5A），HEAD=origin/main，v1.52/v2.34 降为提交前最终验证快照，无代码/测试/配置改变、F 事实不变；v1.52/v2.34 记录 Phase 5C 唯一最终全量已通过（唯一一次、后续只定向；记录时为提交前快照）；v1.51/v2.33 为最终验证前快照，记录 Phase 5C（`Ran 1088 tests, OK (skipped=80)`，1008 个未跳过通过；首次全量仅因 4 个迁移版本期望遗漏失败，仅修 `tests/test_api_keys_migration.py`+`tests/test_readiness.py` 后定向 `Ran 55 tests, OK (skipped=2)` 与同一切片复验通过）；F12 = 5B + 5C 均已实现、F13 图片库扩展已实施、F11 不变；v1.50/v2.32 为最终全量前收口快照（错误分流/`has_selectable_images`/迁移名与索引校正；v1.50 的 `Ran 172 tests, OK (skipped=22)` 为定向）；v1.49/v2.31 做 Phase 5C 收口一致性修复：删除行不渲染勾选框、三份文档统一 5C 已实施、5C 未实施项仅重算历史/恢复/真实生图；v1.48/v2.30 为历史收口快照，记录 Phase 5C 复审修复：日志 `download` 脱敏、列表只 `state`/`format`/`page` 筛选且默认只 `active`、UI 状态门控、移除未用 `mark_deleted_many`、content 404 例外口径；F 条目事实不变；v1.46/v2.28 记录 Phase 5B 提交后基线校正（`c83427f`+`76efaca`，HEAD=origin/main）与 Phase 5C 精确范围定格（`0007` 仅下载令牌表、管理面 5 条路由、令牌一次性/300 秒/明文只经一次 `303 Location`、软删除立即删文件、批量不恢复；F12 = 5B 已实现 + 5C 已批准未实施、F13 注明图片库扩展已批准未实施、F11 不变）；v1.45/v2.27 记录 Phase 5B **切片唯一最终全量验证事实**：`python -m unittest discover -s tests -t .` = `Ran 1014 tests, OK (skipped=72)`，**942 个未跳过测试通过**（不表述为 1014 全部通过）；`compileall` OK、`verify-phase0.sh` PASS、`git diff --check` clean（仅 CRLF warning）；该全量只属 Phase 5B 跨迁移/bootstrap/shared settings/public media route/whitelist 的唯一最终例外，后续局部修复只跑定向，139/10、252/43 等定向与 750/40 等历史全量不与本次相加；媒体存储/签名读取已实现、真实 adapter 仍无、图片生成/编辑仍固定 503、图片库/下载令牌/批量删除仍属 Phase 5C 已批准未实施，F12 仍 partial placeholder、F11/F13/F1/F8 不变；v1.44/v2.26 为历史实施/收口快照（Phase 5B 最终全量前的局部存储安全收口与**文档事实校正（无代码）**）；v1.43 记录 Phase 5B 实施与定向验证；v1.42 做提交后基线校正与 Phase 5B 精确批准范围定格；v1.41/v2.23 为提交前快照。v1.40 做媒体/设置策略定格：水位可配范围 0.01..0.99 与 1048576..1099511627776（默认 0.10/1073741824）、清理时机 = 启动一次 + 每次新增媒体结果前且无定时任务、管理下载令牌 = 会话授权 + 绑定 `image_id`/`download` + 一次性 + 300 秒 + 不写明文 + 不与签名 URL 互相代偿、5A 不新增 audit action/迁移且非法已保存值 fail-closed、5B 账号删除 SET NULL 且永久/未到期图受保护；F12 为 partial placeholder（Phase 5B 媒体存储/签名读取已实施；图片库/下载令牌仍属 Phase 5C 已批准未实施），F1/F8/F11/F13 事实不变；F1–F16，只写“编号 + 功能名称/无法实现的原因/当前占位状态”三项内容，表格 4 列，原因列带类别前缀）；以其“最后更新/版本”为准。该清单不是实现路线，也不包含 endpoint/header/凭据/绕过细节。修改清单须同步本计划与 memory 并经 Master 确认；新增/收紧条目按同一顺序先改三处文档。
 
 ### 变更记录
 
