@@ -647,6 +647,59 @@ else
 fi
 has '^x-logging: &default-logging$' compose.yaml "x-logging 锚点为唯一轮转定义"
 
+printf '\n== CI 与构建静态约束 ==\n'
+# 唯一 workflow：只允许 .github/workflows/ci.yml，禁止第二套并行静态脚本/流水线。
+exists .github/workflows/ci.yml
+workflow_count="$(ls -1 .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null | grep -c .)"
+if [ "$workflow_count" -eq 1 ]; then
+    pass "workflow 唯一（.github/workflows 只有 1 个文件）"
+else
+    bad ".github/workflows 下 workflow 数量为 $workflow_count（应为 1）"
+fi
+
+# 固定版本：基础镜像必须带明确 version tag，任何位置都不得出现 latest。
+has '^FROM python:3\.12-slim-bookworm$' Dockerfile "基础镜像使用明确版本 tag（python:3.12-slim-bookworm）"
+hasnt '^FROM[[:space:]]+[^[:space:]]*:latest([[:space:]]|$)' Dockerfile "Dockerfile 基础镜像不使用 latest"
+hasnt '^FROM[[:space:]]+[^[:space:]]*:(main|master|stable|edge)([[:space:]]|$)' Dockerfile \
+    "Dockerfile 基础镜像不使用浮动 tag"
+hasnt '^(image|tags):[[:space:]]*[^[:space:]]*:latest$' .github/workflows/ci.yml "CI 构建 tag 不使用 latest"
+has 'tags: chatgpt2api-lite-app:sha-\$\{\{ github\.sha \}\}' .github/workflows/ci.yml \
+    "CI 构建 tag 使用 commit SHA"
+has '^accountFile/$' .dockerignore ".dockerignore 继续排除 accountFile/"
+has '^\.env$' .dockerignore ".dockerignore 继续排除 .env"
+has '^tests/$' .dockerignore ".dockerignore 继续排除 tests/"
+
+# CI 门禁：触发、Python 版本、依赖安装、门禁命令、最小权限、无 secrets/无 pull_request_target。
+has '^  pull_request:$' .github/workflows/ci.yml "CI 触发 pull_request"
+has '^    branches: \[main\]$' .github/workflows/ci.yml "CI 触发 push 到 main"
+has 'python-version: "3\.12"' .github/workflows/ci.yml "CI 使用 Python 3.12"
+has 'pip install -e "\.\[dev\]"' .github/workflows/ci.yml "CI 按 pyproject 安装 dev extra"
+has 'bash scripts/verify-phase0\.sh' .github/workflows/ci.yml "CI 运行现有静态门禁"
+has 'python -m compileall -q app tests' .github/workflows/ci.yml "CI 运行 compileall"
+has 'python -m unittest discover -s tests -t \.' .github/workflows/ci.yml "CI 运行项目既有 unittest 门禁"
+has '^permissions:$' .github/workflows/ci.yml "CI 声明显式 permissions"
+has '^  contents: read$' .github/workflows/ci.yml "CI 权限最小化（contents: read）"
+hasnt 'permissions: write-all|contents: write|packages: write' .github/workflows/ci.yml \
+    "CI 不授予写权限"
+hasnt 'pull_request_target' .github/workflows/ci.yml "CI 不使用 pull_request_target"
+hasnt 'secrets\.|\$\{\{ *secrets' .github/workflows/ci.yml "CI 不读取 secrets"
+hasnt 'password' .github/workflows/ci.yml "CI 不含口令类字段"
+
+# multiarch：QEMU + buildx + 双平台，push: false，无 login/push/发布步骤。
+has 'docker/setup-qemu-action@v3' .github/workflows/ci.yml "CI 使用官方 QEMU action"
+has 'docker/setup-buildx-action@v3' .github/workflows/ci.yml "CI 使用官方 buildx action"
+has 'docker/build-push-action@v6' .github/workflows/ci.yml "CI 使用官方构建 action"
+has 'platforms: linux/amd64,linux/arm64' .github/workflows/ci.yml \
+    "CI 平台矩阵为 linux/amd64 + linux/arm64"
+has '^          push: false$' .github/workflows/ci.yml "构建验证必须 push: false"
+hasnt 'push: true|docker push|docker/login-action|username:|registry:|publish' .github/workflows/ci.yml \
+    "CI 无 registry 登录/push/发布步骤"
+
+# RUNBOOK 必须说明 CI 只是门禁 + 非发布构建，不等于真实发布。
+has 'workflow' RUNBOOK.md "RUNBOOK 说明 CI 查看方式"
+has '非发布' RUNBOOK.md "RUNBOOK 明确构建验证非发布"
+has 'multiarch' RUNBOOK.md "RUNBOOK 说明 multiarch 构建验证"
+
 printf '\n== 运维文档与包装脚本（RUNBOOK / ops.sh）==\n'
 # RUNBOOK：固定容器内调用、维护态前置、命令/退出码/快照限制。
 has 'docker compose run --rm --no-deps app' RUNBOOK.md "RUNBOOK 固定容器内调用方式"

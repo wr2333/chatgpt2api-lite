@@ -162,9 +162,34 @@ sh scripts/ops.sh readiness
 ```sh
 bash scripts/verify-phase0.sh          # 期望 PHASE0-STATIC-CHECKS: PASS
 python -m unittest tests.test_deploy_docs
+python -m unittest tests.test_build_pins
 ```
 
 检查只读仓库文本与结构：`/data` 卷布局与 `Paths` 一致、固定镜像 tag（禁 `latest`）、
 `no-new-privileges`、日志轮转、`app` 不发布宿主端口、`backup` 卷存在、Caddy/app 网络边界、
 本文件与 `scripts/ops.sh` 的安全关键字、固定 shebang 与可执行位。不联网、不执行 Docker、
 不读 `.env`、不读凭据样本目录。
+
+## 7. CI 与构建验证（**不等于真实发布**）
+
+仓库只有一个 workflow：`.github/workflows/ci.yml`，触发条件为 `pull_request` 与 `push` 到
+`main`，权限最小化（`contents: read`），不读取 secrets，不使用 `pull_request_target`。
+它只做两件事：
+
+1. **门禁**：Python 3.12 + `pip install -e ".[dev]"` → `bash scripts/verify-phase0.sh` →
+   `python -m compileall -q app tests` → `python -m unittest discover -s tests -t .`。
+   任一步失败即 CI 失败，不做 `continue-on-error`，也不吞错误。
+2. **非发布 multiarch 构建验证**：QEMU + buildx 以 `platforms: linux/amd64,linux/arm64`
+   构建 `Dockerfile`，`push: false`，构建 tag 为 `chatgpt2api-lite-app:sha-<commit>`（固定
+   commit SHA，不用浮动 tag）。workflow **没有** registry 登录、`docker push`、发布 secret
+   或自动发布步骤。
+
+边界说明（务必如实理解）：
+
+- CI 只做门禁与**非发布**构建验证，**不等于**真实发布，也不产出可分发的镜像或制品。
+- 本机与仓库**未实测** Docker 构建、registry 登录/推送与真实 arm64 运行；arm64 通过 QEMU
+  模拟编译，不构成架构运行时验证。
+- 本机不执行全量单元测试；全量门禁只在 CI 中运行，本机只按改动范围跑定向测试。
+
+如何查看结果：在 GitHub 仓库的 **Actions** 页选择 `CI` workflow，查看对应 commit / PR 的
+`verify` 与 `multiarch` 两个 job；红色表示失败，点开失败步骤看日志即可（日志不含 secrets）。
