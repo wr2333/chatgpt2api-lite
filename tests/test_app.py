@@ -33,6 +33,7 @@ ALLOWED_ROUTES = {
     ("/v1/models", frozenset({"GET", "HEAD"})),
     ("/v1/images/generations", frozenset({"POST"})),
     ("/v1/images/edits", frozenset({"POST"})),
+    ("/media/images/{image_id}", frozenset({"GET", "HEAD"})),
     ("/static", frozenset()),
 }
 
@@ -128,7 +129,7 @@ class AppSkeletonTests(unittest.TestCase):
             self.assertEqual(len(key_path.read_bytes()), 32)
         self.assertTrue(paths.db_path.is_file())
         self.assertIsNotNone(self.app.state.bootstrap)
-        self.assertEqual(self.app.state.bootstrap.current_version, 5)
+        self.assertEqual(self.app.state.bootstrap.current_version, 6)
 
     def test_bootstrap_is_idempotent_across_restarts(self) -> None:
         with TestClient(self.app):

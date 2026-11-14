@@ -113,16 +113,19 @@ has 'redoc_url=None' app/main.py "redoc_url 关闭"
 has 'openapi_url=None' app/main.py "openapi_url 关闭"
 has '^from app\.admin\.routes import router as admin_router$' app/main.py "main 只导入 admin router"
 has '^from app\.api\.routes import router as api_router$' app/main.py "main 只导入 api router"
+has '^from app\.media\.routes import router as media_router$' app/main.py "main 只导入 media router（签名媒体读取）"
 has '^[[:space:]]*application\.include_router\(admin_router\)[[:space:]]*$' app/main.py "main include admin_router"
 has '^[[:space:]]*application\.include_router\(api_router\)[[:space:]]*$' app/main.py "main include api_router"
+has '^[[:space:]]*application\.include_router\(media_router\)[[:space:]]*$' app/main.py "main include media_router"
 has '^[[:space:]]*application\.mount\("/static", StaticFiles\(directory=str\(STATIC_DIR\)\), name="static"\)[[:space:]]*$' app/main.py "main 只挂载 /static 静态资源"
 include_lines="$(grep -E 'include_router\(' app/main.py)"
-if [ "$(printf '%s\n' "$include_lines" | grep -c .)" -eq 2 ] \
+if [ "$(printf '%s\n' "$include_lines" | grep -c .)" -eq 3 ] \
     && printf '%s\n' "$include_lines" | grep -Eq '^[[:space:]]*application\.include_router\(admin_router\)[[:space:]]*$' \
-    && printf '%s\n' "$include_lines" | grep -Eq '^[[:space:]]*application\.include_router\(api_router\)[[:space:]]*$'; then
-    pass "include_router 仅 admin_router + api_router（无其他 router）"
+    && printf '%s\n' "$include_lines" | grep -Eq '^[[:space:]]*application\.include_router\(api_router\)[[:space:]]*$' \
+    && printf '%s\n' "$include_lines" | grep -Eq '^[[:space:]]*application\.include_router\(media_router\)[[:space:]]*$'; then
+    pass "include_router 仅 admin_router + api_router + media_router（无其他 router）"
 else
-    bad "include_router 不是精确的 admin_router + api_router"
+    bad "include_router 不是精确的 admin_router + api_router + media_router"
 fi
 mount_lines="$(grep -E '\.mount\(' app/main.py)"
 if [ "$(printf '%s\n' "$mount_lines" | grep -c .)" -eq 1 ] \
@@ -326,6 +329,75 @@ has 'Cache-Control' app/api/routes.py "api 成功/错误响应含 Cache-Control 
 has 'X-Content-Type-Options' app/api/routes.py "api 响应含 X-Content-Type-Options 常量"
 has 'error_spec\(|error_body\(' app/api/routes.py "api 错误体只来自固定错误规格"
 has 'UPSTREAM_NOT_CONFIGURED' app/api/routes.py "api 合法请求固定 503 upstream_not_configured"
+
+printf '\n== 媒体包（Phase 5B）静态约束 ==\n'
+for f in app/migrations/0006_images.sql app/media/__init__.py app/media/models.py \
+         app/media/repository.py app/media/storage.py app/media/service.py \
+         app/media/routes.py; do
+    exists "$f"
+done
+has 'ON DELETE SET NULL' app/migrations/0006_images.sql "images.account_id FK ON DELETE SET NULL"
+has "format IN \('png', 'jpeg', 'webp'\)" app/migrations/0006_images.sql "images.format 仅三种"
+has 'idx_images_expires_at' app/migrations/0006_images.sql "images 过期索引"
+has 'idx_images_account_id' app/migrations/0006_images.sql "images 账号索引"
+has 'idx_images_deleted_at' app/migrations/0006_images.sql "images 删除状态索引"
+hasnt 'INSERT INTO audit_log|UPDATE audit_log|DELETE FROM audit_log|ALTER TABLE' app/migrations/0006_images.sql \
+    "0006 不写审计/不回改旧对象（无 ALTER TABLE）"
+for f in app/migrations/0006_images.sql app/media/models.py app/media/repository.py \
+         app/media/storage.py app/media/service.py; do
+    hasnt 'httpx|requests|urllib|socket|aiohttp|subprocess' "$f" "$f 无网络/子进程"
+    hasnt 'accountFile|read_temporary_credentials|decrypt_text|FieldCipher' "$f" \
+        "$f 不读凭据/不解密"
+done
+has 'shutil\.disk_usage' app/media/storage.py "storage 使用 shutil.disk_usage 判定水位"
+has 'os\.replace' app/media/storage.py "storage 原子替换写入"
+has 'os\.fsync' app/media/storage.py "storage fsync 文件/目录"
+has '0o600' app/media/storage.py "storage 临时文件 0600"
+has '0o750' app/media/storage.py "媒体目录 0750"
+has 'DISK_LOW' app/media/service.py "service 映射固定 disk_low"
+has 'RuntimeSettingsService' app/media/service.py "service 读取 runtime settings"
+has 'retention_days' app/media/service.py "新图到期按 runtime retention_days"
+has 'verify_media_path' app/media/routes.py "公开路由先验签（含到期与路径语法）"
+hasnt 'store_result' app/media/routes.py "路由绝不调用 store_result（不造图）"
+has 'Cache-Control' app/media/routes.py "媒体响应含 Cache-Control no-store"
+has 'X-Content-Type-Options' app/media/routes.py "媒体响应含 nosniff"
+for f in app/media/models.py app/media/repository.py app/media/storage.py app/media/service.py; do
+    hasnt 'Thread|BackgroundTasks|asyncio|schedule|sleep\(' "$f" "$f 无定时/后台任务"
+    hasnt 'print\(|logging' "$f" "$f 不打印/不记日志"
+done
+hasnt 'app\.api|ApiKeyService|Authorization|x-api-key|api_keys' app/media/routes.py \
+    "media 路由不校 API Key/不 import 对外 API 包"
+hasnt 'request\.headers' app/media/routes.py "media 路由不读请求头（不从 Host 推导）"
+hasnt 'print\(|logging' app/media/routes.py "media 路由不打印/不记日志（不记 URL/sig）"
+hasnt '@router\.(put|patch|delete|head|options)\(' app/media/routes.py \
+    "media router 只有 GET"
+hasnt 'include_router|add_api_route|add_route|APIRouter\(prefix' app/media/routes.py \
+    "media router 无追加/前缀路由注册手段"
+MEDIA_EXPECTED_ROUTES=(
+    'get /media/images/{image_id}'
+)
+media_decorators="$(grep -E '@router\.[a-z]+\(' app/media/routes.py)"
+media_routes_normalized="$(printf '%s\n' "$media_decorators" \
+    | sed -nE 's/^@router\.(get|post)\("([^"]*)"\)$/\1 \2/p')"
+media_actual_count="$(printf '%s\n' "$media_decorators" | grep -c .)"
+media_normalized_count="$(printf '%s\n' "$media_routes_normalized" | grep -c .)"
+if [ "$media_actual_count" -eq 1 ] \
+    && [ "$media_normalized_count" -eq "$media_actual_count" ]; then
+    pass "media router 装饰器共 1 条且格式严格"
+else
+    bad "media router 装饰器数量/格式不符（实际 $media_actual_count，可归一 $media_normalized_count，应为 1）"
+fi
+if [ "$(printf '%s\n' "$media_routes_normalized" | grep .)" = "${MEDIA_EXPECTED_ROUTES[0]}" ]; then
+    pass "media router 路径/方法集合精确等于 1 条白名单"
+else
+    bad "media router 路径/方法集合与 1 条白名单不一致"
+    printf '%s\n' "$media_routes_normalized" | sed 's/^/      actual: /'
+fi
+if [ -f tests/test_media_routes.py ] && grep -q 'EXPECTED_ROUTES' tests/test_media_routes.py; then
+    pass "媒体路由测试含精确白名单集合（补充证据）"
+else
+    bad "缺少媒体路由精确白名单测试"
+fi
 
 printf '\n== 只读路径最小静态约束 ==\n'
 has 'read_only=True' app/readiness.py "readiness 显式走只读路径"

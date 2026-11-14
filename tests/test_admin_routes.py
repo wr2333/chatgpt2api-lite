@@ -140,10 +140,11 @@ class AdminRouteStaticTests(unittest.TestCase):
     def test_main_only_mounts_static_and_admin_router(self) -> None:
         source = MAIN_SOURCE.read_text(encoding="utf-8")
         self.assertIn("from app.admin.routes import router as admin_router", source)
-        # Phase 4D：main 只 include 管理面与对外 API 两个 router。
-        self.assertEqual(source.count("include_router("), 2)
+        # Phase 4D/5B：main 只 include 管理面、对外 API 与媒体读取三个 router。
+        self.assertEqual(source.count("include_router("), 3)
         self.assertIn("application.include_router(admin_router)", source)
         self.assertIn("application.include_router(api_router)", source)
+        self.assertIn("application.include_router(media_router)", source)
         self.assertIn('application.mount("/static", StaticFiles(', source)
         self.assertEqual(source.count(".mount("), 1)
         self.assertIn("docs_url=None", source)

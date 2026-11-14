@@ -7,9 +7,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app import bootstrap
+from app import bootstrap, db
 from app.config import Paths
 from app.imports.models import ImportFailure
+from app.media import repository, storage
+from app.media.models import MediaStorageError
 from app.security import aead as aead_module
 from app.security import keys as key_files
 from tests.support import HAS_CRYPTOGRAPHY, bootstrap_for_tests
@@ -39,7 +41,7 @@ class BootstrapKeyValidationTests(unittest.TestCase):
         for name in (key_files.FIELD_ENCRYPTION_KEY, key_files.MEDIA_SIGNING_KEY):
             path = self.paths.secrets_dir / name
             self.assertEqual(len(path.read_bytes()), key_files.KEY_LENGTH)
-        self.assertEqual(result.current_version, 5)
+        self.assertEqual(result.current_version, 6)
 
     def test_existing_short_field_key_blocks_startup(self) -> None:
         self._write_existing_key(key_files.FIELD_ENCRYPTION_KEY, b"\x01" * 16)
@@ -108,7 +110,7 @@ class BootstrapKeyValidationTests(unittest.TestCase):
     )
     def test_real_aead_backend_allows_bootstrap(self) -> None:
         result = bootstrap_for_tests(self.paths, check_crypto_backend=True)
-        self.assertEqual(result.current_version, 5)
+        self.assertEqual(result.current_version, 6)
 
     def test_error_message_never_contains_key_material(self) -> None:
         marker = b"SECRET-MARKER-0123456789abcdef"
@@ -158,6 +160,143 @@ class BootstrapStagingPurgeTests(unittest.TestCase):
         self.assertIn("导入暂存清理失败", str(ctx.exception))
         self.assertNotIn("staged_io_error", str(ctx.exception))
         self.assertTrue(stale.exists())
+
+
+class BootstrapMediaPurgeTests(unittest.TestCase):
+    """Phase 5B：迁移后 fail-closed 解析运行参数并清理一次过期媒体。"""
+
+    EXPIRED = "1" * 32
+    PERMANENT = "2" * 32
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.paths = Paths.under(Path(self._tmp.name) / "data")
+        bootstrap_for_tests(self.paths)
+
+    def _seed(
+        self, image_id: str, *, expires_at: str | None, write_file: bool = True
+    ) -> str:
+        if write_file:
+            storage.write_image(
+                self.paths.media_dir, image_id=image_id, format="png", data=self.PNG
+            )
+        relative = f"images/{image_id}.png"
+        conn = db.connect(self.paths.db_path)
+        try:
+            repository.insert_image(
+                conn,
+                image_id=image_id,
+                account_id=None,
+                format="png",
+                size_bytes=len(self.PNG),
+                sha256="a" * 64,
+                path=relative,
+                created_at="2020-01-01T00:00:00.000000Z",
+                expires_at=expires_at,
+            )
+        finally:
+            conn.close()
+        return relative
+
+    def _deleted_at(self, image_id: str):
+        conn = db.connect(self.paths.db_path)
+        try:
+            row = conn.execute(
+                "SELECT deleted_at FROM images WHERE id = ?", (image_id,)
+            ).fetchone()
+            return None if row is None else row[0]
+        finally:
+            conn.close()
+
+    def test_startup_purges_only_expired_media(self) -> None:
+        expired = self._seed(
+            self.EXPIRED, expires_at="2020-02-01T00:00:00.000000Z"
+        )
+        permanent = self._seed(self.PERMANENT, expires_at=None)
+        bootstrap_for_tests(self.paths)
+        self.assertIsNotNone(self._deleted_at(self.EXPIRED))
+        self.assertFalse((self.paths.media_dir / expired).exists())
+        self.assertIsNone(self._deleted_at(self.PERMANENT))
+        self.assertTrue((self.paths.media_dir / permanent).is_file())
+
+    def test_startup_failclosed_on_invalid_saved_runtime_setting(self) -> None:
+        conn = db.connect(self.paths.db_path)
+        try:
+            conn.execute(
+                "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                ("media.retention_days", "0", "2026-01-01T00:00:00.000000Z"),
+            )
+        finally:
+            conn.close()
+        with self.assertRaises(bootstrap.BootstrapError) as ctx:
+            bootstrap_for_tests(self.paths)
+        message = str(ctx.exception)
+        self.assertIn("运行参数解析失败", message)
+        self.assertNotIn("retention", message)
+
+    def test_startup_media_purge_failure_blocks_startup(self) -> None:
+        self._seed(self.EXPIRED, expires_at="2020-02-01T00:00:00.000000Z")
+        failure = MediaStorageError("disk_low")
+        with mock.patch(
+            "app.bootstrap.purge_expired_images", side_effect=failure
+        ):
+            with self.assertRaises(bootstrap.BootstrapError) as ctx:
+                bootstrap_for_tests(self.paths)
+        self.assertIn("媒体清理失败", str(ctx.exception))
+        self.assertNotIn("disk_low", str(ctx.exception))
+
+    def test_startup_cleans_tmp_and_orphans_but_keeps_recorded(self) -> None:
+        permanent = self._seed(self.PERMANENT, expires_at=None)
+        images = self.paths.media_dir / "images"
+        temp = images / ".tmp-0123456789abcdef"
+        temp.write_bytes(b"leftover")
+        orphan = images / ("9" * 32 + ".png")
+        orphan.write_bytes(self.PNG)
+        unknown = images / "notes.txt"
+        unknown.write_bytes(b"keep")
+
+        bootstrap_for_tests(self.paths)
+
+        self.assertFalse(temp.exists())
+        self.assertFalse(orphan.exists())
+        self.assertTrue(unknown.is_file())
+        self.assertTrue((self.paths.media_dir / permanent).is_file())
+        self.assertIsNone(self._deleted_at(self.PERMANENT))
+
+    def test_startup_orphan_cleanup_failure_blocks_startup(self) -> None:
+        images = self.paths.media_dir / "images"
+        images.mkdir(parents=True, exist_ok=True)
+        temp = images / ".tmp-fedcba9876543210"
+        temp.write_bytes(b"leftover")
+        with mock.patch(
+            "app.bootstrap.cleanup_orphan_images",
+            side_effect=MediaStorageError("cleanup_failed"),
+        ):
+            with self.assertRaises(bootstrap.BootstrapError) as ctx:
+                bootstrap_for_tests(self.paths)
+        message = str(ctx.exception)
+        self.assertIn("媒体清理失败", message)
+        self.assertNotIn("cleanup_failed", message)
+        self.assertNotIn(str(images), message)
+        self.assertTrue(temp.exists())
+
+    def test_startup_media_db_failure_blocks_startup(self) -> None:
+        import sqlite3
+
+        with mock.patch(
+            "app.bootstrap.cleanup_orphan_images",
+            side_effect=sqlite3.OperationalError(
+                "SELECT path FROM images WHERE path='/data/media/images/x.png'"
+            ),
+        ):
+            with self.assertRaises(bootstrap.BootstrapError) as ctx:
+                bootstrap_for_tests(self.paths)
+        message = str(ctx.exception)
+        self.assertIn("媒体清理失败", message)
+        self.assertNotIn("SELECT", message)
+        self.assertNotIn("/data/media", message)
 
 
 if __name__ == "__main__":

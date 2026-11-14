@@ -1,9 +1,9 @@
-"""FastAPI 应用对象（Phase 4C 管理面 + Phase 4D 图片 API transport shell）。
+"""FastAPI 应用对象（Phase 4C 管理面 + 4D 图片 API shell + 5B 签名媒体读取）。
 
-* lifespan 只做 Phase 0 bootstrap（目录、密钥、SQLite、迁移）；
-* **只注册** ``app.admin.routes`` 与 ``app.api.routes`` 的显式白名单路由，以及
-  ``/static`` 静态资源；不注册任何非白名单业务路由、探测端点、账号/导入/OAuth
-  回调或流式端点；
+* lifespan 只做 Phase 0 bootstrap（目录、密钥、SQLite、迁移、过期媒体清理）；
+* **只注册** ``app.admin.routes``、``app.api.routes`` 与 ``app.media.routes`` 的
+  显式白名单路由，以及 ``/static`` 静态资源；不注册任何非白名单业务路由、
+  探测端点、账号/导入/OAuth 回调或流式端点；
 * 交互式文档全部关闭：``docs_url`` / ``redoc_url`` / ``openapi_url`` 均为 ``None``；
 * 启动失败只记录脱敏后的错误类型与消息，绝不记录配置值或密钥内容。
 """
@@ -23,6 +23,7 @@ from app.api.routes import router as api_router
 from app.bootstrap import BootstrapResult, bootstrap
 from app.config import Settings, load_settings
 from app.logging import configure_logging, redact_text
+from app.media.routes import router as media_router
 
 __all__ = ["app", "create_app"]
 
@@ -67,6 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.bootstrap = None
     application.include_router(admin_router)
     application.include_router(api_router)
+    application.include_router(media_router)
     application.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     return application
 
