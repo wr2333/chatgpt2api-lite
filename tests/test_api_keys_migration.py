@@ -67,14 +67,22 @@ class ApiKeysMigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
             tables = _table_names(conn)
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6))
-        self.assertEqual(state.current_version, 6)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7))
+        self.assertEqual(state.current_version, 7)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
-            [(1, "init"), (2, "accounts"), (3, "oauth_sessions"), (4, "api_keys"), (5, "admin"), (6, "images")],
+            [
+                (1, "init"),
+                (2, "accounts"),
+                (3, "oauth_sessions"),
+                (4, "api_keys"),
+                (5, "admin"),
+                (6, "images"),
+                (7, "image_download_tokens"),
+            ],
         )
         self.assertIn(PHASE4_TABLE, tables)
 
@@ -241,7 +249,7 @@ class ApiKeysMigrationTests(unittest.TestCase):
         before = [tuple(row) for row in conn.execute("SELECT * FROM audit_log ORDER BY id")]
         self.assertEqual(len(before), 2)
 
-        self.assertEqual(migrate.run_migrations(conn), (4, 5, 6))
+        self.assertEqual(migrate.run_migrations(conn), (4, 5, 6, 7))
         after = [tuple(row) for row in conn.execute("SELECT * FROM audit_log ORDER BY id")]
         self.assertEqual(after, before)
         # 旧账号行不受 audit_log 表重建影响
@@ -314,7 +322,7 @@ class ApiKeysMigrationTests(unittest.TestCase):
             ).fetchone()[0],
             3,
         )
-        self.assertEqual(migrate.run_migrations(conn), (4, 5, 6))
+        self.assertEqual(migrate.run_migrations(conn), (4, 5, 6, 7))
         conn.execute(
             "INSERT INTO audit_log (actor, action, target_ref) "
             "VALUES ('admin', 'api_key.create', ?)",

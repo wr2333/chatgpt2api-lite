@@ -1,7 +1,8 @@
-"""Phase 4C/4E 管理面 HTTP 接线（唯一允许的管理路由集合）。
+"""Phase 4C/4E/5C 管理面 HTTP 接线（唯一允许的管理路由集合）。
 
 边界：
-* 只注册任务白名单中的 14 个 GET/POST 与 ``/static`` 挂载；
+* 只注册任务白名单中的 19 个 GET/POST 与 ``/static`` 挂载（Phase 5C 新增
+  ``/admin/images`` 图片库 5 条）；
 * 每个请求在同一同步调用栈内打开 SQLite 连接、构造 ``FieldCipher`` /
   ``AdminService`` / ``ApiKeyService`` / ``AccountService``，并在 ``finally``
   关闭；不把连接、密钥或 token 放入 ``app.state``；
@@ -36,7 +37,7 @@ from pathlib import Path
 from typing import Iterator
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from app.accounts.models import (
@@ -67,6 +68,16 @@ from app.api_keys.models import (
 from app.api_keys.service import ApiKeyService
 from app.config import Paths
 from app.db import connect
+from app.media.admin import ImageState, require_batch_ids
+from app.media.downloads import DownloadTokenService, download_content_url
+from app.media.models import (
+    EXTENSIONS,
+    INVALID_INPUT,
+    NOT_FOUND,
+    MediaStorageError,
+    mime_for_format,
+)
+from app.media.service import MediaService
 from app.runtime_settings.models import (
     INVALID_RUNTIME_SETTINGS,
     RUNTIME_FORM_FIELDS,
@@ -103,8 +114,21 @@ _FORM_CSRF = "csrf"
 
 # 管理面固定路径常量：重定向目标只来自这里，绝不接受外部输入。
 ACCOUNTS_PATH = "/admin/accounts"
+IMAGES_PATH = "/admin/images"
 # 删除双步确认的固定值（第二个请求必须原样回传，不参与任何重定向）。
 DELETE_CONFIRM_VALUE = "delete"
+
+# 图片库展示标签（固定白名单，不回显任何未通过白名单的输入）。
+IMAGE_STATE_LABELS = {
+    ImageState.ACTIVE.value: "有效",
+    ImageState.EXPIRED.value: "已过期",
+    ImageState.DELETED.value: "已删除",
+}
+IMAGE_FORMAT_LABELS = {
+    "png": "PNG",
+    "jpeg": "JPEG",
+    "webp": "WebP",
+}
 
 # 列表筛选的展示标签（固定白名单，不回显任何未通过白名单的输入）。
 STATUS_LABELS = {
@@ -181,6 +205,64 @@ def _services(
         accounts = AccountService(conn, cipher)
         runtime = RuntimeSettingsService(conn)
         yield admin, api_keys, accounts, runtime
+    finally:
+        conn.close()
+
+
+def _content_not_found() -> Response:
+    """内容路由统一 404：空体 + 不缓存/不可嗅探/不发送来源。"""
+    response = Response(status_code=404)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+def _file_response(
+    target: Path, media_type: str, *, filename: str | None = None
+) -> Response:
+    """固定 MIME 的图片响应；``filename`` 仅用于下载（attachment）。"""
+    response = FileResponse(target, media_type=media_type, filename=filename)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+def _media_error_response(exc: MediaStorageError) -> Response:
+    """固定映射：非法输入 400 / 不存在 404 / 其它 500（不回显细节）。"""
+    if exc.code == INVALID_INPUT:
+        return _fixed(400, "请求无效")
+    if exc.code == NOT_FOUND:
+        return _fixed(404, "未找到")
+    return _fixed(500, "服务器错误")
+
+
+@contextmanager
+def _media_services(
+    request: Request,
+) -> Iterator[tuple[AdminService, MediaService, DownloadTokenService]]:
+    """单请求同步上下文：管理会话 + 媒体 + 下载令牌，finally 关闭连接。"""
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None:
+        raise AdminError("管理面配置不可用")
+    paths = settings.paths
+    conn = connect(paths.db_path)
+    try:
+        cipher = _open_cipher(paths)
+        admin = AdminService(
+            conn,
+            cipher,
+            initial_password_path=paths.admin_initial_password_path,
+        )
+        media = MediaService(
+            conn,
+            media_dir=paths.media_dir,
+            result_max_bytes=settings.result_max_bytes,
+            base_url=settings.base_url,
+        )
+        tokens = DownloadTokenService(conn, cipher)
+        yield admin, media, tokens
     finally:
         conn.close()
 
@@ -801,3 +883,290 @@ def delete_account(
     except Exception:
         return _fixed(500, "服务器错误")
     return _slide_session(_redirect(ACCOUNTS_PATH), token)
+
+
+# --------------------------------------------------------------- 图片库（Phase 5C）
+def _render_images(
+    request: Request,
+    auth: SessionAuth,
+    listing: object,
+    *,
+    state_value: str,
+    format_value: str,
+) -> Response:
+    return _html(
+        request,
+        "admin_images.html",
+        {
+            "csrf_token": auth.csrf_token,
+            "images": listing.items,
+            "page": listing.page,
+            "page_size": listing.page_size,
+            "total": listing.total,
+            "total_pages": listing.total_pages,
+            "has_previous": listing.has_previous,
+            "has_next": listing.has_next,
+            "state_value": state_value,
+            "format_value": format_value,
+            "state_labels": IMAGE_STATE_LABELS,
+            "format_labels": IMAGE_FORMAT_LABELS,
+            "has_selectable_images": any(
+                image.state in (ImageState.ACTIVE, ImageState.EXPIRED)
+                for image in listing.items
+            ),
+        },
+    )
+
+
+@router.get("/admin/images")
+def images_page(
+    request: Request,
+    state: str = "",
+    format: str = "",
+    page: str = "",
+) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    state_filter: ImageState | None = None
+    format_filter: str | None = None
+    try:
+        with _media_services(request) as (admin, media, _tokens):
+            try:
+                auth = admin.authenticate(token)
+            except AdminSessionInvalid:
+                response = _redirect("/admin/login")
+                _clear_session(response)
+                return response
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                state_filter = (
+                    ImageState.ACTIVE if not state else ImageState.parse(state)
+                )
+                format_filter = None if not format else format
+                listing = media.list_images(
+                    page=_parse_page(page),
+                    state=state_filter,
+                    format=format_filter,
+                )
+            except ValidationError:
+                # 非法页码固定 400，不回显任何输入
+                return _fixed(400, "请求无效")
+            except MediaStorageError as exc:
+                # 非法筛选 400 / not_found 404 / 其它（含 db_failed）500，不回显
+                return _media_error_response(exc)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(
+        _render_images(
+            request,
+            auth,
+            listing,
+            state_value=state_filter.value,
+            format_value="" if format_filter is None else format_filter,
+        ),
+        token,
+    )
+
+
+@router.get("/admin/images/{image_id}/content")
+def image_content(request: Request, image_id: str) -> Response:
+    """图片内容：空 query 走会话预览；恰好一个 ``download`` query 走一次性令牌。
+
+    两条分支**互不代偿**：令牌分支绝不接受会话 cookie，预览分支拒绝任何
+    query（包括 ``download``）。所有失败统一空体 404 + 固定安全头。
+    """
+    query_items = request.query_params.multi_items()
+    if not query_items:
+        return _image_content_preview(request, image_id)
+    if len(query_items) != 1 or query_items[0][0] != "download":
+        return _content_not_found()
+    return _image_content_download(request, image_id, query_items[0][1])
+
+
+def _image_content_preview(request: Request, image_id: str) -> Response:
+    """会话预览分支：绝不使用公开签名路由，也不接受任何 query 参数。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _content_not_found()
+    try:
+        with _media_services(request) as (admin, media, _tokens):
+            try:
+                auth = admin.authenticate(token)
+            except AdminSessionInvalid:
+                return _content_not_found()
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                record, target = media.open_active_image(image_id)
+            except MediaStorageError:
+                return _content_not_found()
+            media_type = mime_for_format(record.format)
+    except AdminError:
+        return _content_not_found()
+    except Exception:
+        return _content_not_found()
+    return _slide_session(_file_response(target, media_type), token)
+
+
+def _image_content_download(
+    request: Request, image_id: str, raw_token: str
+) -> Response:
+    """一次性令牌分支：先原子消费绑定令牌，再打开活跃图片。"""
+    try:
+        with _media_services(request) as (_admin, media, tokens):
+            if not tokens.consume(raw_token, image_id):
+                return _content_not_found()
+            try:
+                record, target = media.open_active_image(image_id)
+            except MediaStorageError:
+                return _content_not_found()
+            media_type = mime_for_format(record.format)
+            filename = f"{record.id}.{EXTENSIONS[record.format]}"
+    except AdminError:
+        return _content_not_found()
+    except Exception:
+        return _content_not_found()
+    return _file_response(target, media_type, filename=filename)
+
+
+@router.post("/admin/images/{image_id}/download")
+def download_image(
+    request: Request,
+    image_id: str,
+    csrf: str = Form(""),
+) -> Response:
+    """签发一次性下载令牌；明文只出现在一次 303 Location 中。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _media_services(request) as (admin, _media, tokens):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                raw_token = tokens.issue(image_id)
+                location = download_content_url(image_id, raw_token)
+            except MediaStorageError as exc:
+                return _media_error_response(exc)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(location), token)
+
+
+@router.post("/admin/images/{image_id}/delete")
+def delete_image(
+    request: Request,
+    image_id: str,
+    confirm: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """软删除双步确认：同一路径；首个无 ``confirm`` 的请求只渲染确认页。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _media_services(request) as (admin, media, _tokens):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            if confirm != DELETE_CONFIRM_VALUE:
+                # 第一步：只读取安全单项视图并渲染确认页，绝不删除
+                try:
+                    item = media.image_summary(image_id)
+                except MediaStorageError as exc:
+                    return _media_error_response(exc)
+                if item is None or item.state is ImageState.DELETED:
+                    return _fixed(404, "未找到")
+                return _slide_session(
+                    _html(
+                        request,
+                        "admin_image_delete.html",
+                        {
+                            "csrf_token": auth.csrf_token,
+                            "image": item,
+                            "confirm_value": DELETE_CONFIRM_VALUE,
+                            "state_labels": IMAGE_STATE_LABELS,
+                            "format_labels": IMAGE_FORMAT_LABELS,
+                        },
+                    ),
+                    token,
+                )
+            try:
+                deleted = media.delete_result(image_id)
+            except MediaStorageError as exc:
+                return _media_error_response(exc)
+            if not deleted:
+                return _fixed(404, "未找到")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(IMAGES_PATH), token)
+
+
+@router.post("/admin/images/batch-delete")
+def batch_delete_images(
+    request: Request,
+    selected: list[str] = Form([]),
+    confirm: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """批量软删除双步确认：第一步只展示安全列表，第二步重新校验后再删除。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _media_services(request) as (admin, media, _tokens):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                clean_ids = require_batch_ids(selected)
+            except MediaStorageError:
+                return _fixed(400, "请求无效")
+            if confirm != DELETE_CONFIRM_VALUE:
+                # 第一步：只读安全列表，绝不删除
+                try:
+                    items = media.image_summaries(clean_ids)
+                except MediaStorageError as exc:
+                    return _media_error_response(exc)
+                return _slide_session(
+                    _html(
+                        request,
+                        "admin_image_batch_delete.html",
+                        {
+                            "csrf_token": auth.csrf_token,
+                            "images": items,
+                            "confirm_value": DELETE_CONFIRM_VALUE,
+                            "state_labels": IMAGE_STATE_LABELS,
+                            "format_labels": IMAGE_FORMAT_LABELS,
+                        },
+                    ),
+                    token,
+                )
+            try:
+                # 第二步：服务层重新校验全部 ID，任一非法即不写任何 deleted_at
+                media.batch_delete_results(clean_ids)
+            except MediaStorageError as exc:
+                return _media_error_response(exc)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(IMAGES_PATH), token)

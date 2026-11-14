@@ -14,6 +14,8 @@ MEDIA_SOURCES = (
     MEDIA / "repository.py",
     MEDIA / "storage.py",
     MEDIA / "service.py",
+    MEDIA / "admin.py",
+    MEDIA / "downloads.py",
     MEDIA / "routes.py",
 )
 CORE_SOURCES = MEDIA_SOURCES[:-1]
@@ -111,6 +113,34 @@ class MediaPackageBoundaryTests(unittest.TestCase):
         self.assertNotIn("ALTER TABLE", sql)
         self.assertIn("ON DELETE SET NULL", sql)
 
+    def test_download_token_migration_stores_only_hash(self) -> None:
+        sql = (APP / "migrations" / "0007_image_download_tokens.sql").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("BLOB", sql.upper())
+        self.assertNotIn("ALTER TABLE", sql)
+        self.assertNotIn("DROP TABLE", sql)
+        self.assertNotIn("INSERT INTO audit_log", sql)
+        self.assertIn("token_hash", sql)
+        self.assertIn("ON DELETE CASCADE", sql)
+        self.assertIn("purpose = 'download'", sql)
+        # 不存在明文/原始令牌列
+        for marker in ("raw_token", "token TEXT", "plaintext"):
+            self.assertNotIn(marker, sql)
+
+    def test_download_service_never_stores_or_logs_raw_tokens(self) -> None:
+        downloads = (MEDIA / "downloads.py").read_text(encoding="utf-8")
+        self.assertIn("sealed_digest", downloads)
+        self.assertIn("DOWNLOAD_TOKEN_TTL_SECONDS", downloads)
+        repository = (MEDIA / "repository.py").read_text(encoding="utf-8")
+        self.assertIn("token_hash", repository)
+        self.assertNotIn("raw_token", repository)
+        for path in (MEDIA / "downloads.py", MEDIA / "admin.py"):
+            text = path.read_text(encoding="utf-8")
+            for marker in ("print(", "logging", "logger", "FieldCipher"):
+                with self.subTest(path=path.name, marker=marker):
+                    self.assertNotIn(marker, text)
+
     def test_no_other_router_hub_in_media_package(self) -> None:
         for path in MEDIA_SOURCES:
             text = path.read_text(encoding="utf-8")
@@ -123,7 +153,9 @@ class MediaPackageBoundaryTests(unittest.TestCase):
     def test_media_reads_no_credentials_and_no_upstream_adapter(self) -> None:
         service = (MEDIA / "service.py").read_text(encoding="utf-8")
         storage = (MEDIA / "storage.py").read_text(encoding="utf-8")
-        for text in (service, storage):
+        downloads = (MEDIA / "downloads.py").read_text(encoding="utf-8")
+        admin = (MEDIA / "admin.py").read_text(encoding="utf-8")
+        for text in (service, storage, downloads, admin):
             self.assertNotIn("account_secrets", text)
             self.assertNotIn("access_token", text)
             self.assertNotIn("refresh_token", text)
@@ -131,10 +163,18 @@ class MediaPackageBoundaryTests(unittest.TestCase):
             self.assertNotIn("UpstreamImageAdapter", text)
             self.assertNotIn("UnconfiguredImageAdapter", text)
 
+    def test_docs_state_phase5c_implemented_and_limits(self) -> None:
+        init = (MEDIA / "__init__.py").read_text(encoding="utf-8")
+        self.assertIn("Phase 5C", init)
+        self.assertIn("一次性下载令牌", init)
+        self.assertNotIn("已批准未实施", init)
+        # 不声称真实 adapter/假图/恢复能力存在
+        self.assertNotIn("真实上游 adapter 已实现", init)
+        self.assertIn("批量恢复", init)
+
     def test_docs_do_not_claim_phase5c_implemented(self) -> None:
         init = (MEDIA / "__init__.py").read_text(encoding="utf-8")
         self.assertIn("Phase 5C", init)
-        self.assertIn("已批准未实施", init)
         self.assertNotIn("下载令牌已实现", init)
 
 

@@ -12,16 +12,28 @@ from __future__ import annotations
 
 import sqlite3
 
-from app.media.models import StoredImage, image_from_row
+from app.media.admin import (
+    AdminImageListItem,
+    ImageState,
+    image_state_for,
+)
+from app.media.models import StoredImage, image_from_row, require_format
 
 __all__ = [
     "COLUMNS",
+    "consume_download_token",
+    "count_admin_images",
     "get_active_image",
+    "get_admin_image_summary",
     "get_image",
+    "get_images",
+    "insert_download_token",
     "insert_image",
+    "list_admin_images",
     "list_expired",
     "list_image_paths",
     "mark_deleted",
+    "purge_download_tokens",
 ]
 
 COLUMNS = (
@@ -69,6 +81,35 @@ WHERE id = ? AND deleted_at IS NULL
 
 # 只取路径列：用于判定哪些 images/ 文件名仍受数据库记录保护。
 _SELECT_PATHS = "SELECT path FROM images"
+
+# 管理面只读列表列：绝不包含 account_id/path/sha256。
+_ADMIN_LIST_COLUMNS = "id, format, bytes, created_at, expires_at, deleted_at"
+_ADMIN_SELECT = f"SELECT {_ADMIN_LIST_COLUMNS} FROM images"
+_ADMIN_SUMMARY = _ADMIN_SELECT + " WHERE id = ?"
+
+# 下载令牌：只存密钥化摘要；明文不进入本模块。
+_INSERT_DOWNLOAD_TOKEN = """
+INSERT INTO image_download_tokens (
+    id, image_id, token_hash, purpose, created_at, expires_at, consumed_at
+) VALUES (?, ?, ?, ?, ?, ?, NULL)
+"""
+
+# 原子条件消费：token_hash + image_id + purpose + 未消费 + 未过期；
+# consumed_at 取 max(now, created_at)，系统时钟回拨时不早于 created_at。
+_CONSUME_DOWNLOAD_TOKEN = """
+UPDATE image_download_tokens
+SET consumed_at = max(?, created_at)
+WHERE token_hash = ?
+  AND image_id = ?
+  AND purpose = ?
+  AND consumed_at IS NULL
+  AND expires_at > ?
+"""
+
+_PURGE_DOWNLOAD_TOKENS = """
+DELETE FROM image_download_tokens
+WHERE consumed_at IS NOT NULL OR expires_at <= ?
+"""
 
 
 def _as_mapping(row: object) -> dict[str, object]:
@@ -140,3 +181,155 @@ def list_image_paths(conn: sqlite3.Connection) -> tuple[str, ...]:
         if isinstance(value, str):
             paths.append(value)
     return tuple(paths)
+
+
+def _admin_row_to_item(
+    row: object, *, now: str
+) -> AdminImageListItem:
+    """由只读列表行构造安全视图（派生状态；不读取其它列）。"""
+    if isinstance(row, sqlite3.Row):
+        values = {name: row[name] for name in (
+            "id",
+            "format",
+            "bytes",
+            "created_at",
+            "expires_at",
+            "deleted_at",
+        )}
+    else:
+        values = dict(
+            zip(
+                ("id", "format", "bytes", "created_at", "expires_at", "deleted_at"),
+                tuple(row),  # type: ignore[arg-type]
+            )
+        )
+    expires_at = values["expires_at"]
+    deleted_at = values["deleted_at"]
+    return AdminImageListItem(
+        id=str(values["id"]),
+        format=str(values["format"]),
+        bytes=int(values["bytes"]),  # type: ignore[arg-type]
+        created_at=str(values["created_at"]),
+        expires_at=None if expires_at is None else str(expires_at),
+        deleted_at=None if deleted_at is None else str(deleted_at),
+        state=image_state_for(
+            expires_at=None if expires_at is None else str(expires_at),
+            deleted_at=None if deleted_at is None else str(deleted_at),
+            now=now,
+        ),
+    )
+
+
+def _admin_where(
+    state: ImageState | str | None,
+    fmt: str | None,
+    now: str,
+) -> tuple[str, list[object]]:
+    """固定列名 + 参数绑定的状态/格式筛选（值只来自白名单）。"""
+    resolved = ImageState.ACTIVE if state is None else ImageState.parse(state)
+    if resolved is ImageState.ACTIVE:
+        clauses = ["deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"]
+        params: list[object] = [now]
+    elif resolved is ImageState.EXPIRED:
+        clauses = ["deleted_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?"]
+        params = [now]
+    else:
+        clauses = ["deleted_at IS NOT NULL"]
+        params = []
+    if fmt is not None:
+        clauses.append("format = ?")
+        params.append(require_format(fmt))
+    return " WHERE " + " AND ".join(clauses), params
+
+
+def count_admin_images(
+    conn: sqlite3.Connection,
+    *,
+    state: ImageState | str | None = None,
+    format: str | None = None,
+    now: str,
+) -> int:
+    where, params = _admin_where(state, format, now)
+    row = conn.execute(f"SELECT COUNT(*) FROM images{where}", params).fetchone()
+    return 0 if row is None else int(row[0])
+
+
+def list_admin_images(
+    conn: sqlite3.Connection,
+    *,
+    state: ImageState | str | None = None,
+    format: str | None = None,
+    now: str,
+    limit: int,
+    offset: int,
+) -> tuple[AdminImageListItem, ...]:
+    """只读安全列表：``created_at DESC, id DESC`` 稳定序。"""
+    if type(limit) is not int or limit < 1:
+        raise ValueError("limit 必须是正整数")
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset 必须是非负整数")
+    where, params = _admin_where(state, format, now)
+    rows = conn.execute(
+        f"{_ADMIN_SELECT}{where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        [*params, limit, offset],
+    ).fetchall()
+    return tuple(_admin_row_to_item(row, now=now) for row in rows)
+
+
+def get_admin_image_summary(
+    conn: sqlite3.Connection, image_id: str, *, now: str
+) -> AdminImageListItem | None:
+    """单条只读安全视图（确认页用）；不含账号关联/路径/摘要。"""
+    row = conn.execute(_ADMIN_SUMMARY, (image_id,)).fetchone()
+    return None if row is None else _admin_row_to_item(row, now=now)
+
+
+def get_images(
+    conn: sqlite3.Connection, image_ids: tuple[str, ...]
+) -> tuple[StoredImage, ...]:
+    """按固定数量的占位符读取多条记录（参数绑定，不做字符串拼接）。"""
+    if not isinstance(image_ids, tuple) or not image_ids:
+        raise ValueError("image_ids 必须是非空元组")
+    placeholders = ", ".join("?" for _ in image_ids)
+    rows = conn.execute(
+        f"{_SELECT_SQL} WHERE id IN ({placeholders})", list(image_ids)
+    ).fetchall()
+    return tuple(image_from_row(_as_mapping(row)) for row in rows)
+
+
+def insert_download_token(
+    conn: sqlite3.Connection,
+    *,
+    token_id: str,
+    image_id: str,
+    token_hash: str,
+    purpose: str,
+    created_at: str,
+    expires_at: str,
+) -> None:
+    """固定列插入（只存摘要）；调用方负责碰撞重试与错误映射。"""
+    conn.execute(
+        _INSERT_DOWNLOAD_TOKEN,
+        (token_id, image_id, token_hash, purpose, created_at, expires_at),
+    )
+
+
+def consume_download_token(
+    conn: sqlite3.Connection,
+    *,
+    token_hash: str,
+    image_id: str,
+    purpose: str,
+    now: str,
+) -> bool:
+    """原子条件消费；只有未消费且未过期的绑定令牌返回 True。"""
+    cursor = conn.execute(
+        _CONSUME_DOWNLOAD_TOKEN, (now, token_hash, image_id, purpose, now)
+    )
+    return cursor.rowcount > 0
+
+
+def purge_download_tokens(conn: sqlite3.Connection, *, now: str) -> int:
+    """删除已消费或已过期令牌；返回删除条数。"""
+    cursor = conn.execute(_PURGE_DOWNLOAD_TOKENS, (now,))
+    return cursor.rowcount

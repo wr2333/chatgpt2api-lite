@@ -56,10 +56,10 @@ class OAuthSessionsMigrationTests(unittest.TestCase):
             second = migrate.run_migrations(conn)
             state = migrate.state(conn)
             tables = _table_names(conn)
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6))
-        self.assertEqual(state.current_version, 6)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7))
+        self.assertEqual(state.current_version, 7)
         self.assertIn(PHASE3_TABLE, tables)
         self.assertLessEqual({"app_meta", "settings", "accounts"}, tables)
 

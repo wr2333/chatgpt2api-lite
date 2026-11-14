@@ -70,6 +70,11 @@ class AdminPackageBoundaryTests(unittest.TestCase):
                 '@router.post("/admin/accounts/{account_id}/enable")',
                 '@router.post("/admin/accounts/{account_id}/disable")',
                 '@router.post("/admin/accounts/{account_id}/delete")',
+                '@router.get("/admin/images")',
+                '@router.get("/admin/images/{image_id}/content")',
+                '@router.post("/admin/images/{image_id}/download")',
+                '@router.post("/admin/images/{image_id}/delete")',
+                '@router.post("/admin/images/batch-delete")',
             ],
         )
         for forbidden in (

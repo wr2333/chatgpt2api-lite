@@ -70,10 +70,10 @@ class AdminMigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
             tables = _table_names(conn)
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6))
-        self.assertEqual(state.current_version, 6)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7))
+        self.assertEqual(state.current_version, 7)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -84,6 +84,7 @@ class AdminMigrationTests(unittest.TestCase):
                 (4, "api_keys"),
                 (5, "admin"),
                 (6, "images"),
+                (7, "image_download_tokens"),
             ],
         )
         self.assertLessEqual(

@@ -18,6 +18,7 @@ BUSINESS_TABLES = {
     "accounts",
     "account_secrets",
     "images",
+    "image_download_tokens",
     "api_keys",
     "oauth_sessions",
     "import_sessions",
@@ -66,20 +67,28 @@ class AccountsMigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
 
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6))
-        self.assertEqual(state.current_version, 6)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7))
+        self.assertEqual(state.current_version, 7)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
-            [(1, "init"), (2, "accounts"), (3, "oauth_sessions"), (4, "api_keys"), (5, "admin"), (6, "images")],
+            [
+                (1, "init"),
+                (2, "accounts"),
+                (3, "oauth_sessions"),
+                (4, "api_keys"),
+                (5, "admin"),
+                (6, "images"),
+                (7, "image_download_tokens"),
+            ],
         )
         self.assertLessEqual(
             {"app_meta", "settings", "accounts", "account_secrets", "audit_log"},
             tables,
         )
-        # Phase 1 不创建其它业务表（0006 只建 images，import_sessions 仍为占位）
+        # Phase 1 不创建其它业务表（0006 建 images、0007 建 image_download_tokens；import_sessions 仍为占位）
         self.assertEqual(
             tables & BUSINESS_TABLES,
             {
@@ -89,6 +98,7 @@ class AccountsMigrationTests(unittest.TestCase):
                 "oauth_sessions",
                 "api_keys",
                 "images",
+                "image_download_tokens",
             },
         )
 

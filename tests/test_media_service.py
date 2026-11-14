@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import tempfile
@@ -19,6 +20,12 @@ from app import db, migrate
 from app.config import Paths
 from app.images import signing
 from app.media import repository, storage
+from app.media.admin import ImageState
+from app.media.downloads import (
+    DOWNLOAD_TOKEN_LABEL,
+    DownloadTokenService,
+    download_content_url,
+)
 from app.media.models import MediaStorageError, StoredImage, format_utc
 from app.media.service import MediaService
 from app.runtime_settings.models import RuntimeSettingsError
@@ -29,6 +36,20 @@ JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 16
 WEBP = b"RIFF" + b"\x10\x00\x00\x00" + b"WEBP" + b"\x00" * 16
 KEY = b"\x01" * 32
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+class FakeDigestCipher:
+    """测试用假密码器：确定性摘要；不保存任何明文。"""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.value_override: str | None = None
+
+    def sealed_digest(self, value: str, label: str) -> str:
+        self.calls.append((label, value))
+        if self.value_override is not None:
+            return self.value_override
+        return hashlib.sha256((label + "\x00" + value).encode("utf-8")).hexdigest()
 
 
 def _iso(moment: datetime) -> str:
@@ -671,6 +692,401 @@ class OpenActiveImageSafetyTests(MediaServiceTestBase):
                 self.service().open_active_image("6" * 32, now=NOW)
         self.assertEqual(ctx.exception.code, "db_failed")
         self.assertEqual(str(ctx.exception), "db_failed")
+
+
+class DownloadTokenServiceTests(MediaServiceTestBase):
+    """一次性下载令牌：只存摘要、绑定、300 秒、单次消费与固定错误。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.cipher = FakeDigestCipher()
+        self.image = self.seed("a" * 32, expires_at=NOW + timedelta(days=1))
+
+    def tokens(self) -> DownloadTokenService:
+        return DownloadTokenService(self.conn, self.cipher)
+
+    def token_rows(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT id, image_id, token_hash, purpose, created_at, expires_at,"
+            " consumed_at FROM image_download_tokens ORDER BY id"
+        ).fetchall()
+
+    def test_issue_stores_only_digest_with_300s_expiry(self) -> None:
+        raw = self.tokens().issue(self.image.id, now=NOW)
+        self.assertRegex(raw, r"\A[A-Za-z0-9_-]{32,128}\Z")
+        rows = self.token_rows()
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row[1], self.image.id)
+        self.assertEqual(row[3], "download")
+        self.assertEqual(row[4], "2026-01-01T00:00:00.000000Z")
+        self.assertEqual(row[5], "2026-01-01T00:05:00.000000Z")
+        self.assertIsNone(row[6])
+        self.assertNotEqual(row[2], raw)
+        self.assertEqual(row[2], self.cipher.sealed_digest(raw, DOWNLOAD_TOKEN_LABEL))
+        self.assertNotIn(raw, str(row))
+        self.assertNotIn("a" * 32, repr(self.tokens()))
+
+    def test_issue_rejects_missing_expired_deleted_or_invalid(self) -> None:
+        expired = self.seed(
+            "b" * 32,
+            created_at=NOW - timedelta(days=10),
+            expires_at=NOW - timedelta(days=1),
+        )
+        deleted = self.seed(
+            "c" * 32, deleted_at="2026-01-05T00:00:00.000000Z"
+        )
+        for image_id, expected in (
+            ("d" * 32, "not_found"),
+            (expired.id, "not_found"),
+            (deleted.id, "not_found"),
+            ("NOT-HEX", "invalid_input"),
+        ):
+            with self.subTest(image_id=image_id):
+                with self.assertRaises(MediaStorageError) as ctx:
+                    self.tokens().issue(image_id, now=NOW)
+                self.assertEqual(ctx.exception.code, expected)
+        self.assertEqual(self.token_rows(), [])
+
+    def test_consume_is_single_use_and_bound_to_image(self) -> None:
+        service = self.tokens()
+        raw = service.issue(self.image.id, now=NOW)
+        other = self.seed("e" * 32, expires_at=NOW + timedelta(days=1))
+        self.assertFalse(service.consume(raw, other.id, now=NOW))
+        self.assertTrue(service.consume(raw, self.image.id, now=NOW))
+        self.assertFalse(service.consume(raw, self.image.id, now=NOW))
+        row = self.token_rows()[0]
+        self.assertIsNotNone(row[6])
+
+    def test_consume_rejects_expired_bad_or_malformed(self) -> None:
+        service = self.tokens()
+        raw = service.issue(self.image.id, now=NOW)
+        self.assertFalse(
+            service.consume(raw, self.image.id, now=NOW + timedelta(seconds=301))
+        )
+        self.assertFalse(service.consume("short", self.image.id, now=NOW))
+        self.assertFalse(service.consume(raw, "NOT-HEX", now=NOW))
+        self.assertFalse(service.consume(None, self.image.id, now=NOW))
+
+    def test_consume_clamps_clock_rollback(self) -> None:
+        raw = self.tokens().issue(self.image.id, now=NOW)
+        self.assertTrue(
+            self.tokens().consume(
+                raw, self.image.id, now=NOW - timedelta(days=1)
+            )
+        )
+        row = self.token_rows()[0]
+        self.assertGreaterEqual(row[6], row[4])
+
+    def test_purge_removes_consumed_and_expired_only(self) -> None:
+        service = self.tokens()
+        first = service.issue(self.image.id, now=NOW)
+        service.issue(self.image.id, now=NOW)
+        service.issue(self.image.id, now=NOW)
+        self.assertTrue(service.consume(first, self.image.id, now=NOW))
+        remaining_before = len(self.token_rows())
+        purged = service.purge(now=NOW + timedelta(seconds=1))
+        self.assertEqual(purged, remaining_before - 2)
+        self.assertEqual(len(self.token_rows()), 2)
+        purged_all = service.purge(now=NOW + timedelta(seconds=400))
+        self.assertEqual(purged_all, 2)
+        self.assertEqual(self.token_rows(), [])
+
+    def test_collision_retry_is_fixed(self) -> None:
+        with mock.patch.object(
+            repository,
+            "insert_download_token",
+            side_effect=sqlite3.IntegrityError("UNIQUE token_hash"),
+        ) as patched:
+            with self.assertRaises(MediaStorageError) as ctx:
+                self.tokens().issue(self.image.id, now=NOW)
+        self.assertEqual(ctx.exception.code, "db_failed")
+        self.assertEqual(patched.call_count, 3)
+        self.assertNotIn("UNIQUE", str(ctx.exception))
+
+    def test_sqlite_errors_are_fixed_codes(self) -> None:
+        raw = self.tokens().issue(self.image.id, now=NOW)
+        with mock.patch.object(
+            repository, "consume_download_token", side_effect=sqlite3.OperationalError("x")
+        ):
+            with self.assertRaises(MediaStorageError) as ctx:
+                self.tokens().consume(raw, self.image.id, now=NOW)
+        self.assertEqual(ctx.exception.code, "db_failed")
+        with mock.patch.object(
+            repository, "purge_download_tokens", side_effect=sqlite3.OperationalError("x")
+        ):
+            with self.assertRaises(MediaStorageError) as ctx:
+                self.tokens().purge(now=NOW)
+        self.assertEqual(ctx.exception.code, "db_failed")
+        with mock.patch.object(
+            repository, "get_active_image", side_effect=sqlite3.OperationalError("x")
+        ):
+            with self.assertRaises(MediaStorageError) as ctx:
+                self.tokens().issue("f" * 32, now=NOW)
+        self.assertEqual(ctx.exception.code, "db_failed")
+
+    def test_invalid_cipher_output_is_rejected(self) -> None:
+        self.cipher.value_override = "zz"
+        with self.assertRaises(MediaStorageError) as ctx:
+            self.tokens().issue(self.image.id, now=NOW)
+        self.assertEqual(ctx.exception.code, "invalid_input")
+        self.assertEqual(self.token_rows(), [])
+        self.assertFalse(self.tokens().consume("a" * 43, self.image.id, now=NOW))
+
+    def test_content_url_has_single_download_query(self) -> None:
+        raw = self.tokens().issue(self.image.id, now=NOW)
+        url = download_content_url(self.image.id, raw)
+        self.assertEqual(
+            url, f"/admin/images/{self.image.id}/content?download={raw}"
+        )
+        for bad in ("a b", "a+b", "a/b", "", None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(MediaStorageError):
+                    download_content_url(self.image.id, bad)
+
+
+class AdminImageListingTests(MediaServiceTestBase):
+    """管理面列表：默认 active、状态/格式筛选、固定 25/页、仅安全字段。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.active = self.seed(
+            "a" * 32, fmt="png", expires_at=NOW + timedelta(days=10)
+        )
+        self.permanent = self.seed("b" * 32, fmt="jpeg", data=JPEG, expires_at=None)
+        self.expired = self.seed(
+            "c" * 32,
+            fmt="webp",
+            data=WEBP,
+            created_at=NOW - timedelta(days=10),
+            expires_at=NOW - timedelta(days=1),
+        )
+        self.deleted = self.seed(
+            "d" * 32, deleted_at="2026-01-05T00:00:00.000000Z"
+        )
+
+    def test_default_lists_only_active_and_exposes_safe_fields(self) -> None:
+        page = self.service().list_images(now=NOW)
+        self.assertEqual(
+            {item.id for item in page.items}, {self.active.id, self.permanent.id}
+        )
+        self.assertEqual(page.page_size, 25)
+        self.assertEqual(page.total, 2)
+        for item in page.items:
+            self.assertIs(item.state, ImageState.ACTIVE)
+            self.assertEqual(
+                set(item.__slots__),
+                {
+                    "id",
+                    "format",
+                    "bytes",
+                    "created_at",
+                    "expires_at",
+                    "deleted_at",
+                    "state",
+                },
+            )
+            self.assertNotIn(item.id, repr(item))
+
+    def test_state_filters_select_exactly_one_bucket(self) -> None:
+        service = self.service()
+        expired = service.list_images(state="expired", now=NOW)
+        self.assertEqual([item.id for item in expired.items], [self.expired.id])
+        deleted = service.list_images(state="deleted", now=NOW)
+        self.assertEqual([item.id for item in deleted.items], [self.deleted.id])
+        deleted_item = deleted.items[0]
+        self.assertIs(deleted_item.state, ImageState.DELETED)
+        active = service.list_images(state=ImageState.ACTIVE, now=NOW)
+        self.assertEqual(len(active.items), 2)
+        for bad in ("", "all", "ACTIVE", "active "):
+            with self.subTest(state=bad):
+                with self.assertRaises(MediaStorageError) as ctx:
+                    service.list_images(state=bad, now=NOW)
+                self.assertEqual(ctx.exception.code, "invalid_input")
+
+    def test_format_filter_and_invalid_format(self) -> None:
+        service = self.service()
+        page = service.list_images(format="jpeg", now=NOW)
+        self.assertEqual([item.id for item in page.items], [self.permanent.id])
+        self.assertEqual(
+            [item.id for item in service.list_images(format="png", now=NOW).items],
+            [self.active.id],
+        )
+        with self.assertRaises(MediaStorageError) as ctx:
+            service.list_images(format="gif", now=NOW)
+        self.assertEqual(ctx.exception.code, "invalid_format")
+
+    def test_invalid_or_out_of_range_page_is_fixed(self) -> None:
+        service = self.service()
+        for page in (0, -1, "1", True, 1.5):
+            with self.subTest(page=page):
+                with self.assertRaises(MediaStorageError) as ctx:
+                    service.list_images(page=page, now=NOW)  # type: ignore[arg-type]
+                self.assertEqual(ctx.exception.code, "invalid_input")
+        with self.assertRaises(MediaStorageError):
+            service.list_images(page=2, now=NOW)
+
+    def test_pagination_uses_fixed_page_size(self) -> None:
+        for index in range(30):
+            image_id = f"{0x1000 + index:032x}"
+            self.seed(image_id, expires_at=NOW + timedelta(days=10))
+        service = self.service()
+        first = service.list_images(page=1, now=NOW)
+        second = service.list_images(page=2, now=NOW)
+        self.assertEqual(first.total, 32)
+        self.assertEqual(first.total_pages, 2)
+        self.assertEqual(len(first.items), 25)
+        self.assertEqual(len(second.items), 7)
+        self.assertTrue(first.has_next)
+        self.assertFalse(first.has_previous)
+        self.assertTrue(second.has_previous)
+        self.assertFalse(second.has_next)
+
+    def test_summary_is_safe_and_missing_is_none(self) -> None:
+        service = self.service()
+        item = service.image_summary(self.active.id, now=NOW)
+        self.assertEqual(item.masked_id, "aaaaaa...aaaaaa")
+        self.assertIsNone(service.image_summary("f" * 32, now=NOW))
+        self.assertIs(
+            service.image_summary(self.deleted.id, now=NOW).state,
+            ImageState.DELETED,
+        )
+        with self.assertRaises(MediaStorageError) as ctx:
+            service.image_summary("nope", now=NOW)
+        self.assertEqual(ctx.exception.code, "invalid_input")
+
+
+class BatchDeleteTests(MediaServiceTestBase):
+    """批量软删除：全部预校验、固定上限/唯一、单事务标记、失败回滚。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.first = self.seed("a" * 32, expires_at=NOW + timedelta(days=1))
+        self.second = self.seed(
+            "b" * 32, fmt="jpeg", data=JPEG, expires_at=None
+        )
+        self.deleted = self.seed(
+            "c" * 32, deleted_at="2026-01-05T00:00:00.000000Z"
+        )
+
+    def file(self, image: StoredImage) -> Path:
+        return self.paths.media_dir / image.path
+
+    def deleted_at(self, image_id: str) -> str | None:
+        record = repository.get_image(self.conn, image_id)
+        return None if record is None else record.deleted_at
+
+    def test_batch_removes_files_then_marks_in_one_transaction(self) -> None:
+        ids = (self.first.id, self.second.id)
+        self.assertEqual(self.service().batch_delete_results(ids, now=NOW), 2)
+        for image in (self.first, self.second):
+            self.assertFalse(self.file(image).exists())
+            self.assertEqual(
+                self.deleted_at(image.id), "2026-01-01T00:00:00.000000Z"
+            )
+
+    def test_missing_id_aborts_before_any_file_or_mark(self) -> None:
+        with self.assertRaises(MediaStorageError) as ctx:
+            self.service().batch_delete_results(
+                (self.first.id, "f" * 32), now=NOW
+            )
+        self.assertEqual(ctx.exception.code, "not_found")
+        self.assertTrue(self.file(self.first).exists())
+        self.assertIsNone(self.deleted_at(self.first.id))
+
+    def test_already_deleted_id_aborts(self) -> None:
+        with self.assertRaises(MediaStorageError) as ctx:
+            self.service().batch_delete_results(
+                (self.first.id, self.deleted.id), now=NOW
+            )
+        self.assertEqual(ctx.exception.code, "not_found")
+        self.assertTrue(self.file(self.first).exists())
+        self.assertIsNone(self.deleted_at(self.first.id))
+
+    def test_invalid_selection_is_fixed_and_writes_nothing(self) -> None:
+        cases = (
+            (),
+            (self.first.id, self.first.id),
+            (self.first.id, "bad"),
+            (self.first.id, self.first.id.upper()),
+            tuple(f"{index:032x}" for index in range(101)),
+        )
+        for ids in cases:
+            with self.subTest(count=len(ids)):
+                with self.assertRaises(MediaStorageError) as ctx:
+                    self.service().batch_delete_results(ids, now=NOW)
+                self.assertEqual(ctx.exception.code, "invalid_input")
+        self.assertTrue(self.file(self.first).exists())
+        self.assertIsNone(self.deleted_at(self.first.id))
+
+    def test_file_failure_fails_closed_without_marks(self) -> None:
+        with mock.patch.object(
+            storage,
+            "delete_image",
+            side_effect=MediaStorageError("delete_failed"),
+        ):
+            with self.assertRaises(MediaStorageError) as ctx:
+                self.service().batch_delete_results(
+                    (self.first.id, self.second.id), now=NOW
+                )
+        self.assertEqual(ctx.exception.code, "delete_failed")
+        self.assertIsNone(self.deleted_at(self.first.id))
+        self.assertIsNone(self.deleted_at(self.second.id))
+
+    def test_sqlite_failures_are_fixed(self) -> None:
+        with mock.patch.object(
+            repository, "get_images", side_effect=sqlite3.OperationalError("x")
+        ):
+            with self.assertRaises(MediaStorageError) as ctx:
+                self.service().batch_delete_results((self.first.id,), now=NOW)
+        self.assertEqual(ctx.exception.code, "db_failed")
+        with mock.patch.object(
+            repository,
+            "mark_deleted",
+            side_effect=sqlite3.OperationalError("x"),
+        ):
+            with self.assertRaises(MediaStorageError) as ctx:
+                self.service().batch_delete_results((self.first.id,), now=NOW)
+        self.assertEqual(ctx.exception.code, "db_failed")
+        self.assertIsNone(self.deleted_at(self.first.id))
+
+    def test_image_summaries_prevalidate_without_deleting(self) -> None:
+        service = self.service()
+        items = service.image_summaries([self.first.id, self.second.id], now=NOW)
+        self.assertEqual([item.id for item in items], [self.first.id, self.second.id])
+        for ids, expected in (
+            ((self.first.id, "f" * 32), "not_found"),
+            ((self.deleted.id,), "not_found"),
+            ((), "invalid_input"),
+            ((self.first.id, self.first.id), "invalid_input"),
+        ):
+            with self.subTest(ids=ids):
+                with self.assertRaises(MediaStorageError) as ctx:
+                    service.image_summaries(ids, now=NOW)
+                self.assertEqual(ctx.exception.code, expected)
+
+
+class AdminSoftDeleteTests(MediaServiceTestBase):
+    """管理员显式删除：永久/已过期图片也可软删除（文件立即删除）。"""
+
+    def test_explicit_delete_removes_permanent_and_expired_images(self) -> None:
+        permanent = self.seed("a" * 32, expires_at=None)
+        expired = self.seed(
+            "b" * 32,
+            created_at=NOW - timedelta(days=10),
+            expires_at=NOW - timedelta(days=1),
+        )
+        service = self.service()
+        self.assertTrue(service.delete_result(permanent.id, now=NOW))
+        self.assertTrue(service.delete_result(expired.id, now=NOW))
+        for image in (permanent, expired):
+            self.assertFalse((self.paths.media_dir / image.path).exists())
+            record = repository.get_image(self.conn, image.id)
+            self.assertIsNotNone(record.deleted_at)
+        self.assertFalse(service.delete_result(permanent.id, now=NOW))
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0], 0
+        )
 
 
 if __name__ == "__main__":

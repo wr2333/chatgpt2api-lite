@@ -34,6 +34,14 @@ from typing import Iterator
 
 from app.images import signing
 from app.media import repository, storage
+from app.media.admin import (
+    ADMIN_IMAGE_PAGE_SIZE,
+    AdminImageListItem,
+    AdminImagePage,
+    ImageState,
+    image_state_for,
+    require_batch_ids,
+)
 from app.media.models import (
     DB_FAILED,
     DISK_LOW,
@@ -301,6 +309,136 @@ class MediaService:
         except sqlite3.Error:
             raise media_error(DB_FAILED) from None
         return True
+
+    # ---------------------------------------------------------------- 管理面
+    def list_images(
+        self,
+        *,
+        page: int = 1,
+        state: ImageState | str | None = None,
+        format: str | None = None,
+        now: datetime | None = None,
+    ) -> AdminImagePage:
+        """管理面只读安全分页：固定 25/页，状态默认 ``active``。
+
+        非法页码/状态/格式固定 ``invalid_input``（路由映射固定 400），不回显
+        任何输入；返回项只包含掩码 ID 与公开元数据。
+        """
+        if type(page) is not int or page < 1:
+            raise media_error(INVALID_INPUT)
+        resolved = ImageState.ACTIVE if state is None else ImageState.parse(state)
+        fmt = None if format is None else require_format(format)
+        cutoff = format_utc(_moment(now))
+        try:
+            total = repository.count_admin_images(
+                self._conn, state=resolved, format=fmt, now=cutoff
+            )
+            total_pages = max(
+                1, (total + ADMIN_IMAGE_PAGE_SIZE - 1) // ADMIN_IMAGE_PAGE_SIZE
+            )
+            if page > total_pages:
+                raise media_error(INVALID_INPUT)
+            items = repository.list_admin_images(
+                self._conn,
+                state=resolved,
+                format=fmt,
+                now=cutoff,
+                limit=ADMIN_IMAGE_PAGE_SIZE,
+                offset=(page - 1) * ADMIN_IMAGE_PAGE_SIZE,
+            )
+        except sqlite3.Error:
+            raise media_error(DB_FAILED) from None
+        return AdminImagePage(
+            items=items, page=page, page_size=ADMIN_IMAGE_PAGE_SIZE, total=total
+        )
+
+    def image_summary(
+        self, image_id: str, *, now: datetime | None = None
+    ) -> AdminImageListItem | None:
+        """单条安全视图（确认页）；不存在返回 None，畸形 ID 固定错误。"""
+        clean_id = require_image_id(image_id)
+        cutoff = format_utc(_moment(now))
+        try:
+            return repository.get_admin_image_summary(
+                self._conn, clean_id, now=cutoff
+            )
+        except sqlite3.Error:
+            raise media_error(DB_FAILED) from None
+
+    def image_summaries(
+        self, image_ids: object, *, now: datetime | None = None
+    ) -> tuple[AdminImageListItem, ...]:
+        """批量第一步的安全列表：所有 ID 必须存在且未删除，否则固定 not_found。"""
+        clean_ids = require_batch_ids(image_ids)
+        cutoff = format_utc(_moment(now))
+        try:
+            records = repository.get_images(self._conn, clean_ids)
+        except sqlite3.Error:
+            raise media_error(DB_FAILED) from None
+        found = {record.id: record for record in records}
+        if len(found) != len(clean_ids):
+            raise media_error(NOT_FOUND)
+        items: list[AdminImageListItem] = []
+        for image_id in clean_ids:
+            record = found[image_id]
+            if record.deleted_at is not None:
+                raise media_error(NOT_FOUND)
+            items.append(
+                AdminImageListItem(
+                    id=record.id,
+                    format=record.format,
+                    bytes=record.bytes,
+                    created_at=record.created_at,
+                    expires_at=record.expires_at,
+                    deleted_at=record.deleted_at,
+                    state=image_state_for(
+                        expires_at=record.expires_at,
+                        deleted_at=record.deleted_at,
+                        now=cutoff,
+                    ),
+                )
+            )
+        return tuple(items)
+
+    def batch_delete_results(
+        self, image_ids: object, *, now: datetime | None = None
+    ) -> int:
+        """批量软删除：全部预校验通过后才开始文件操作，标记在单事务内完成。
+
+        语义如实说明：先在一个大事务内按固定参数读取全部记录并校验
+        （缺失/已删除一律固定 ``not_found``，此时**不发生任何文件删除或
+        DB 写入**），再删除文件，最后在同一事务内逐条条件标记
+        ``deleted_at`` 并提交。文件系统与数据库**不承诺全局原子性**：若中途
+        文件删除失败，事务回滚、不写入任何 ``deleted_at``，但此前已删除的
+        文件不会回来（后续读取为 404，启动清理不会恢复记录）。永久/未到期
+        图可被管理员显式删除；自动清理的永久/未到期保护语义不变。
+        """
+        clean_ids = require_batch_ids(image_ids)
+        moment = _moment(now)
+        cutoff = format_utc(moment)
+        try:
+            with _transaction(self._conn):
+                records = repository.get_images(self._conn, clean_ids)
+                found = {record.id: record for record in records}
+                if len(found) != len(clean_ids):
+                    raise media_error(NOT_FOUND)
+                for image_id in clean_ids:
+                    if found[image_id].deleted_at is not None:
+                        raise media_error(NOT_FOUND)
+                # 预校验全部通过后才触碰文件；失败即回滚（不写 deleted_at）。
+                for image_id in clean_ids:
+                    storage.delete_image(self._media_dir, found[image_id].path)
+                for image_id in clean_ids:
+                    repository.mark_deleted(
+                        self._conn,
+                        image_id,
+                        deleted_at=max(cutoff, found[image_id].created_at),
+                    )
+        except MediaStorageError:
+            raise
+        except sqlite3.Error:
+            raise media_error(DB_FAILED) from None
+        return len(clean_ids)
 
     # ---------------------------------------------------------------- 读取
     def open_active_image(

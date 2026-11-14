@@ -47,6 +47,11 @@ EXPECTED_ROUTES = {
     ("post", "/admin/accounts/{account_id}/enable"),
     ("post", "/admin/accounts/{account_id}/disable"),
     ("post", "/admin/accounts/{account_id}/delete"),
+    ("get", "/admin/images"),
+    ("get", "/admin/images/{image_id}/content"),
+    ("post", "/admin/images/{image_id}/download"),
+    ("post", "/admin/images/{image_id}/delete"),
+    ("post", "/admin/images/batch-delete"),
 }
 
 FORBIDDEN_IN_UI = (
@@ -74,8 +79,22 @@ SLIDING_FUNCTIONS = (
     "accounts_page",
     "_status_change",
     "delete_account",
+    "images_page",
+    "_image_content_preview",
+    "download_image",
+    "delete_image",
+    "batch_delete_images",
 )
-NO_SLIDING_FUNCTIONS = ("root", "login_form", "login_submit", "logout", "password_submit")
+NO_SLIDING_FUNCTIONS = (
+    "root",
+    "login_form",
+    "login_submit",
+    "logout",
+    "password_submit",
+    "image_content",
+    "_image_content_download",
+    "_content_not_found",
+)
 AUTH_CALLS = {
     "password_form": "admin.authenticate(token)",
     "settings_page": "admin.authenticate(token)",
@@ -85,6 +104,11 @@ AUTH_CALLS = {
     "accounts_page": "admin.authenticate(token)",
     "_status_change": "admin.authenticate_csrf(token, csrf)",
     "delete_account": "admin.authenticate_csrf(token, csrf)",
+    "images_page": "admin.authenticate(token)",
+    "_image_content_preview": "admin.authenticate(token)",
+    "download_image": "admin.authenticate_csrf(token, csrf)",
+    "delete_image": "admin.authenticate_csrf(token, csrf)",
+    "batch_delete_images": "admin.authenticate_csrf(token, csrf)",
 }
 
 
@@ -213,7 +237,7 @@ class AdminRouteStaticTests(unittest.TestCase):
         # 强制改密的三个跳转（设置页/创建/吊销）也按认证成功滑动。
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         self.assertEqual(
-            source.count('_slide_session(_redirect("/admin/password"), token)'), 7
+            source.count('_slide_session(_redirect("/admin/password"), token)'), 12
         )
 
     def test_sliding_never_replaces_clearing_or_error_responses(self) -> None:
@@ -389,8 +413,13 @@ class AdminRouteStaticTests(unittest.TestCase):
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         self.assertIn('DELETE_CONFIRM_VALUE = "delete"', source)
         self.assertIn('ACCOUNTS_PATH = "/admin/accounts"', source)
-        for forbidden in ("restore", "bulk", "confirm=1", "query_params"):
+        # 账号删除：仍无恢复/伪造确认；批量与 query 参数只允许出现在图片库路由
+        for forbidden in ("restore", "confirm=1"):
             self.assertNotIn(forbidden, source)
+        for name in ("delete_account", "accounts_page", "_status_change"):
+            body = function_source(name)
+            self.assertNotIn("bulk", body)
+            self.assertNotIn("query_params", body)
 
     def test_account_status_routes_reuse_service_and_fixed_redirects(self) -> None:
         body = function_source("_status_change")
@@ -424,8 +453,9 @@ class AdminRouteStaticTests(unittest.TestCase):
         )
         self.assertEqual(used, {"enable", "disable", "delete"})
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
-        for forbidden in ("unexpected", "restore", "bulk", "/{account_id}/{action}"):
+        for forbidden in ("unexpected", "restore", "/{account_id}/{action}"):
             self.assertNotIn(forbidden, source + listing + confirm)
+        self.assertNotIn("bulk", function_source("delete_account") + listing + confirm)
 
     def test_delete_first_step_rejects_malformed_id_as_fixed_400(self) -> None:
         body = function_source("delete_account")
@@ -461,6 +491,240 @@ class AdminRouteStaticTests(unittest.TestCase):
         self.assertIn('"templates/*.html"', source)
         self.assertIn('"static/*"', source)
 
+
+
+class AdminImageStaticTests(unittest.TestCase):
+    """图片库（Phase 5C）：路由/模板/令牌边界静态约束。"""
+
+    def setUp(self) -> None:
+        self.source = ROUTES_SOURCE.read_text(encoding="utf-8")
+        self.listing = (TEMPLATES / "admin_images.html").read_text(encoding="utf-8")
+        self.confirm = (TEMPLATES / "admin_image_delete.html").read_text(
+            encoding="utf-8"
+        )
+        self.batch = (TEMPLATES / "admin_image_batch_delete.html").read_text(
+            encoding="utf-8"
+        )
+
+    def test_image_routes_are_exactly_five(self) -> None:
+        image_routes = {
+            (method, path)
+            for method, path in EXPECTED_ROUTES
+            if path.startswith("/admin/images")
+        }
+        self.assertEqual(
+            image_routes,
+            {
+                ("get", "/admin/images"),
+                ("get", "/admin/images/{image_id}/content"),
+                ("post", "/admin/images/{image_id}/download"),
+                ("post", "/admin/images/{image_id}/delete"),
+                ("post", "/admin/images/batch-delete"),
+            },
+        )
+        self.assertEqual(len(EXPECTED_ROUTES), 19)
+        self.assertIn('IMAGES_PATH = "/admin/images"', self.source)
+
+    def test_content_route_accepts_only_one_fixed_query(self) -> None:
+        body = function_source("image_content")
+        self.assertIn("request.query_params.multi_items()", body)
+        self.assertIn('query_items[0][0] != "download"', body)
+        self.assertIn("len(query_items) != 1", body)
+        # 分支函数：令牌分支不接受会话；预览分支不接受任何 query/公开签名路由
+        download = function_source("_image_content_download")
+        self.assertIn("tokens.consume(raw_token, image_id)", download)
+        self.assertNotIn("SESSION_COOKIE", download)
+        self.assertNotIn("signing", download)
+        preview = function_source("_image_content_preview")
+        self.assertIn("admin.authenticate(token)", preview)
+        self.assertIn("media.open_active_image(image_id)", preview)
+        self.assertNotIn("download", preview)
+        self.assertNotIn("verify_media_path", preview)
+
+    def test_content_404_is_generic_and_headers_are_fixed(self) -> None:
+        helper = function_source("_content_not_found")
+        self.assertIn("status_code=404", helper)
+        self.assertIn('response.headers["Cache-Control"] = "no-store"', helper)
+        self.assertIn(
+            'response.headers["X-Content-Type-Options"] = "nosniff"', helper
+        )
+        self.assertIn('response.headers["Referrer-Policy"] = "no-referrer"', helper)
+        self.assertNotIn("detail", helper)
+        self.assertNotIn("error", helper)
+        file_helper = function_source("_file_response")
+        self.assertIn("FileResponse(target, media_type=media_type", file_helper)
+        self.assertIn("Referrer-Policy", file_helper)
+        download = function_source("_image_content_download")
+        self.assertIn("filename=filename", download)
+        self.assertIn("EXTENSIONS[record.format]", download)
+
+    def test_download_issues_token_once_in_location(self) -> None:
+        body = function_source("download_image")
+        self.assertIn("admin.authenticate_csrf(token, csrf)", body)
+        self.assertIn("tokens.issue(image_id)", body)
+        self.assertIn("download_content_url(image_id, raw_token)", body)
+        self.assertEqual(body.count("_redirect(location)"), 1)
+        self.assertIn("auth.must_change", body)
+        # 明文令牌绝不进 HTML/模板/日志
+        for template in (self.listing, self.confirm, self.batch):
+            self.assertNotIn("download=", template)
+            self.assertNotIn("token_hash", template)
+            self.assertNotIn("raw_token", template)
+            self.assertNotIn("{{ token", template)
+        self.assertNotIn("logger", self.source)
+        self.assertNotIn("print(", self.source)
+
+    def test_single_delete_is_two_step_and_uses_media_service(self) -> None:
+        body = function_source("delete_image")
+        self.assertIn("if confirm != DELETE_CONFIRM_VALUE:", body)
+        self.assertIn("admin_image_delete.html", body)
+        self.assertIn("media.image_summary(image_id)", body)
+        self.assertIn("media.delete_result(image_id)", body)
+        self.assertLess(
+            body.index("admin_image_delete.html"),
+            body.index("media.delete_result(image_id)"),
+        )
+        self.assertNotIn("audit", body)
+        self.assertNotIn("restore", body)
+
+    def test_batch_prevalidates_before_delete_and_respects_confirm(self) -> None:
+        body = function_source("batch_delete_images")
+        self.assertIn("require_batch_ids(selected)", body)
+        self.assertLess(
+            body.index("require_batch_ids(selected)"),
+            body.index("media.image_summaries(clean_ids)"),
+        )
+        self.assertIn("if confirm != DELETE_CONFIRM_VALUE:", body)
+        self.assertIn("admin_image_batch_delete.html", body)
+        self.assertLess(
+            body.index("admin_image_batch_delete.html"),
+            body.index("media.batch_delete_results(clean_ids)"),
+        )
+        self.assertNotIn("audit", body)
+        self.assertNotIn("restore", body)
+
+    def test_image_templates_show_only_masked_safe_fields(self) -> None:
+        forbidden = (
+            "account_id",
+            "sha256",
+            "token_hash",
+            "download=",
+            "|safe",
+            "<script",
+            "onclick=",
+            "javascript:",
+        )
+        for name, text in (
+            ("images", self.listing),
+            ("delete", self.confirm),
+            ("batch", self.batch),
+        ):
+            for marker in forbidden:
+                with self.subTest(template=name, marker=marker):
+                    self.assertNotIn(marker, text)
+            self.assertIn("masked_id", text)
+            self.assertIn('name="csrf"', text)
+        self.assertIn('name="confirm" value="{{ confirm_value }}"', self.confirm)
+        self.assertIn('name="confirm" value="{{ confirm_value }}"', self.batch)
+        self.assertEqual(self.batch.count('name="selected"'), 1)
+        self.assertIn('name="selected"', self.batch)
+        self.assertIn('action="/admin/images/{{ image.id }}/delete"', self.listing)
+        self.assertIn('action="/admin/images/{{ image.id }}/download"', self.listing)
+        self.assertIn('/admin/images/{{ image.id }}/content', self.listing)
+        self.assertIn("筛选", self.listing)
+
+    def test_listing_actions_are_state_gated(self) -> None:
+        """仅 active 显示预览/下载；expired 只留删除；deleted 无操作、无 checkbox。"""
+        self.assertNotIn('image.state.value != "deleted"', self.listing)
+        active_start = self.listing.index('{% if image.state.value == "active" %}')
+        expired_start = self.listing.index(
+            '{% elif image.state.value == "expired" %}'
+        )
+        block_end = self.listing.index("{% endif %}", expired_start)
+        active_block = self.listing[active_start:expired_start]
+        expired_block = self.listing[expired_start:block_end]
+
+        # active：预览 + 下载 + 删除
+        self.assertIn('/admin/images/{{ image.id }}/content', active_block)
+        self.assertIn(
+            'action="/admin/images/{{ image.id }}/download"', active_block
+        )
+        self.assertIn('action="/admin/images/{{ image.id }}/delete"', active_block)
+
+        # expired：只允许删除，不显示必然 404 的预览/下载
+        self.assertNotIn("/content", expired_block)
+        self.assertNotIn("/download", expired_block)
+        self.assertIn('action="/admin/images/{{ image.id }}/delete"', expired_block)
+
+        # deleted：既不进 active 也不进 expired 分支，因此无任何操作
+        self.assertEqual(self.listing.count('{% elif image.state.value'), 1)
+        self.assertNotIn('"deleted"', self.listing)
+
+    def test_listing_checkbox_is_state_gated(self) -> None:
+        """只给 active/expired 渲染批量勾选框；deleted 行不可选中。"""
+        # 模板中仅一处可见勾选框，且只包在 active/expired 条件里
+        self.assertEqual(self.listing.count('name="selected"'), 1)
+        self.assertEqual(self.listing.count('type="checkbox"'), 1)
+        self.assertIn(
+            '{% if image.state.value in ("active", "expired") %}', self.listing
+        )
+        select_start = self.listing.index(
+            '{% if image.state.value in ("active", "expired") %}'
+        )
+        select_end = self.listing.index("{% endif %}", select_start)
+        select_block = self.listing[select_start:select_end]
+        self.assertIn('form="batch-delete-form"', select_block)
+        self.assertIn('value="{{ image.id }}"', select_block)
+        # 该条件块必须位于行内（先于操作列），且不是 deleted 的反向判断
+        self.assertLess(
+            select_start, self.listing.index('{% if image.state.value == "active" %}')
+        )
+        self.assertNotIn('"deleted"', select_block)
+        # batch 表单本身仍合法：固定 action + csrf，勾选框以 form 属性归属
+        self.assertIn('id="batch-delete-form"', self.listing)
+        self.assertIn('action="/admin/images/batch-delete"', self.listing)
+        self.assertIn('form="batch-delete-form"', self.listing)
+        self.assertEqual(self.batch.count('name="selected"'), 1)
+
+    def test_batch_submit_button_is_gated_by_has_selectable_images(self) -> None:
+        """提交按钮只在 ``has_selectable_images`` 为真时渲染。"""
+        self.assertEqual(self.listing.count('form="batch-delete-form">批量删除'), 1)
+        button_index = self.listing.index('form="batch-delete-form">批量删除')
+        gate_index = self.listing.index("{% if has_selectable_images %}")
+        self.assertLess(gate_index, button_index)
+        end_index = self.listing.index("{% endif %}", gate_index)
+        self.assertLess(button_index, end_index)
+
+    def test_images_page_maps_media_errors_like_other_media_routes(self) -> None:
+        """图片库列表错误分流：ValidationError 固定 400，MediaStorageError 走统一映射。"""
+        body = function_source("images_page")
+        self.assertIn("_media_error_response(exc)", body)
+        self.assertIn("except MediaStorageError as exc:", body)
+        validation_start = body.index("except ValidationError:")
+        validation_block = body[validation_start:body.index("except MediaStorageError", validation_start)]
+        self.assertIn('return _fixed(400, "请求无效")', validation_block)
+        # 不再把两类错误合并成一律 400
+        self.assertNotIn("except (MediaStorageError, ValidationError)", body)
+
+    def test_settings_navigation_has_images_entry(self) -> None:
+        settings = (TEMPLATES / "admin_settings.html").read_text(encoding="utf-8")
+        self.assertIn('href="/admin/images"', settings)
+        self.assertNotIn('href="/admin/images"', (TEMPLATES / "base.html").read_text(encoding="utf-8"))
+
+    def test_image_routes_do_not_call_store_result_or_purge(self) -> None:
+        for name in (
+            "images_page",
+            "image_content",
+            "_image_content_preview",
+            "_image_content_download",
+            "download_image",
+            "delete_image",
+            "batch_delete_images",
+        ):
+            body = function_source(name)
+            self.assertNotIn("store_result(", body)
+            self.assertNotIn("purge_expired", body)
+            self.assertNotIn("cleanup_orphan", body)
 
 
 class AdminPageParserTests(unittest.TestCase):
@@ -674,6 +938,172 @@ class AdminTemplateRenderTests(unittest.TestCase):
         html = self._render("login.html", csrf_token="c" * 64, error="")
         self.assertIn('name="csrf"', html)
         self.assertNotIn("/admin/accounts", html)
+
+    def test_image_list_hides_checkbox_and_actions_for_deleted_rows(self) -> None:
+        """已删除图片行：无勾选框、无预览/下载/删除；active/expired 仍可勾选。"""
+        from app.media.admin import AdminImageListItem, ImageState
+
+        def item(image_id: str, state: ImageState, *, expires: str | None, deleted: str | None):
+            return AdminImageListItem(
+                id=image_id,
+                format="png",
+                bytes=16,
+                created_at="2025-01-01T00:00:00.000000Z",
+                expires_at=expires,
+                deleted_at=deleted,
+                state=state,
+            )
+
+        active = item("a" * 32, ImageState.ACTIVE, expires=None, deleted=None)
+        expired = item(
+            "b" * 32,
+            ImageState.EXPIRED,
+            expires="2020-01-01T00:00:00.000000Z",
+            deleted=None,
+        )
+        deleted = item(
+            "c" * 32,
+            ImageState.DELETED,
+            expires=None,
+            deleted="2025-02-01T00:00:00.000000Z",
+        )
+        html = self._render(
+            "admin_images.html",
+            csrf_token="f" * 64,
+            images=[active, expired, deleted],
+            page=1,
+            page_size=25,
+            total=3,
+            total_pages=1,
+            has_previous=False,
+            has_next=False,
+            state_value="",
+            format_value="",
+            state_labels={
+                "active": "可用",
+                "expired": "已过期",
+                "deleted": "已删除",
+            },
+            format_labels={"png": "PNG", "jpeg": "JPEG", "webp": "WebP"},
+            has_selectable_images=True,
+        )
+
+        # 批量表单本身仍合法：固定 action + csrf；只有两行可勾选
+        self.assertIn('id="batch-delete-form"', html)
+        self.assertIn('action="/admin/images/batch-delete"', html)
+        self.assertIn('name="csrf"', html)
+        self.assertEqual(html.count('type="checkbox"'), 2)
+        # 2 个勾选框 + 1 个批量删除按钮都通过 form 属性归属 batch 表单
+        self.assertEqual(html.count('form="batch-delete-form"'), 3)
+        self.assertIn('type="submit" form="batch-delete-form"', html)
+
+        rows = {}
+        for chunk in html.split("<tr>")[1:]:
+            row = chunk.split("</tr>")[0]
+            for label, image in (
+                ("active", active),
+                ("expired", expired),
+                ("deleted", deleted),
+            ):
+                if f"<code>{image.masked_id}</code>" in row:
+                    rows[label] = row
+        self.assertEqual(set(rows), {"active", "expired", "deleted"})
+
+        self.assertIn('type="checkbox"', rows["active"])
+        self.assertIn(f'/admin/images/{active.id}/content', rows["active"])
+        self.assertIn(f'action="/admin/images/{active.id}/download"', rows["active"])
+        self.assertIn(f'action="/admin/images/{active.id}/delete"', rows["active"])
+
+        self.assertIn('type="checkbox"', rows["expired"])
+        self.assertNotIn("/content", rows["expired"])
+        self.assertNotIn("/download", rows["expired"])
+        self.assertIn(f'action="/admin/images/{expired.id}/delete"', rows["expired"])
+
+        self.assertNotIn("checkbox", rows["deleted"])
+        self.assertNotIn("selected", rows["deleted"])
+        self.assertNotIn("/admin/images/", rows["deleted"])
+        self.assertNotIn("预览", rows["deleted"])
+        self.assertNotIn("下载", rows["deleted"])
+        # 状态文案“已删除”仍会渲染，但行内不得有任何按钮或链接
+        self.assertNotIn("<button", rows["deleted"])
+        self.assertNotIn("<a ", rows["deleted"])
+
+    def test_batch_submit_button_visibility_tracks_selectable_rows(self) -> None:
+        """真渲染：仅 deleted 时无提交按钮（表单/CSRF 保留），active/expired 有。"""
+        from app.media.admin import AdminImageListItem, ImageState
+
+        def item(image_id: str, state: ImageState, *, expires: str | None, deleted: str | None):
+            return AdminImageListItem(
+                id=image_id,
+                format="png",
+                bytes=16,
+                created_at="2025-01-01T00:00:00.000000Z",
+                expires_at=expires,
+                deleted_at=deleted,
+                state=state,
+            )
+
+        active = item("a" * 32, ImageState.ACTIVE, expires=None, deleted=None)
+        expired = item(
+            "b" * 32,
+            ImageState.EXPIRED,
+            expires="2020-01-01T00:00:00.000000Z",
+            deleted=None,
+        )
+        deleted = item(
+            "c" * 32,
+            ImageState.DELETED,
+            expires=None,
+            deleted="2025-02-01T00:00:00.000000Z",
+        )
+        common = dict(
+            csrf_token="f" * 64,
+            page=1,
+            page_size=25,
+            total_pages=1,
+            has_previous=False,
+            has_next=False,
+            state_value="",
+            format_value="",
+            state_labels={
+                "active": "可用",
+                "expired": "已过期",
+                "deleted": "已删除",
+            },
+            format_labels={"png": "PNG", "jpeg": "JPEG", "webp": "WebP"},
+        )
+        submit = 'type="submit" form="batch-delete-form"'
+
+        for label, images in (
+            ("active", [active]),
+            ("expired", [expired]),
+            ("active+expired", [active, expired]),
+        ):
+            with self.subTest(case=label):
+                html = self._render(
+                    "admin_images.html",
+                    images=images,
+                    total=len(images),
+                    has_selectable_images=True,
+                    **common,
+                )
+                self.assertIn(submit, html)
+
+        deleted_only = self._render(
+            "admin_images.html",
+            images=[deleted],
+            total=1,
+            has_selectable_images=False,
+            **common,
+        )
+        # 无可勾选行：不可见“批量删除”提交按钮
+        self.assertNotIn(submit, deleted_only)
+        self.assertNotIn("批量删除", deleted_only)
+        self.assertEqual(deleted_only.count('type="checkbox"'), 0)
+        # batch 表单与 CSRF 仍保留（不引入新的隐藏提交入口）
+        self.assertIn('id="batch-delete-form"', deleted_only)
+        self.assertIn('action="/admin/images/batch-delete"', deleted_only)
+        self.assertIn('name="csrf"', deleted_only)
 
 
 if HAS_FASTAPI:
@@ -1493,6 +1923,345 @@ class AdminHttpFlowTests(unittest.TestCase):
         row = self._account_row(local_id)
         self.assertEqual((row["status"], row["disabled"]), ("disabled", 1))
         self.assertEqual(self._audit_actions(), [])
+
+@unittest.skipUnless(HAS_FASTAPI, "本机未安装 fastapi/httpx（禁止联网安装）")
+class AdminImageHttpTests(unittest.TestCase):
+    """图片库 HTTP 流程：登录/预览/一次性下载/双步删除/批量预校验。"""
+
+    NEW_PASSWORD = "changed-password-0123456789"
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+    def setUp(self) -> None:
+        from app import admin as admin_package  # noqa: F401  (确保包可导入)
+        from app.admin import initial
+        from app.admin import routes as admin_routes
+        from app.main import create_app
+        from app.security.aead import FieldCipher
+        from tests.support import bootstrap_for_tests
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.settings = settings_for(Path(self._tmp.name))
+        bootstrap_patcher = mock.patch(
+            "app.main.bootstrap", lambda paths: bootstrap_for_tests(paths)
+        )
+        bootstrap_patcher.start()
+        self.addCleanup(bootstrap_patcher.stop)
+        cipher_patcher = mock.patch.object(
+            admin_routes,
+            "_open_cipher",
+            lambda paths: FieldCipher.from_secrets_dir(
+                paths.secrets_dir, allow_non_posix=os.name != "posix"
+            ),
+        )
+        cipher_patcher.start()
+        self.addCleanup(cipher_patcher.stop)
+        self.app = create_app(self.settings)
+        self.client = TestClient(
+            self.app, base_url="https://testserver", follow_redirects=False
+        )
+        self.client.__enter__()
+        self.addCleanup(self.client.__exit__, None, None, None)
+        self.paths = self.settings.paths
+        self.initial_password = initial.read_initial_password(
+            self.paths.admin_initial_password_path,
+            allow_non_posix=os.name != "posix",
+        )
+
+    # ------------------------------------------------------------ 辅助
+    def _csrf(self, response) -> str:
+        match = CSRF_RE.search(response.text)
+        self.assertIsNotNone(match, msg=response.text)
+        return match.group(1)
+
+    def _login(self, password: str):
+        page = self.client.get("/admin/login")
+        csrf = self._csrf(page)
+        return self.client.post(
+            "/admin/login", data={"password": password, "csrf": csrf}
+        )
+
+    def _sign_in(self) -> str:
+        self.assertEqual(self._login(self.initial_password).status_code, 303)
+        page = self.client.get("/admin/password")
+        changed = self.client.post(
+            "/admin/password",
+            data={
+                "current_password": self.initial_password,
+                "new_password": self.NEW_PASSWORD,
+                "csrf": self._csrf(page),
+            },
+        )
+        self.assertEqual(changed.status_code, 303)
+        self.assertEqual(self._login(self.NEW_PASSWORD).status_code, 303)
+        page = self.client.get("/admin/images")
+        self.assertEqual(page.status_code, 200, msg=page.text)
+        return self._csrf(page)
+
+    def _seed(
+        self,
+        image_id: str,
+        *,
+        expires_in_days: int = 10,
+        deleted: bool = False,
+    ) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        from app import db
+        from app.media import repository, storage
+        from app.media.models import format_utc
+
+        storage.write_image(
+            self.paths.media_dir, image_id=image_id, format="png", data=self.PNG
+        )
+        now = datetime.now(timezone.utc)
+        conn = db.connect(self.paths.db_path)
+        try:
+            repository.insert_image(
+                conn,
+                image_id=image_id,
+                account_id=None,
+                format="png",
+                size_bytes=len(self.PNG),
+                sha256="a" * 64,
+                path=f"images/{image_id}.png",
+                created_at=format_utc(now - timedelta(days=2)),
+                expires_at=format_utc(now + timedelta(days=expires_in_days)),
+            )
+            if deleted:
+                repository.mark_deleted(
+                    conn, image_id, deleted_at=format_utc(now)
+                )
+        finally:
+            conn.close()
+
+    def _deleted_at(self, image_id: str) -> str | None:
+        from app import db
+
+        conn = db.connect(self.paths.db_path)
+        try:
+            row = conn.execute(
+                "SELECT deleted_at FROM images WHERE id = ?", (image_id,)
+            ).fetchone()
+            return None if row is None else row[0]
+        finally:
+            conn.close()
+
+    def _token_rows(self) -> list[tuple[str, str, str | None]]:
+        from app import db
+
+        conn = db.connect(self.paths.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT token_hash, image_id, consumed_at FROM"
+                " image_download_tokens"
+            ).fetchall()
+            return [(row[0], row[1], row[2]) for row in rows]
+        finally:
+            conn.close()
+
+    def _file(self, image_id: str) -> Path:
+        return self.paths.media_dir / "images" / f"{image_id}.png"
+
+    # ------------------------------------------------------------ 用例
+    def test_unauthenticated_paths_are_redirect_or_generic_404(self) -> None:
+        listing = self.client.get("/admin/images")
+        self.assertEqual(listing.status_code, 303)
+        self.assertEqual(listing.headers["location"], "/admin/login")
+        self.assertEqual(listing.headers["cache-control"], "no-store")
+        content = self.client.get(f"/admin/images/{'1' * 32}/content")
+        self.assertEqual(content.status_code, 404)
+        self.assertEqual(content.content, b"")
+        self.assertEqual(content.headers["cache-control"], "no-store")
+        self.assertEqual(content.headers["x-content-type-options"], "nosniff")
+        self.assertEqual(content.headers["referrer-policy"], "no-referrer")
+
+    def test_list_media_errors_use_fixed_status_without_leaking(self) -> None:
+        """图片库列表：MediaStorageError 按 code 分流，响应体不回显内部细节。"""
+        from app.media.models import DB_FAILED, INVALID_INPUT, NOT_FOUND, media_error
+
+        self._sign_in()
+        cases = (
+            (media_error(INVALID_INPUT), 400),
+            (media_error(NOT_FOUND), 404),
+            (media_error(DB_FAILED), 500),
+        )
+        with mock.patch.object(
+            admin_routes.MediaService, "list_images", autospec=True
+        ) as list_images:
+            for exc, status in cases:
+                with self.subTest(code=exc.code, status=status):
+                    list_images.side_effect = exc
+                    response = self.client.get("/admin/images")
+                    self.assertEqual(response.status_code, status)
+                    self.assertEqual(response.headers["cache-control"], "no-store")
+                    for secret in (
+                        exc.code,
+                        "sqlite",
+                        "Traceback",
+                        "SELECT",
+                    ):
+                        self.assertNotIn(secret, response.text)
+        # ValidationError 仍固定 400（非法页码）
+        self.assertEqual(
+            self.client.get("/admin/images?page=-1").status_code, 400
+        )
+
+    def test_list_preview_and_no_raw_token_in_html(self) -> None:
+        image_id = "1" * 32
+        self._seed(image_id)
+        self._sign_in()
+        listing = self.client.get("/admin/images")
+        self.assertIn("111111...111111", listing.text)
+        self.assertIn(f"/admin/images/{image_id}/content", listing.text)
+        self.assertNotIn("download=", listing.text)
+        self.assertNotIn("a" * 64, listing.text)
+        preview = self.client.get(f"/admin/images/{image_id}/content")
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.headers["content-type"], "image/png")
+        self.assertEqual(preview.content, self.PNG)
+        self.assertEqual(preview.headers["cache-control"], "no-store")
+        self.assertEqual(preview.headers["x-content-type-options"], "nosniff")
+        self.assertEqual(preview.headers["referrer-policy"], "no-referrer")
+        for bad in (
+            f"/admin/images/{image_id}/content?x=1",
+            f"/admin/images/{image_id}/content?download=bad",
+            f"/admin/images/{image_id}/content?download=a&download=b",
+            f"/admin/images/{image_id}/content?download=a&x=1",
+        ):
+            with self.subTest(path=bad):
+                self.assertEqual(self.client.get(bad).status_code, 404)
+
+    def test_download_token_is_one_time_and_attachment(self) -> None:
+        image_id = "2" * 32
+        self._seed(image_id)
+        csrf = self._sign_in()
+        missing_csrf = self.client.post(
+            f"/admin/images/{image_id}/download", data={}
+        )
+        self.assertEqual(missing_csrf.status_code, 403)
+        issued = self.client.post(
+            f"/admin/images/{image_id}/download", data={"csrf": csrf}
+        )
+        self.assertEqual(issued.status_code, 303)
+        location = issued.headers["location"]
+        prefix = f"/admin/images/{image_id}/content?download="
+        self.assertTrue(location.startswith(prefix), msg=location)
+        raw = location[len(prefix):]
+        self.assertRegex(raw, r"\A[A-Za-z0-9_-]{32,128}\Z")
+        self.assertNotIn(raw, issued.text)
+        rows = self._token_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][1], image_id)
+        self.assertNotEqual(rows[0][0], raw)
+        self.assertEqual(len(rows[0][0]), 64)
+        self.assertIsNone(rows[0][2])
+        downloaded = self.client.get(location)
+        self.assertEqual(downloaded.status_code, 200)
+        self.assertEqual(downloaded.content, self.PNG)
+        disposition = downloaded.headers["content-disposition"]
+        self.assertIn("attachment", disposition)
+        self.assertIn(f"{image_id}.png", disposition)
+        self.assertEqual(downloaded.headers["referrer-policy"], "no-referrer")
+        # 第二次使用同一令牌：统一 404
+        self.assertEqual(self.client.get(location).status_code, 404)
+
+    def test_token_path_does_not_accept_session_and_vice_versa(self) -> None:
+        image_id = "3" * 32
+        self._seed(image_id)
+        csrf = self._sign_in()
+        issued = self.client.post(
+            f"/admin/images/{image_id}/download", data={"csrf": csrf}
+        )
+        location = issued.headers["location"]
+        self.client.cookies.clear()
+        self.assertEqual(self.client.get(location).status_code, 200)
+        # 无会话的预览路径仍是 404（令牌不代偿会话预览）
+        self.assertEqual(
+            self.client.get(f"/admin/images/{image_id}/content").status_code, 404
+        )
+
+    def test_single_delete_is_two_step_and_soft_deletes(self) -> None:
+        image_id = "4" * 32
+        self._seed(image_id, expires_in_days=-1)
+        csrf = self._sign_in()
+        first = self.client.post(
+            f"/admin/images/{image_id}/delete", data={"csrf": csrf}
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertIn("111111", first.text)
+        self.assertIn("删除后不可恢复", first.text)
+        self.assertTrue(self._file(image_id).is_file())
+        self.assertIsNone(self._deleted_at(image_id))
+        second = self.client.post(
+            f"/admin/images/{image_id}/delete",
+            data={"csrf": csrf, "confirm": "delete"},
+        )
+        self.assertEqual(second.status_code, 303)
+        self.assertEqual(second.headers["location"], "/admin/images")
+        self.assertFalse(self._file(image_id).exists())
+        self.assertIsNotNone(self._deleted_at(image_id))
+        self.assertEqual(
+            self.client.get(f"/admin/images/{image_id}/content").status_code, 404
+        )
+
+    def test_batch_delete_prevalidates_and_two_steps(self) -> None:
+        first_id = "5" * 32
+        second_id = "6" * 32
+        self._seed(first_id)
+        self._seed(second_id)
+        csrf = self._sign_in()
+        payload = [("csrf", csrf), ("selected", first_id), ("selected", second_id)]
+        preview = self.client.post("/admin/images/batch-delete", data=payload)
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn("555555...555555", preview.text)
+        self.assertIn("666666...666666", preview.text)
+        self.assertNotIn("download=", preview.text)
+        self.assertTrue(self._file(first_id).is_file())
+        self.assertTrue(self._file(second_id).is_file())
+        confirmed = self.client.post(
+            "/admin/images/batch-delete",
+            data=[*payload, ("confirm", "delete")],
+        )
+        self.assertEqual(confirmed.status_code, 303)
+        self.assertFalse(self._file(first_id).exists())
+        self.assertFalse(self._file(second_id).exists())
+        self.assertIsNotNone(self._deleted_at(first_id))
+        self.assertIsNotNone(self._deleted_at(second_id))
+        # 任一缺失：固定 404 且不删已有图片
+        third_id = "7" * 32
+        self._seed(third_id)
+        missing = self.client.post(
+            "/admin/images/batch-delete",
+            data=[
+                ("csrf", csrf),
+                ("selected", third_id),
+                ("selected", "f" * 32),
+                ("confirm", "delete"),
+            ],
+        )
+        self.assertEqual(missing.status_code, 404)
+        self.assertTrue(self._file(third_id).is_file())
+        self.assertIsNone(self._deleted_at(third_id))
+        malformed = self.client.post(
+            "/admin/images/batch-delete",
+            data=[
+                ("csrf", csrf),
+                ("selected", "bad"),
+                ("confirm", "delete"),
+            ],
+        )
+        self.assertEqual(malformed.status_code, 400)
+
+    def test_must_change_redirects_before_image_pages(self) -> None:
+        self.assertEqual(self._login(self.initial_password).status_code, 303)
+        page = self.client.get("/admin/images")
+        self.assertEqual(page.status_code, 303)
+        self.assertEqual(page.headers["location"], "/admin/password")
+        content = self.client.get(f"/admin/images/{'1' * 32}/content")
+        self.assertEqual(content.status_code, 303)
+        self.assertEqual(content.headers["location"], "/admin/password")
+
 
 if __name__ == "__main__":
     unittest.main()

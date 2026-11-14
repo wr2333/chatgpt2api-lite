@@ -46,7 +46,15 @@ SENSITIVE_KEYS: tuple[str, ...] = (
     "session_token",
 )
 
-_QUERY_KEYS: tuple[str, ...] = SENSITIVE_KEYS + ("token", "code", "state", "sig", "signature")
+# 一次性下载令牌查询键：`?download=<raw>` 不得出现在任何日志行。
+_QUERY_KEYS: tuple[str, ...] = SENSITIVE_KEYS + (
+    "token",
+    "code",
+    "state",
+    "sig",
+    "signature",
+    "download",
+)
 
 _KEY_ALT = "|".join(re.escape(k) for k in sorted(_QUERY_KEYS, key=len, reverse=True))
 _KEY_ALT_SENSITIVE = "|".join(

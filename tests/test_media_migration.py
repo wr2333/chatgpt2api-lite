@@ -1,4 +1,5 @@
-"""Phase 5B 迁移：``0006_images.sql`` 链、schema、严格路径约束与 FK SET NULL。"""
+"""Phase 5B/5C 迁移：``0006_images.sql`` / ``0007_image_download_tokens.sql``
+链、schema、严格约束与 FK 级联。"""
 
 from __future__ import annotations
 
@@ -25,6 +26,16 @@ def _table_names(conn: sqlite3.Connection) -> set[str]:
 def _index_names(conn: sqlite3.Connection) -> set[str]:
     rows = conn.execute(
         "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='images'"
+    ).fetchall()
+    return {
+        str(row[0]) for row in rows if not str(row[0]).startswith("sqlite_")
+    }
+
+
+def _token_index_names(conn: sqlite3.Connection) -> set[str]:
+    rows = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='index'"
+        " AND tbl_name='image_download_tokens'"
     ).fetchall()
     return {
         str(row[0]) for row in rows if not str(row[0]).startswith("sqlite_")
@@ -68,7 +79,7 @@ class ImagesMigrationTests(unittest.TestCase):
             ),
         )
 
-    def test_0006_is_applied_after_0005_and_is_idempotent(self) -> None:
+    def test_migrations_apply_in_order_and_are_idempotent(self) -> None:
         with db.open_db(self.db_path) as conn:
             first = migrate.run_migrations(conn)
             second = migrate.run_migrations(conn)
@@ -76,9 +87,9 @@ class ImagesMigrationTests(unittest.TestCase):
             rows = conn.execute(
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7))
         self.assertEqual(second, ())
-        self.assertEqual(state.current_version, 6)
+        self.assertEqual(state.current_version, 7)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -89,6 +100,7 @@ class ImagesMigrationTests(unittest.TestCase):
                 (4, "api_keys"),
                 (5, "admin"),
                 (6, "images"),
+                (7, "image_download_tokens"),
             ],
         )
 
@@ -317,6 +329,196 @@ class ImagesMigrationTests(unittest.TestCase):
         self.assertNotIn("DROP TABLE", sql)
         self.assertNotIn("INSERT INTO audit_log", sql)
         self.assertNotIn("size   ", sql)
+
+
+TOKEN_ID = "4" * 32
+TOKEN_HASH = "b" * 64
+TOKEN_EXPIRES = "2026-01-01T00:05:00.000000Z"
+
+
+class DownloadTokensMigrationTests(unittest.TestCase):
+    """0007：只存摘要、绑定图片、唯一/非空/时序约束与 FK 级联。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.db_path = Path(self._tmp.name) / "db" / "app.sqlite3"
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = db.open_db(self.db_path)
+        self.conn = self._conn.__enter__()
+        self.addCleanup(self._conn.__exit__, None, None, None)
+        migrate.run_migrations(self.conn)
+        self._seed_image()
+
+    def _seed_image(self) -> None:
+        self.conn.execute(
+            "INSERT INTO images (id, account_id, format, bytes, sha256, path,"
+            " created_at, expires_at, deleted_at)"
+            " VALUES (?, NULL, 'png', 128, ?, ?, ?, ?, NULL)",
+            (PNG_ID, SHA, PATH, CREATED, EXPIRES),
+        )
+
+    def _insert_token(
+        self,
+        *,
+        token_id: object = TOKEN_ID,
+        image_id: object = PNG_ID,
+        token_hash: object = TOKEN_HASH,
+        purpose: object = "download",
+        created_at: object = CREATED,
+        expires_at: object = TOKEN_EXPIRES,
+        consumed_at: object = None,
+    ) -> None:
+        self.conn.execute(
+            "INSERT INTO image_download_tokens (id, image_id, token_hash, purpose,"
+            " created_at, expires_at, consumed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                token_id,
+                image_id,
+                token_hash,
+                purpose,
+                created_at,
+                expires_at,
+                consumed_at,
+            ),
+        )
+
+    def test_schema_columns_are_exact(self) -> None:
+        columns = [
+            (row[1], str(row[2]).upper(), int(row[3]))
+            for row in self.conn.execute(
+                "PRAGMA table_info(image_download_tokens)"
+            )
+        ]
+        self.assertEqual(
+            columns,
+            [
+                ("id", "TEXT", 1),
+                ("image_id", "TEXT", 1),
+                ("token_hash", "TEXT", 1),
+                ("purpose", "TEXT", 1),
+                ("created_at", "TEXT", 1),
+                ("expires_at", "TEXT", 1),
+                ("consumed_at", "TEXT", 0),
+            ],
+        )
+
+    def test_token_indexes_exist(self) -> None:
+        self.assertEqual(
+            _token_index_names(self.conn),
+            {
+                "idx_image_download_tokens_expires_at",
+                "idx_image_download_tokens_consumed_at",
+                "idx_image_download_tokens_image_id",
+            },
+        )
+
+    def test_0007_only_adds_token_table_and_keeps_audit(self) -> None:
+        migrations_dir = Path(self._tmp.name) / "up_to_0006"
+        migrations_dir.mkdir()
+        for name in (
+            "0001_init.sql",
+            "0002_accounts.sql",
+            "0003_oauth_sessions.sql",
+            "0004_api_keys.sql",
+            "0005_admin.sql",
+            "0006_images.sql",
+        ):
+            (migrations_dir / name).write_text(
+                (migrate.MIGRATIONS_DIR / name).read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+        other_db = Path(self._tmp.name) / "db" / "partial.sqlite3"
+        with db.open_db(other_db) as conn:
+            migrate.run_migrations(conn, migrations_dir)
+            before_tables = _table_names(conn)
+            before_audit = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='audit_log'"
+            ).fetchone()[0]
+            before_images = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='images'"
+            ).fetchone()[0]
+            (migrations_dir / "0007_image_download_tokens.sql").write_text(
+                (migrate.MIGRATIONS_DIR / "0007_image_download_tokens.sql").read_text(
+                    encoding="utf-8"
+                ),
+                encoding="utf-8",
+            )
+            migrate.run_migrations(conn, migrations_dir)
+            after_tables = _table_names(conn)
+            after_audit = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='audit_log'"
+            ).fetchone()[0]
+            after_images = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='images'"
+            ).fetchone()[0]
+        self.assertEqual(after_tables - before_tables, {"image_download_tokens"})
+        self.assertEqual(after_audit, before_audit)
+        self.assertEqual(after_images, before_images)
+
+    def test_image_delete_cascades_tokens(self) -> None:
+        self._insert_token()
+        self.conn.execute("DELETE FROM images WHERE id = ?", (PNG_ID,))
+        count = self.conn.execute(
+            "SELECT COUNT(*) FROM image_download_tokens"
+        ).fetchone()[0]
+        self.assertEqual(count, 0)
+
+    def test_unknown_image_id_is_rejected_by_fk(self) -> None:
+        with self.assertRaises(sqlite3.IntegrityError):
+            self._insert_token(image_id="9" * 32)
+
+    def test_valid_unconsumed_and_consumed_rows_are_allowed(self) -> None:
+        self._insert_token()
+        self._insert_token(
+            token_id="5" * 32,
+            token_hash="c" * 64,
+            consumed_at=TOKEN_EXPIRES,
+        )
+        count = self.conn.execute(
+            "SELECT COUNT(*) FROM image_download_tokens"
+        ).fetchone()[0]
+        self.assertEqual(count, 2)
+
+    def test_token_hash_must_be_unique(self) -> None:
+        self._insert_token()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self._insert_token(token_id="5" * 32)
+
+    def test_invalid_rows_are_rejected(self) -> None:
+        cases = (
+            {"token_id": "NOT-HEX"},
+            {"token_id": "4" * 31},
+            {"token_id": "A" * 32},
+            {"image_id": "NOT-HEX"},
+            {"token_hash": "b" * 63},
+            {"token_hash": "b" * 65},
+            {"token_hash": "B" * 64},
+            {"purpose": "preview"},
+            {"purpose": ""},
+            {"purpose": None},
+            {"created_at": ""},
+            {"created_at": "2026-01-01T00:00:00.000000"},
+            {"expires_at": CREATED},
+            {"expires_at": "2025-12-31T00:00:00.000000Z"},
+            {"expires_at": "2026-01-01T00:05:00.000000"},
+            {"consumed_at": ""},
+            {"consumed_at": "2025-12-31T00:00:00.000000Z"},
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                self.conn.execute("DELETE FROM image_download_tokens")
+                with self.assertRaises(sqlite3.IntegrityError):
+                    self._insert_token(**case)  # type: ignore[arg-type]
+
+    def test_migration_file_does_not_modify_old_objects(self) -> None:
+        sql = (
+            migrate.MIGRATIONS_DIR / "0007_image_download_tokens.sql"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("ALTER TABLE", sql)
+        self.assertNotIn("DROP TABLE", sql)
+        self.assertNotIn("INSERT INTO audit_log", sql)
+        self.assertNotIn("image_download_tokens_plaintext", sql)
 
 
 if __name__ == "__main__":

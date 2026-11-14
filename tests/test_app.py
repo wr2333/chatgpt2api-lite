@@ -30,6 +30,11 @@ ALLOWED_ROUTES = {
     ("/admin/accounts/{account_id}/enable", frozenset({"POST"})),
     ("/admin/accounts/{account_id}/disable", frozenset({"POST"})),
     ("/admin/accounts/{account_id}/delete", frozenset({"POST"})),
+    ("/admin/images", frozenset({"GET", "HEAD"})),
+    ("/admin/images/{image_id}/content", frozenset({"GET", "HEAD"})),
+    ("/admin/images/{image_id}/download", frozenset({"POST"})),
+    ("/admin/images/{image_id}/delete", frozenset({"POST"})),
+    ("/admin/images/batch-delete", frozenset({"POST"})),
     ("/v1/models", frozenset({"GET", "HEAD"})),
     ("/v1/images/generations", frozenset({"POST"})),
     ("/v1/images/edits", frozenset({"POST"})),
@@ -47,7 +52,8 @@ FORBIDDEN_PATHS = (
     "/v1/images/variations",
     "/media/images/deadbeef",
     "/admin/accounts/export",
-    "/admin/images",
+    "/admin/images/export",
+    "/admin/media",
     "/admin/import",
     "/oauth/callback",
     "/chat",
@@ -111,6 +117,17 @@ class AppSkeletonTests(unittest.TestCase):
             self.assertEqual(accounts.status_code, 303)
             self.assertEqual(accounts.headers["location"], "/admin/login")
             self.assertEqual(accounts.headers["cache-control"], "no-store")
+            images = client.get("/admin/images")
+            self.assertEqual(images.status_code, 303)
+            self.assertEqual(images.headers["location"], "/admin/login")
+            self.assertEqual(images.headers["cache-control"], "no-store")
+            self.assertEqual(
+                client.get("/admin/images/" + "b" * 32 + "/content").status_code,
+                404,
+            )
+            self.assertEqual(
+                client.post("/admin/images/batch-delete").status_code, 303
+            )
             self.assertEqual(
                 client.post("/admin/accounts/" + "a" * 32 + "/delete").status_code,
                 303,
@@ -129,7 +146,7 @@ class AppSkeletonTests(unittest.TestCase):
             self.assertEqual(len(key_path.read_bytes()), 32)
         self.assertTrue(paths.db_path.is_file())
         self.assertIsNotNone(self.app.state.bootstrap)
-        self.assertEqual(self.app.state.bootstrap.current_version, 6)
+        self.assertEqual(self.app.state.bootstrap.current_version, 7)
 
     def test_bootstrap_is_idempotent_across_restarts(self) -> None:
         with TestClient(self.app):

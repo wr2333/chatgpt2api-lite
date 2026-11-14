@@ -41,7 +41,7 @@ class BootstrapKeyValidationTests(unittest.TestCase):
         for name in (key_files.FIELD_ENCRYPTION_KEY, key_files.MEDIA_SIGNING_KEY):
             path = self.paths.secrets_dir / name
             self.assertEqual(len(path.read_bytes()), key_files.KEY_LENGTH)
-        self.assertEqual(result.current_version, 6)
+        self.assertEqual(result.current_version, 7)
 
     def test_existing_short_field_key_blocks_startup(self) -> None:
         self._write_existing_key(key_files.FIELD_ENCRYPTION_KEY, b"\x01" * 16)
@@ -110,7 +110,7 @@ class BootstrapKeyValidationTests(unittest.TestCase):
     )
     def test_real_aead_backend_allows_bootstrap(self) -> None:
         result = bootstrap_for_tests(self.paths, check_crypto_backend=True)
-        self.assertEqual(result.current_version, 6)
+        self.assertEqual(result.current_version, 7)
 
     def test_error_message_never_contains_key_material(self) -> None:
         marker = b"SECRET-MARKER-0123456789abcdef"
@@ -281,6 +281,71 @@ class BootstrapMediaPurgeTests(unittest.TestCase):
         self.assertNotIn("cleanup_failed", message)
         self.assertNotIn(str(images), message)
         self.assertTrue(temp.exists())
+
+    def _token_hashes(self) -> list[str]:
+        conn = db.connect(self.paths.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT token_hash FROM image_download_tokens ORDER BY token_hash"
+            ).fetchall()
+            return [row[0] for row in rows]
+        finally:
+            conn.close()
+
+    def _seed_token(
+        self,
+        *,
+        token_id: str,
+        token_hash: str,
+        created_at: str = "2020-01-01T00:00:00.000000Z",
+        expires_at: str = "2030-01-01T00:00:00.000000Z",
+        consumed_at: str | None = None,
+    ) -> None:
+        conn = db.connect(self.paths.db_path)
+        try:
+            conn.execute(
+                "INSERT INTO image_download_tokens (id, image_id, token_hash,"
+                " purpose, created_at, expires_at, consumed_at)"
+                " VALUES (?, ?, ?, 'download', ?, ?, ?)",
+                (
+                    token_id,
+                    self.PERMANENT,
+                    token_hash,
+                    created_at,
+                    expires_at,
+                    consumed_at,
+                ),
+            )
+        finally:
+            conn.close()
+
+    def test_startup_purges_expired_and_consumed_download_tokens(self) -> None:
+        self._seed(self.PERMANENT, expires_at=None)
+        self._seed_token(token_id="5" * 32, token_hash="b" * 64)
+        self._seed_token(
+            token_id="6" * 32,
+            token_hash="c" * 64,
+            consumed_at="2020-01-01T00:01:00.000000Z",
+        )
+        self._seed_token(
+            token_id="7" * 32,
+            token_hash="d" * 64,
+            expires_at="2020-01-01T00:05:00.000000Z",
+        )
+        bootstrap_for_tests(self.paths)
+        self.assertEqual(self._token_hashes(), ["b" * 64])
+
+    def test_startup_token_purge_failure_blocks_startup(self) -> None:
+        with mock.patch(
+            "app.bootstrap.purge_download_tokens",
+            side_effect=MediaStorageError("db_failed"),
+        ):
+            with self.assertRaises(bootstrap.BootstrapError) as ctx:
+                bootstrap_for_tests(self.paths)
+        message = str(ctx.exception)
+        self.assertIn("下载令牌清理失败", message)
+        self.assertNotIn("db_failed", message)
+        self.assertNotIn("token", message.lower())
 
     def test_startup_media_db_failure_blocks_startup(self) -> None:
         import sqlite3

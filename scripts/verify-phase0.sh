@@ -38,6 +38,12 @@ SKELETON_FILES=(
     app/templates/admin_settings.html
     app/templates/admin_accounts.html
     app/templates/admin_account_delete.html
+    app/templates/admin_images.html
+    app/templates/admin_image_delete.html
+    app/templates/admin_image_batch_delete.html
+    app/migrations/0007_image_download_tokens.sql
+    app/media/admin.py
+    app/media/downloads.py
     app/static/app.css
     app/static/app.js
     app/bootstrap.py
@@ -171,6 +177,11 @@ ADMIN_EXPECTED_ROUTES=(
     'post /admin/accounts/{account_id}/enable'
     'post /admin/accounts/{account_id}/disable'
     'post /admin/accounts/{account_id}/delete'
+    'get /admin/images'
+    'get /admin/images/{image_id}/content'
+    'post /admin/images/{image_id}/download'
+    'post /admin/images/{image_id}/delete'
+    'post /admin/images/batch-delete'
 )
 admin_decorators="$(grep -E '@router\.[a-z]+\(' app/admin/routes.py)"
 # 每条装饰器必须是单行 @router.<method>("<path>")，带额外参数/多行都会被计数与集合比对拒绝。
@@ -187,9 +198,9 @@ fi
 admin_expected_sorted="$(printf '%s\n' "${ADMIN_EXPECTED_ROUTES[@]}" | sort)"
 admin_actual_sorted="$(printf '%s\n' "$admin_routes_normalized" | grep . | sort)"
 if [ "$admin_actual_sorted" = "$admin_expected_sorted" ]; then
-    pass "admin router 路径/方法集合精确等于 14 条白名单（无缺漏/无额外）"
+    pass "admin router 路径/方法集合精确等于 19 条白名单（无缺漏/无额外）"
 else
-    bad "admin router 路径/方法集合与 14 条白名单不一致"
+    bad "admin router 路径/方法集合与 19 条白名单不一致"
     printf '%s\n' "$admin_actual_sorted" | sed 's/^/      actual: /'
 fi
 for route in "${ADMIN_EXPECTED_ROUTES[@]}"; do
@@ -333,7 +344,7 @@ has 'UPSTREAM_NOT_CONFIGURED' app/api/routes.py "api 合法请求固定 503 upst
 printf '\n== 媒体包（Phase 5B）静态约束 ==\n'
 for f in app/migrations/0006_images.sql app/media/__init__.py app/media/models.py \
          app/media/repository.py app/media/storage.py app/media/service.py \
-         app/media/routes.py; do
+         app/media/admin.py app/media/downloads.py app/media/routes.py; do
     exists "$f"
 done
 has 'ON DELETE SET NULL' app/migrations/0006_images.sql "images.account_id FK ON DELETE SET NULL"
@@ -344,7 +355,8 @@ has 'idx_images_deleted_at' app/migrations/0006_images.sql "images 删除状态�
 hasnt 'INSERT INTO audit_log|UPDATE audit_log|DELETE FROM audit_log|ALTER TABLE' app/migrations/0006_images.sql \
     "0006 不写审计/不回改旧对象（无 ALTER TABLE）"
 for f in app/migrations/0006_images.sql app/media/models.py app/media/repository.py \
-         app/media/storage.py app/media/service.py; do
+         app/media/storage.py app/media/service.py app/media/admin.py \
+         app/media/downloads.py; do
     hasnt 'httpx|requests|urllib|socket|aiohttp|subprocess' "$f" "$f 无网络/子进程"
     hasnt 'accountFile|read_temporary_credentials|decrypt_text|FieldCipher' "$f" \
         "$f 不读凭据/不解密"
@@ -361,9 +373,10 @@ has 'verify_media_path' app/media/routes.py "公开路由先验签（含到期�
 hasnt 'store_result' app/media/routes.py "路由绝不调用 store_result（不造图）"
 has 'Cache-Control' app/media/routes.py "媒体响应含 Cache-Control no-store"
 has 'X-Content-Type-Options' app/media/routes.py "媒体响应含 nosniff"
-for f in app/media/models.py app/media/repository.py app/media/storage.py app/media/service.py; do
+for f in app/media/models.py app/media/repository.py app/media/storage.py \
+         app/media/service.py app/media/admin.py app/media/downloads.py; do
     hasnt 'Thread|BackgroundTasks|asyncio|schedule|sleep\(' "$f" "$f 无定时/后台任务"
-    hasnt 'print\(|logging' "$f" "$f 不打印/不记日志"
+    hasnt 'print\(|logging|"""logger|logger' "$f" "$f 不打印/不记日志"
 done
 hasnt 'app\.api|ApiKeyService|Authorization|x-api-key|api_keys' app/media/routes.py \
     "media 路由不校 API Key/不 import 对外 API 包"
@@ -398,6 +411,58 @@ if [ -f tests/test_media_routes.py ] && grep -q 'EXPECTED_ROUTES' tests/test_med
 else
     bad "缺少媒体路由精确白名单测试"
 fi
+
+printf '\n== 图片库/下载令牌（Phase 5C）静态约束 ==\n'
+for f in app/migrations/0007_image_download_tokens.sql app/media/admin.py \
+         app/media/downloads.py app/templates/admin_images.html \
+         app/templates/admin_image_delete.html \
+         app/templates/admin_image_batch_delete.html; do
+    exists "$f"
+done
+has 'image_download_tokens' app/migrations/0007_image_download_tokens.sql \
+    "0007 新增 image_download_tokens 表"
+has 'ON DELETE CASCADE' app/migrations/0007_image_download_tokens.sql \
+    "令牌 image_id FK ON DELETE CASCADE"
+has "purpose = 'download'" app/migrations/0007_image_download_tokens.sql \
+    "令牌 purpose 固定 download"
+has 'token_hash' app/migrations/0007_image_download_tokens.sql "只保存 token_hash"
+has 'idx_image_download_tokens_expires_at' app/migrations/0007_image_download_tokens.sql \
+    "令牌 expires_at 索引"
+has 'idx_image_download_tokens_consumed_at' app/migrations/0007_image_download_tokens.sql \
+    "令牌 consumed_at 索引"
+has 'idx_image_download_tokens_image_id' app/migrations/0007_image_download_tokens.sql \
+    "令牌 image_id 索引"
+hasnt 'raw_token|plaintext|token TEXT' app/migrations/0007_image_download_tokens.sql \
+    "0007 不存明文令牌"
+hasnt 'INSERT INTO audit_log|UPDATE audit_log|DELETE FROM audit_log|ALTER TABLE|DROP TABLE' \
+    app/migrations/0007_image_download_tokens.sql \
+    "0007 不写审计/不回改旧对象"
+has 'sealed_digest' app/media/downloads.py "下载令牌只经密钥化摘要写入 DB"
+has 'DOWNLOAD_TOKEN_TTL_SECONDS: Final = 300' app/media/models.py \
+    "下载令牌固定 300 秒"
+has 'consumed_at = max' app/media/repository.py "令牌单条原子条件消费"
+has 'purge_download_tokens' app/bootstrap.py "bootstrap 迁移后清理过期/已消费令牌"
+has '下载令牌清理失败' app/bootstrap.py "令牌清理失败固定 BootstrapError"
+has 'MediaService\(' app/admin/routes.py "图片库复用 MediaService 软删除"
+has 'DownloadTokenService\(' app/admin/routes.py "图片库构造下载令牌服务"
+has 'FileResponse' app/admin/routes.py "图片内容用 FileResponse 固定 MIME"
+has 'Referrer-Policy' app/admin/routes.py "图片内容响应 no-referrer"
+has 'query_params' app/admin/routes.py "content 只接受恰好一个 download query"
+has 'require_batch_ids' app/admin/routes.py "批量选择固定上限/唯一校验"
+has 'DELETE_CONFIRM_VALUE' app/admin/routes.py "图片删除双步确认值"
+for t in app/templates/admin_images.html app/templates/admin_image_delete.html \
+         app/templates/admin_image_batch_delete.html; do
+    has 'masked_id' "$t" "$t 只展示掩码图片 ID"
+    has 'name="csrf"' "$t" "$t 含 CSRF"
+    hasnt '\|safe|onclick=|javascript:|<script' "$t" "$t 无 |safe / 内联 JS"
+    hasnt 'token_hash|sha256|account_id|source_type|accountFile' "$t" \
+        "$t 不渲染 digest/账号/凭据"
+done
+hasnt 'download=' app/templates/admin_images.html "列表模板不渲染下载令牌"
+hasnt 'download=' app/templates/admin_image_delete.html "删除确认页不渲染下载令牌"
+hasnt 'download=' app/templates/admin_image_batch_delete.html "批量确认页不渲染下载令牌"
+has 'href="/admin/images"' app/templates/admin_settings.html "设置页含图片入口"
+hasnt '/admin/images/{image_id}/{action}' app/admin/routes.py "图片路由无通配 action"
 
 printf '\n== 只读路径最小静态约束 ==\n'
 has 'read_only=True' app/readiness.py "readiness 显式走只读路径"

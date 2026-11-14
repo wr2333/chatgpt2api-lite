@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}批量删除图片{% endblock %}
+{% block nav %}
+<nav class="topbar__nav">
+  <a href="/admin/settings">设置</a>
+  <a href="/admin/accounts">账号</a>
+  <a href="/admin/images">图片</a>
+</nav>
+{% endblock %}
+{% block content %}
+<section class="card auth" data-focus-first>
+  <h1 class="subheading">批量删除图片</h1>
+  <p class="notice">删除后不可恢复，图片文件会立即删除。</p>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>图片</th>
+          <th>格式</th>
+          <th>字节</th>
+          <th>状态</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for image in images %}
+        <tr>
+          <td><code>{{ image.masked_id }}</code></td>
+          <td>{{ format_labels.get(image.format, image.format) }}</td>
+          <td>{{ image.bytes }}</td>
+          <td>{{ state_labels.get(image.state.value, image.state.value) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <form class="form" method="post" action="/admin/images/batch-delete">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="confirm" value="{{ confirm_value }}">
+    {% for image in images %}
+    <input type="hidden" name="selected" value="{{ image.id }}">
+    {% endfor %}
+    <button class="button" type="submit">确认删除</button>
+  </form>
+  <div class="actions">
+    <a href="/admin/images">取消</a>
+  </div>
+</section>
+{% endblock %}

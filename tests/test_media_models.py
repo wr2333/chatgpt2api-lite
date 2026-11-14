@@ -6,6 +6,7 @@ import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
 
+from app.media import admin as media_admin
 from app.media import models
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
@@ -229,6 +230,146 @@ class DiskRatioHelperTests(unittest.TestCase):
         # 该用例只证明比较使用 Decimal：0.1 的十进制精确值不因二进制浮点漂移。
         self.assertLess(Decimal("0.1"), Decimal(1))
         self.assertFalse(Decimal("0.10") < Decimal("0.1"))
+
+
+class DownloadTokenFormTests(unittest.TestCase):
+    def test_new_download_token_is_url_safe_and_random(self) -> None:
+        tokens = {models.new_download_token() for _ in range(16)}
+        self.assertEqual(len(tokens), 16)
+        for value in tokens:
+            self.assertRegex(value, r"\A[A-Za-z0-9_-]{32,128}\Z")
+            self.assertTrue(models.is_download_token(value))
+            self.assertEqual(models.require_download_token(value), value)
+
+    def test_download_token_rejects_unsafe_or_short_forms(self) -> None:
+        for value in (
+            None,
+            123,
+            "",
+            "a" * 31,
+            "a" * 129,
+            "a b",
+            "a+b",
+            "a/b",
+            "a=b",
+            "令牌" * 16,
+            "a.b",
+            "\n" + "a" * 32,
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(models.is_download_token(value))
+                with self.assertRaises(models.MediaStorageError) as ctx:
+                    models.require_download_token(value)
+                self.assertEqual(ctx.exception.code, models.INVALID_INPUT)
+
+    def test_token_constants_are_fixed(self) -> None:
+        self.assertEqual(models.DOWNLOAD_TOKEN_TTL_SECONDS, 300)
+        self.assertEqual(models.DOWNLOAD_TOKEN_PURPOSE, "download")
+        self.assertEqual(models.DOWNLOAD_TOKEN_BYTES, 32)
+
+
+class AdminImageModelTests(unittest.TestCase):
+    def _item(self, **overrides: object) -> media_admin.AdminImageListItem:
+        values: dict[str, object] = {
+            "id": "1" * 32,
+            "format": "png",
+            "bytes": 128,
+            "created_at": "2026-01-01T00:00:00.000000Z",
+            "expires_at": "2026-01-31T00:00:00.000000Z",
+            "deleted_at": None,
+            "state": media_admin.ImageState.ACTIVE,
+        }
+        values.update(overrides)
+        return media_admin.AdminImageListItem(**values)  # type: ignore[arg-type]
+
+    def test_state_parse_and_derivation(self) -> None:
+        self.assertIs(
+            media_admin.ImageState.parse("active"), media_admin.ImageState.ACTIVE
+        )
+        for value in ("", "expired ", "ACTIVE", None, 1):
+            with self.subTest(value=value):
+                with self.assertRaises(models.MediaStorageError):
+                    media_admin.ImageState.parse(value)
+        now = "2026-01-15T00:00:00.000000Z"
+        self.assertIs(
+            media_admin.image_state_for(
+                expires_at=None, deleted_at=None, now=now
+            ),
+            media_admin.ImageState.ACTIVE,
+        )
+        self.assertIs(
+            media_admin.image_state_for(
+                expires_at="2026-01-15T00:00:00.000000Z",
+                deleted_at=None,
+                now=now,
+            ),
+            media_admin.ImageState.EXPIRED,
+        )
+        self.assertIs(
+            media_admin.image_state_for(
+                expires_at=None,
+                deleted_at="2026-01-02T00:00:00.000000Z",
+                now=now,
+            ),
+            media_admin.ImageState.DELETED,
+        )
+
+    def test_masked_id_hides_full_id(self) -> None:
+        item = self._item()
+        self.assertEqual(item.masked_id, "111111...111111")
+        self.assertLess(len(item.masked_id), len(item.id))
+        self.assertNotIn(item.id, repr(item))
+        self.assertIn("AdminImageListItem", repr(item))
+
+    def test_item_rejects_invalid_fields(self) -> None:
+        for case in (
+            {"id": "not-hex"},
+            {"id": "1" * 31},
+            {"format": "gif"},
+            {"bytes": 0},
+            {"bytes": True},
+            {"created_at": ""},
+            {"expires_at": 1},
+            {"deleted_at": ""},
+            {"state": "unknown"},
+        ):
+            with self.subTest(case=case):
+                with self.assertRaises(models.MediaStorageError):
+                    self._item(**case)
+
+    def test_page_exposes_pager_math(self) -> None:
+        page = media_admin.AdminImagePage(
+            items=(), page=1, page_size=media_admin.ADMIN_IMAGE_PAGE_SIZE, total=0
+        )
+        self.assertEqual(media_admin.ADMIN_IMAGE_PAGE_SIZE, 25)
+        self.assertEqual(page.total_pages, 1)
+        self.assertFalse(page.has_previous)
+        self.assertFalse(page.has_next)
+        second = media_admin.AdminImagePage(items=(), page=2, page_size=25, total=60)
+        self.assertEqual(second.total_pages, 3)
+        self.assertTrue(second.has_previous)
+        self.assertTrue(second.has_next)
+        with self.assertRaises(models.MediaStorageError):
+            media_admin.AdminImagePage(items=[], page=0, page_size=25, total=0)
+
+    def test_require_batch_ids_is_strict_unique_and_bounded(self) -> None:
+        ids = [f"{index:032x}" for index in range(100)]
+        self.assertEqual(media_admin.require_batch_ids(ids), tuple(ids))
+        cases = (
+            [],
+            ["1" * 32, "1" * 32],
+            ["1" * 32, "1" * 31],
+            ["1" * 32, "A" * 32],
+            ["1" * 32, None],
+            [f"{index:032x}" for index in range(101)],
+            "1" * 32,
+            None,
+        )
+        for value in cases:
+            with self.subTest(len=value if not isinstance(value, list) else len(value)):
+                with self.assertRaises(models.MediaStorageError) as ctx:
+                    media_admin.require_batch_ids(value)
+                self.assertEqual(ctx.exception.code, models.INVALID_INPUT)
 
 
 if __name__ == "__main__":

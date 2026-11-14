@@ -24,6 +24,9 @@ __all__ = [
     "ACTIVE_FORMATS",
     "CLEANUP_FAILED",
     "DEFAULT_RETENTION_DAYS",
+    "DOWNLOAD_TOKEN_BYTES",
+    "DOWNLOAD_TOKEN_PURPOSE",
+    "DOWNLOAD_TOKEN_TTL_SECONDS",
     "EXTENSIONS",
     "FORMAT_JPEG",
     "FORMAT_PNG",
@@ -39,8 +42,10 @@ __all__ = [
     "is_image_id",
     "media_error",
     "mime_for_format",
+    "new_download_token",
     "new_image_id",
     "relative_path",
+    "require_download_token",
     "require_account_id",
     "require_format",
     "require_image_id",
@@ -65,6 +70,13 @@ MIME_TYPES: Final = {
 IMAGE_DIRNAME: Final = "images"
 DEFAULT_RETENTION_DAYS: Final = 30
 MAX_URL_TTL_SECONDS: Final = 3_600
+
+# 一次性下载令牌：明文长度下限 32 字节（随机）、固定 300 秒有效期、
+# 用途标签固定；明文绝不落库，DB 只存域隔离的密钥化摘要。
+DOWNLOAD_TOKEN_BYTES: Final = 32
+DOWNLOAD_TOKEN_TTL_SECONDS: Final = 300
+DOWNLOAD_TOKEN_PURPOSE: Final = "download"
+MAX_DOWNLOAD_TOKEN_LENGTH: Final = 128
 
 PNG_SIGNATURE: Final = b"\x89PNG\r\n\x1a\n"
 JPEG_SIGNATURE: Final = b"\xff\xd8\xff"
@@ -99,6 +111,8 @@ ERROR_CODES: Final = frozenset(
 )
 
 _IMAGE_ID_RE: Final = re.compile(r"\A[0-9a-f]{32}\Z")
+# 明文令牌只允许 URL-safe base64 字符（无空白/分隔符/引号），长度有上限。
+_DOWNLOAD_TOKEN_RE: Final = re.compile(r"\A[A-Za-z0-9_-]{32,128}\Z")
 _RELATIVE_PATH_RE: Final = re.compile(
     r"\Aimages/(?P<id>[0-9a-f]{32})\.(?P<ext>png|jpg|webp)\Z"
 )
@@ -176,6 +190,22 @@ def require_image_id(value: object) -> str:
 def new_image_id() -> str:
     """随机 32 位小写十六进制 ID（不可枚举，不暴露宿主路径）。"""
     return secrets.token_hex(16)
+
+
+def new_download_token() -> str:
+    """随机 URL-safe 明文下载令牌（32 字节熵；仅在 ``303 Location`` 出现一次）。"""
+    return secrets.token_urlsafe(DOWNLOAD_TOKEN_BYTES)
+
+
+def is_download_token(value: object) -> bool:
+    return isinstance(value, str) and _DOWNLOAD_TOKEN_RE.fullmatch(value) is not None
+
+
+def require_download_token(value: object) -> str:
+    """严格校验明文令牌形态（URL-safe、32..128 字符）；非法固定 ``invalid_input``。"""
+    if not is_download_token(value):
+        raise media_error(INVALID_INPUT)
+    return value  # type: ignore[return-value]
 
 
 def require_account_id(value: object) -> str | None:
