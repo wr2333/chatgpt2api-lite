@@ -12,7 +12,7 @@ from unittest import mock
 
 from app import bootstrap
 from app.admin import initial, repository
-from app.admin.models import AdminInitializationError
+from app.admin.models import DEFAULT_ADMIN_PASSWORD, AdminInitializationError
 from app.admin.passwords import PasswordHasher
 from app.config import Paths
 from tests.support import bootstrap_for_tests
@@ -59,6 +59,8 @@ class InitialAdminFileTests(unittest.TestCase):
         self.assertTrue(self.path.is_file())
         content = self.path.read_text(encoding="utf-8").rstrip("\n")
         row = credential_row(self.conn)
+        # 初始密码固定为 admin（首次登录强制改密）。
+        self.assertEqual(content, DEFAULT_ADMIN_PASSWORD)
         self.assertIsNotNone(row)
         self.assertEqual(row["username"], "admin")
         self.assertEqual(row["must_change"], 1)
@@ -170,18 +172,27 @@ class InitialAdminFileTests(unittest.TestCase):
 
     def test_stale_file_is_removed_after_password_change(self) -> None:
         self._ensure()
-        repository.update_password(
+        repository.update_credentials(
             self.conn,
+            username="admin",
             password_verifier=self.hasher.hash("changed-password-0123"),
             updated_at=FIXED_NOW,
         )
+        self.assertEqual(credential_row(self.conn)["must_change"], 0)
         result = self._ensure()
         self.assertTrue(result.removed_stale_password_file)
         self.assertFalse(self.path.exists())
         self.assertFalse(self._ensure().removed_stale_password_file)
 
-    def test_invalid_file_content_is_rejected(self) -> None:
-        for content in ("", "short\n", "valid-password-0123\x00\n", "a" * 300 + "\n"):
+    def test_short_initial_password_is_accepted_but_malformed_is_rejected(self) -> None:
+        # 初始密码固定为短口令 admin：初始化合法。
+        self._ensure()
+        self.assertEqual(
+            self.path.read_text(encoding="utf-8").rstrip("\n"),
+            DEFAULT_ADMIN_PASSWORD,
+        )
+        # 空内容/控制字符/超长仍非法。
+        for content in ("", "valid-password-0123\x00\n", "a" * 300 + "\n"):
             with self.subTest(content=repr(content)):
                 if self.path.exists():
                     os.chmod(self.path, 0o600)
@@ -436,17 +447,23 @@ class BootstrapAdminInitializationTests(unittest.TestCase):
     def test_bootstrap_logs_only_the_fixed_file_path(self) -> None:
         with self.assertLogs("app.bootstrap", level="INFO") as captured:
             bootstrap_for_tests(self.paths)
-        password = self.paths.admin_initial_password_path.read_text(
-            encoding="utf-8"
-        ).rstrip("\n")
-        output = "\n".join(captured.output)
-        self.assertIn(str(self.paths.admin_initial_password_path), output)
-        self.assertNotIn(password, output)
+        path = self.paths.admin_initial_password_path
+        content = path.read_text(encoding="utf-8").rstrip("\n")
+        # 初始密码固定为 admin（首次登录强制改密）。
+        self.assertEqual(content, DEFAULT_ADMIN_PASSWORD)
+        init_lines = [line for line in captured.output if "管理员初始化完成" in line]
+        self.assertEqual(len(init_lines), 1, msg="\n".join(captured.output))
+        # 该条日志只含固定文案 + 固定文件路径，绝不带文件内容或 verifier。
+        self.assertEqual(
+            init_lines[0], f"INFO:app.bootstrap:管理员初始化完成：初始密码文件={path}"
+        )
+        self.assertNotIn("pbkdf2_sha256", "\n".join(captured.output))
 
     def test_bootstrap_logs_fixed_path_when_reusing_existing_file(self) -> None:
         bootstrap_for_tests(self.paths)
         path = self.paths.admin_initial_password_path
-        password = path.read_text(encoding="utf-8").rstrip("\n")
+        content = path.read_text(encoding="utf-8").rstrip("\n")
+        self.assertEqual(content, DEFAULT_ADMIN_PASSWORD)
         from app import db
 
         with db.open_db(self.paths.db_path) as conn:
@@ -461,9 +478,19 @@ class BootstrapAdminInitializationTests(unittest.TestCase):
         )
         rendered = "\n".join(repr(call) for call in calls)
         self.assertIn(path.as_posix(), rendered.replace("\\", "/"))
-        # logger 调用（含参数）绝不能出现初始密码值/内容。
-        self.assertNotIn(password, rendered)
-        self.assertEqual(path.read_text(encoding="utf-8").rstrip("\n"), password)
+        # 初始密码固定为 admin，而固定文件名本身也含 admin：只能断言日志参数
+        # 只有“固定文案 + 固定路径”，绝不包含内容/verifier 等其它值。
+        path_calls = [
+            call
+            for call in calls
+            if len(call.args) == 2 and str(call.args[1]) == str(path)
+        ]
+        self.assertEqual(
+            path_calls,
+            [mock.call("管理员初始化完成：初始密码文件=%s", path)],
+        )
+        self.assertNotIn("pbkdf2_sha256", rendered)
+        self.assertEqual(path.read_text(encoding="utf-8").rstrip("\n"), content)
 
     def test_bootstrap_purges_expired_admin_sessions(self) -> None:
         bootstrap_for_tests(self.paths)

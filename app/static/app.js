@@ -17,6 +17,31 @@
   });
 })();
 
+// 文本导入标签切换（仅切换本地可见性，不提交/不请求）。
+(function () {
+  "use strict";
+
+  document.querySelectorAll("[data-tabs]").forEach(function (tabs) {
+    var buttons = tabs.querySelectorAll("[data-tab-target]");
+    var panels = tabs.parentElement.querySelectorAll("[data-tab-panel]");
+    buttons.forEach(function (button) {
+      button.addEventListener("click", function () {
+        var target = button.getAttribute("data-tab-target");
+        buttons.forEach(function (item) {
+          item.classList.toggle("is-active", item === button);
+          item.setAttribute("aria-selected", item === button ? "true" : "false");
+        });
+        panels.forEach(function (panel) {
+          panel.classList.toggle(
+            "is-active",
+            panel.getAttribute("data-tab-panel") === target
+          );
+        });
+      });
+    });
+  });
+})();
+
 // 批量选择：提交批量表单前把勾选的账号 ID 注入为隐藏字段。
 (function () {
   "use strict";

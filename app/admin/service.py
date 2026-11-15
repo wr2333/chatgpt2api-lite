@@ -30,6 +30,7 @@ from app.admin.models import (
     ADMIN_CSRF_LABEL,
     ADMIN_PRELOGIN_CSRF_LABEL,
     ADMIN_SESSION_DIGEST_LABEL,
+    MAX_PASSWORD_BYTES,
     SESSION_ABSOLUTE_TTL_SECONDS,
     SESSION_IDLE_TTL_SECONDS,
     SESSION_TOKEN_BYTES,
@@ -142,10 +143,17 @@ class AdminService:
 
     @staticmethod
     def _login_text(password: object) -> str | None:
-        try:
-            return require_password(password)
-        except AdminPasswordPolicyError:
+        """登录/当前密码只校验形态；长度策略只约束设置新密码。"""
+        if not isinstance(password, str) or not password:
             return None
+        if any(ord(char) < 32 or ord(char) == 127 for char in password):
+            return None
+        try:
+            if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+                return None
+        except UnicodeEncodeError:
+            return None
+        return password
 
     def _create_session(self, *, must_change: bool, moment: str) -> LoginResult:
         raw_token = secrets.token_urlsafe(SESSION_TOKEN_BYTES)
@@ -182,6 +190,7 @@ class AdminService:
         session: repository.StoredAdminSession | None = None
         must_change = True
         csrf_token = ""
+        username = ""
         try:
             with repository.transaction(self._conn):
                 session = self._session_in_transaction(raw_token, moment)
@@ -204,6 +213,7 @@ class AdminService:
                         must_change = (
                             True if credentials is None else credentials.must_change
                         )
+                        username = "" if credentials is None else credentials.username
                         csrf_token = self._digest(raw_token, ADMIN_CSRF_LABEL)
         except AdminError:
             raise
@@ -215,6 +225,7 @@ class AdminService:
             session_id=session.id,
             csrf_token=csrf_token,
             must_change=must_change,
+            username=username,
         )
 
     def logout(self, session_token: object) -> bool:
@@ -252,6 +263,7 @@ class AdminService:
         session: repository.StoredAdminSession | None = None
         csrf_token = ""
         must_change = True
+        username = ""
         try:
             with repository.transaction(self._conn):
                 # 先验证会话有效（过期即删除），但此阶段绝不 touch/滑动。
@@ -281,6 +293,9 @@ class AdminService:
                             must_change = (
                                 True if credentials is None else credentials.must_change
                             )
+                            username = (
+                                "" if credentials is None else credentials.username
+                            )
         except AdminError:
             raise
         except (sqlite3.Error, ValueError):
@@ -291,6 +306,7 @@ class AdminService:
             session_id=session.id,
             csrf_token=csrf_token,
             must_change=must_change,
+            username=username,
         )
 
     def verify_csrf(self, session_token: object, csrf_token: object) -> bool:
@@ -353,14 +369,15 @@ class AdminService:
         self,
         session_token: object,
         current_password: object,
+        new_username: object,
         new_password: object,
     ) -> None:
-        """改密：更新 verifier、清除 must_change、删除全部会话、清理初始文件。"""
+        """改用户名/密码：更新凭据、清除 must_change、删除会话、清理初始文件。"""
+        new_username_text = require_username(new_username)
         new_text = require_password(new_password)
-        try:
-            current_text = require_password(current_password)
-        except AdminPasswordPolicyError:
-            raise AdminAuthenticationError() from None
+        current_text = self._login_text(current_password)
+        if current_text is None:
+            raise AdminAuthenticationError()
 
         raw_token = require_session_token(session_token)
         moment = self._now()
@@ -378,8 +395,9 @@ class AdminService:
                         wrong_password = True
                     else:
                         verifier = self._hasher.hash(new_text)
-                        updated = repository.update_password(
+                        updated = repository.update_credentials(
                             self._conn,
+                            username=new_username_text,
                             password_verifier=verifier,
                             updated_at=moment,
                         )

@@ -31,7 +31,7 @@ __all__ = [
     "reset_login_failures",
     "touch_session",
     "transaction",
-    "update_password",
+    "update_credentials",
 ]
 
 _CREDENTIAL_COLUMNS = (
@@ -165,24 +165,26 @@ def insert_credentials(
     )
 
 
-def update_password(
+def update_credentials(
     conn: sqlite3.Connection,
     *,
+    username: str,
     password_verifier: str,
     updated_at: str,
 ) -> bool:
-    """更新 verifier、清除 must_change 与失败锁；调用方负责删除会话。"""
+    """更新用户名/verifier、清除 must_change 与失败锁；调用方删除会话。"""
     cursor = conn.execute(
         """
         UPDATE admin_credentials
-        SET password_verifier = ?,
+        SET username = ?,
+            password_verifier = ?,
             must_change = 0,
             failed_attempts = 0,
             locked_until = NULL,
             updated_at = ?
         WHERE id = 1
         """,
-        (password_verifier, updated_at),
+        (username, password_verifier, updated_at),
     )
     return cursor.rowcount == 1
 

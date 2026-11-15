@@ -562,6 +562,7 @@ def password_form(request: Request) -> Response:
             {
                 "csrf_token": auth.csrf_token,
                 "must_change": auth.must_change,
+                "username": auth.username,
                 "error": "",
             },
         ),
@@ -573,6 +574,7 @@ def password_form(request: Request) -> Response:
 def password_submit(
     request: Request,
     current_password: str = Form(""),
+    new_username: str = Form(""),
     new_password: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
@@ -583,14 +585,29 @@ def password_submit(
     try:
         with _services(request) as (admin, _api_keys, _accounts, _runtime):
             try:
-                admin.authenticate_csrf(token, csrf)
+                auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
                 return _fixed(403, "请求被拒绝")
             try:
-                admin.change_password(token, current_password, new_password)
+                admin.change_password(
+                    token, current_password, new_username, new_password
+                )
                 changed = True
             except (AdminPasswordPolicyError, AdminAuthenticationError):
-                return _fixed(400, "请求无效")
+                return _slide_session(
+                    _html(
+                        request,
+                        "admin_password.html",
+                        {
+                            "csrf_token": auth.csrf_token,
+                            "must_change": auth.must_change,
+                            "username": new_username or auth.username,
+                            "error": "当前密码错误，或新用户名/密码不符合要求",
+                        },
+                        status_code=400,
+                    ),
+                    token,
+                )
             except AdminSessionInvalid:
                 response = _redirect("/admin/login")
                 _clear_session(response)
@@ -901,6 +918,9 @@ def _render_import(
     staged_id: str = "",
     confirmation_token: str = "",
     result: ImportCommitResult | None = None,
+    oauth_session: dict[str, str] | None = None,
+    oauth_error: str = "",
+    active_tab: str = "token",
 ) -> Response:
     """上传页/预览页/完成页共用一个模板；只渲染安全计数与固定标签。"""
     return _html(
@@ -926,6 +946,9 @@ def _render_import(
                 else _import_reason_counts(preview, "invalid", INVALID_REASON_LABELS)
             ),
             "result": result,
+            "oauth_session": oauth_session or {},
+            "oauth_error": oauth_error,
+            "active_tab": active_tab,
         },
     )
 
@@ -2325,44 +2348,10 @@ def import_accounts_remote(
 _OAUTH_LOGIN_SESSIONS = OAuthLoginSessions()
 
 
-def _render_browser_import(
-    request: Request,
-    auth: SessionAuth,
-    *,
-    oauth_session: dict[str, str] | None = None,
-    oauth_error: str = "",
-) -> Response:
-    return _html(
-        request,
-        "admin_import_browser.html",
-        {
-            "csrf_token": auth.csrf_token,
-            "oauth_session": oauth_session or {},
-            "oauth_error": oauth_error,
-        },
-    )
-
-
 @router.get("/admin/accounts/import/browser")
 def browser_import_page(request: Request) -> Response:
-    token = request.cookies.get(SESSION_COOKIE, "")
-    if not token:
-        return _redirect("/admin/login")
-    try:
-        with _services(request) as (admin, _api_keys, _accounts, _runtime):
-            try:
-                auth = admin.authenticate(token)
-            except AdminSessionInvalid:
-                response = _redirect("/admin/login")
-                _clear_session(response)
-                return response
-            if auth.must_change:
-                return _slide_session(_redirect("/admin/password"), token)
-    except AdminError:
-        return _fixed(500, "服务器错误")
-    except Exception:
-        return _fixed(500, "服务器错误")
-    return _slide_session(_render_browser_import(request, auth), token)
+    """兼容旧书签：浏览器/文本导入已合并到导入页。"""
+    return _redirect("/admin/accounts/import")
 
 
 @router.post("/admin/accounts/import/browser")
@@ -2468,11 +2457,23 @@ def oauth_login_start(
         session = _OAUTH_LOGIN_SESSIONS.start(email_hint)
     except Exception:
         return _slide_session(
-            _render_browser_import(request, auth, oauth_error="生成授权链接失败"), token
+            _render_import(
+                request,
+                auth,
+                oauth_error="生成授权链接失败",
+                active_tab="oauth",
+            ),
+            token,
         )
     session["email_hint"] = str(email_hint or "").strip()
     return _slide_session(
-        _render_browser_import(request, auth, oauth_session=session), token
+        _render_import(
+            request,
+            auth,
+            oauth_session=session,
+            active_tab="oauth",
+        ),
+        token,
     )
 
 
@@ -2508,9 +2509,10 @@ def oauth_login_finish(
                 )
             except OAuthLoginError as exc:
                 return _slide_session(
-                    _render_browser_import(
+                    _render_import(
                         request,
                         auth,
+                        active_tab="oauth",
                         oauth_error={
                             "session_not_found": "授权会话不存在或已过期",
                             "session_expired": "授权会话已过期，请重新开始",

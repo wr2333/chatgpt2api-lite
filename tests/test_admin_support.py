@@ -20,6 +20,7 @@ FIXED_NOW = "2025-01-01T00:00:00.000000Z"
 TEST_ITERATIONS = 64
 INITIAL_PASSWORD = "initial-password-0123456789"
 NEW_PASSWORD = "changed-password-0123456789"
+NEW_USERNAME = "ops-admin"
 
 
 @dataclass
@@ -67,8 +68,9 @@ def open_admin(
         allow_non_posix=os.name != "posix",
         now=resolved_clock.value,
     )
-    # ensure 生成的是随机初始密码；测试固定为已知假密码以稳定断言。
-    verifier = resolved_hasher.hash(password)
+    # ensure 生成的初始密码固定为 admin（首次登录强制改密）；测试改为已知假密码
+    # 以稳定断言，并使用与初始化相同的 hash_initial（不受 12 字节新密码下限约束）。
+    verifier = resolved_hasher.hash_initial(password)
     conn.execute("UPDATE admin_credentials SET password_verifier = ? WHERE id = 1", (verifier,))
     path.write_text(password + "\n", encoding="utf-8")
     if os.name == "posix":

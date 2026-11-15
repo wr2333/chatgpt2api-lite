@@ -48,6 +48,20 @@ _ENCODING_RE = re.compile(
 )
 
 
+def _existing_password_text(value: object) -> str | None:
+    """已有密码/初始密码只校验形态；新密码策略由 ``hash`` 单独执行。"""
+    if not isinstance(value, str) or not value:
+        return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return None
+    try:
+        if len(value.encode("utf-8")) > 256:
+            return None
+    except UnicodeEncodeError:
+        return None
+    return value
+
+
 class PasswordHasher:
     """PBKDF2 verifier 生成/验证器。
 
@@ -69,8 +83,17 @@ class PasswordHasher:
         return f"PasswordHasher(iterations={self._iterations})"
 
     def hash(self, password: object) -> str:
-        """校验密码边界并生成版本化 verifier；异常不回显密码。"""
-        text = require_password(password)
+        """校验新密码边界并生成版本化 verifier；异常不回显密码。"""
+        return self._hash(require_password(password))
+
+    def hash_initial(self, password: object) -> str:
+        """为初始密码生成 verifier；初始密码不受新密码最小长度限制。"""
+        text = _existing_password_text(password)
+        if text is None:
+            raise AdminPasswordPolicyError("初始密码不符合策略")
+        return self._hash(text)
+
+    def _hash(self, text: str) -> str:
         salt = secrets.token_bytes(SALT_BYTES)
         derived = hashlib.pbkdf2_hmac(
             "sha256",
@@ -95,10 +118,12 @@ class PasswordHasher:
         if not (MIN_ITERATIONS <= iterations <= MAX_ITERATIONS):
             return False
         try:
-            text = require_password(password)
+            text = _existing_password_text(password)
             salt = bytes.fromhex(match.group("salt"))
             expected = bytes.fromhex(match.group("derived"))
-        except (AdminPasswordPolicyError, ValueError):
+        except ValueError:
+            return False
+        if text is None:
             return False
         if len(salt) != SALT_BYTES or len(expected) != DERIVED_KEY_BYTES:
             return False

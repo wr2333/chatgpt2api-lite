@@ -25,6 +25,7 @@ __all__ = [
     "AdminSessionInvalid",
     "AdminUsernamePolicyError",
     "LoginResult",
+    "DEFAULT_ADMIN_PASSWORD",
     "DEFAULT_ADMIN_USERNAME",
     "MAX_PASSWORD_BYTES",
     "MAX_USERNAME_CHARS",
@@ -63,6 +64,7 @@ SESSION_TOKEN_MAX_LENGTH = 128
 
 # 用户名与密码：用户名 1..64 位 [A-Za-z0-9._-]；密码 12..256 UTF-8 字节。
 DEFAULT_ADMIN_USERNAME = "admin"
+DEFAULT_ADMIN_PASSWORD = "admin"
 MAX_USERNAME_CHARS = 64
 MIN_PASSWORD_BYTES = 12
 MAX_PASSWORD_BYTES = 256
@@ -135,6 +137,7 @@ class SessionAuth:
     session_id: str
     csrf_token: str = field(repr=False)
     must_change: bool
+    username: str = ""
 
 
 def utc_now() -> str:

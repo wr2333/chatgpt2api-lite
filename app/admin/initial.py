@@ -30,11 +30,10 @@ from pathlib import Path
 
 from app.admin import repository
 from app.admin.models import (
+    DEFAULT_ADMIN_PASSWORD,
     DEFAULT_ADMIN_USERNAME,
     AdminInitializationError,
-    AdminPasswordPolicyError,
     ADMIN_INITIAL_PASSWORD_FILENAME,
-    require_password,
     utc_now,
 )
 from app.admin.passwords import PasswordHasher
@@ -71,12 +70,23 @@ def initial_password_path(secrets_dir: str | os.PathLike[str]) -> Path:
 
 
 def generate_initial_password() -> str:
-    """32 字符 URL-safe 随机初始密码（满足 12..256 字节、无控制字符）。"""
-    password = secrets.token_urlsafe(24)
+    """初始密码固定为 ``admin``；首次登录强制改密。"""
+    return DEFAULT_ADMIN_PASSWORD
+
+
+def _initial_password_text(value: object) -> str:
+    """初始密码只校验形态；新密码策略由改密流程单独执行。"""
+    if not isinstance(value, str) or not value:
+        raise AdminInitializationError("初始密码内容不合规")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise AdminInitializationError("初始密码内容不合规")
     try:
-        return require_password(password)
-    except AdminPasswordPolicyError:  # pragma: no cover - 随机源异常
-        raise AdminInitializationError("初始密码生成失败") from None
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise AdminInitializationError("初始密码内容不合规") from None
+    if len(encoded) > 256:
+        raise AdminInitializationError("初始密码内容不合规")
+    return value
 
 
 def _path_present(target: Path) -> bool:
@@ -176,10 +186,7 @@ def read_initial_password(
         text = text[:-2]
     elif text.endswith("\n"):
         text = text[:-1]
-    try:
-        return require_password(text)
-    except AdminPasswordPolicyError:
-        raise AdminInitializationError("初始密码内容不合规") from None
+    return _initial_password_text(text)
 
 
 def _discard_tmp(tmp: Path) -> None:
@@ -220,7 +227,7 @@ def write_initial_password_file(
     path: str | os.PathLike[str], password: object
 ) -> None:
     """独占创建 ``0400`` 初始密码文件；已存在或任何错误均固定安全失败。"""
-    text = require_password(password)
+    text = _initial_password_text(password)
     target = Path(path)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -371,7 +378,7 @@ def ensure_initial_admin(
                             pass
                         raise AdminInitializationError("管理员初始化失败") from None
                     result = InitialAdminResult(created_password_file=True)
-                verifier = password_hasher.hash(password)
+                verifier = password_hasher.hash_initial(password)
                 repository.insert_credentials(
                     conn,
                     username=DEFAULT_ADMIN_USERNAME,

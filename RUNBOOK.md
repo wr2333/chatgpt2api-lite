@@ -204,7 +204,7 @@ python -m unittest tests.test_build_pins
    `UPSTREAM_PROXY=socks5h://host:port`（或 `http://` / `https://`），然后
    `docker compose up -d --no-build --force-recreate app` 让环境变量生效。
    仓库**不**内置代理池、自动轮换或风控规避。
-2. **登录后台**：用户名默认 `admin`，初始密码在密钥卷 `/data/secrets/admin-initial-password.txt`；首次登录强制修改密码。
+2. **登录后台**：初始用户名/密码均为 `admin`，首次登录强制修改用户名和密码；初始密码文件位于密钥卷 `/data/secrets/admin-initial-password.txt`。
 3. **导入账号**：登录后台 → 「账号」→「导入」，上传 CPA / Sub2API / generic JSON / txt /
    session / codex 格式文件；页面只显示计数与固定原因标签，不显示凭据、邮箱或新账号 ID。
 4. **验证账号**：账号列表点「刷新」，会真实刷新 access token 并读取生图额度；

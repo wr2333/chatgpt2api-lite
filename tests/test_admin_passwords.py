@@ -110,6 +110,40 @@ class PasswordHasherTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     PasswordHasher(iterations=value)  # type: ignore[arg-type]
 
+    def test_hash_initial_accepts_short_initial_password(self) -> None:
+        hasher = PasswordHasher(iterations=8)
+        # 初始密码固定为短口令 admin：hash_initial 不受 12 字节新密码下限约束。
+        for password in ("admin", "a", "initial-p"):
+            with self.subTest(password=repr(password)):
+                encoded = hasher.hash_initial(password)
+                self.assertIn("$8$", encoded)
+                self.assertTrue(hasher.verify(password, encoded))
+                self.assertFalse(hasher.verify(password + "x", encoded))
+                # 新密码策略仍要求 12..256 字节。
+                with self.assertRaises(AdminPasswordPolicyError):
+                    hasher.hash(password)
+
+    def test_hash_initial_rejects_empty_control_and_overlong_values(self) -> None:
+        hasher = PasswordHasher(iterations=8)
+        for password in (
+            "",
+            None,
+            123,
+            b"admin",
+            "admin\x00",
+            "admin\n",
+            "admin\x1f",
+            "admin\x7f",
+            "a" * 257,
+            "密" * 86,
+        ):
+            with self.subTest(password=repr(password)):
+                with self.assertRaises(AdminPasswordPolicyError):
+                    hasher.hash_initial(password)
+        # 256 字节边界上的初始密码仍可接受。
+        boundary = "a" * 256
+        self.assertTrue(hasher.verify(boundary, hasher.hash_initial(boundary)))
+
     def test_repr_and_exceptions_never_contain_secrets(self) -> None:
         hasher = PasswordHasher(iterations=8)
         encoded = hasher.hash(PASSWORD)

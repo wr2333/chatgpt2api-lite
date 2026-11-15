@@ -122,7 +122,6 @@ NO_SLIDING_FUNCTIONS = (
     "login_form",
     "login_submit",
     "logout",
-    "password_submit",
     "image_content",
     "_content_not_found",
 )
@@ -221,9 +220,6 @@ class AdminRouteStaticTests(unittest.TestCase):
         for path in files:
             source = path.read_text(encoding="utf-8")
             for forbidden in FORBIDDEN_IN_UI:
-                if forbidden == "/chat" and path.name == "admin_import_browser.html":
-                    # 该页仅提示 chatgpt.com 的 session 地址，不注册本项目 /chat 路由。
-                    continue
                 with self.subTest(file=path.name, forbidden=forbidden):
                     self.assertNotIn(forbidden, source)
 
@@ -273,10 +269,26 @@ class AdminRouteStaticTests(unittest.TestCase):
         for name in NO_SLIDING_FUNCTIONS:
             with self.subTest(function=name):
                 self.assertNotIn("_slide_session(", function_source(name))
-        # 强制改密的三个跳转（设置页/创建/吊销）也按认证成功滑动。
+        # 改密失败（400）只在 authenticate_csrf 成功后才滑动 cookie；
+        # 成功路径仍清 cookie（见下一个用例）。
+        submit = function_source("password_submit")
+        self.assertIn("admin.authenticate_csrf(token, csrf)", submit)
+        self.assertLess(
+            submit.index("admin.authenticate_csrf(token, csrf)"),
+            submit.index("_slide_session("),
+            msg="password_submit 需先认证成功再重发滑动 cookie",
+        )
+        self.assertIn(
+            'response = _redirect("/admin/login")\n'
+            "    _clear_session(response)\n"
+            "    return response",
+            submit,
+        )
+        # 强制改密的跳转（设置页/创建/吊销/图片与导入页等）也按认证成功滑动。
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
+        # 浏览器导入页已合并到 /admin/accounts/import，因此少一处 must_change 跳转。
         self.assertEqual(
-            source.count('_slide_session(_redirect("/admin/password"), token)'), 40
+            source.count('_slide_session(_redirect("/admin/password"), token)'), 39
         )
 
     def test_sliding_never_replaces_clearing_or_error_responses(self) -> None:
@@ -1217,6 +1229,7 @@ if HAS_FASTAPI:
         PRELOGIN_COOKIE,
         SESSION_COOKIE,
     )
+    from app.admin.models import DEFAULT_ADMIN_PASSWORD
     from app.db import connect
     from app.main import create_app
     from app.security.aead import FieldCipher
@@ -1224,6 +1237,7 @@ if HAS_FASTAPI:
     from tests.test_accounts_support import insert_account_row, insert_secret_row
 
     NEW_PASSWORD = "changed-password-0123456789"
+    NEW_USERNAME = "ops-admin"
     CSRF_RE = re.compile(r'name="csrf" value="([0-9a-f]{64})"')
     TOKEN_RE = re.compile(r"sk-lite-[A-Za-z0-9_-]{32,}")
     KEY_ID_RE = re.compile(r'/admin/settings/api-keys/([0-9a-f]{32})/revoke')
@@ -1268,13 +1282,13 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertIsNotNone(match, msg=response.text)
         return match.group(1)
 
-    def _login(self, password: str):
+    def _login(self, password: str, username: str = "admin"):
         page = self.client.get("/admin/login")
         self.assertEqual(page.status_code, 200)
         csrf = self._csrf(page)
         return self.client.post(
             "/admin/login",
-            data={"username": "admin", "password": password, "csrf": csrf},
+            data={"username": username, "password": password, "csrf": csrf},
         )
 
     def _current_csrf(self, path: str = "/admin/settings") -> str:
@@ -1332,6 +1346,7 @@ class AdminHttpFlowTests(unittest.TestCase):
             "/admin/password",
             data={
                 "current_password": self.initial_password,
+                "new_username": "admin",
                 "new_password": NEW_PASSWORD,
                 "csrf": self._csrf(password_page),
             },
@@ -1392,6 +1407,8 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertIsNone(self.client.cookies.get(SESSION_COOKIE))
 
     def test_login_initial_force_change_create_list_revoke_and_logout(self) -> None:
+        # 初始密码固定为短口令 admin（首次登录强制改密）。
+        self.assertEqual(self.initial_password, DEFAULT_ADMIN_PASSWORD)
         # 登录页：预登录 cookie + 隐藏 CSRF。
         page = self.client.get("/admin/login")
         self.assertEqual(page.status_code, 200)
@@ -1454,6 +1471,7 @@ class AdminHttpFlowTests(unittest.TestCase):
             "/admin/password",
             data={
                 "current_password": self.initial_password,
+                "new_username": "admin",
                 "new_password": NEW_PASSWORD,
                 "csrf": csrf,
             },
@@ -1544,6 +1562,7 @@ class AdminHttpFlowTests(unittest.TestCase):
             "/admin/password",
             data={
                 "current_password": self.initial_password,
+                "new_username": "admin",
                 "new_password": NEW_PASSWORD,
                 "csrf": csrf,
             },
@@ -1557,6 +1576,38 @@ class AdminHttpFlowTests(unittest.TestCase):
         )
         self.assertEqual(missing.status_code, 404)
         self.assertNotIn("0" * 32, missing.text)
+
+    def test_password_change_updates_username(self) -> None:
+        self.assertEqual(self._login(self.initial_password).status_code, 303)
+        page = self.client.get("/admin/password")
+        self.assertEqual(page.status_code, 200)
+        # 改密页同时提供新用户名输入，并回填当前用户名。
+        self.assertIn('name="new_username"', page.text)
+        self.assertIn('value="admin"', page.text)
+        changed = self.client.post(
+            "/admin/password",
+            data={
+                "current_password": self.initial_password,
+                "new_username": NEW_USERNAME,
+                "new_password": NEW_PASSWORD,
+                "csrf": self._csrf(page),
+            },
+        )
+        self.assertEqual(changed.status_code, 303)
+        self.assertEqual(changed.headers["location"], "/admin/login")
+        conn = connect(self.settings.paths.db_path)
+        try:
+            row = conn.execute(
+                "SELECT username, must_change FROM admin_credentials WHERE id = 1"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual((row["username"], row["must_change"]), (NEW_USERNAME, 0))
+        # 旧用户名不再可用；新用户名 + 新密码直接进设置页。
+        self.assertEqual(self._login(NEW_PASSWORD).status_code, 400)
+        relogin = self._login(NEW_PASSWORD, NEW_USERNAME)
+        self.assertEqual(relogin.status_code, 303)
+        self.assertEqual(relogin.headers["location"], "/admin/settings")
 
     def _runtime_form(self, csrf: str, **overrides: str) -> dict[str, str]:
         data = {
@@ -1584,6 +1635,7 @@ class AdminHttpFlowTests(unittest.TestCase):
             "/admin/password",
             data={
                 "current_password": self.initial_password,
+                "new_username": "admin",
                 "new_password": NEW_PASSWORD,
                 "csrf": self._csrf(password_page),
             },
@@ -1709,6 +1761,7 @@ class AdminHttpFlowTests(unittest.TestCase):
             "/admin/password",
             data={
                 "current_password": self.initial_password,
+                "new_username": "admin",
                 "new_password": NEW_PASSWORD,
                 "csrf": self._csrf(page),
             },
@@ -2029,6 +2082,7 @@ class AdminImageHttpTests(unittest.TestCase):
     """图片库 HTTP 流程：登录/预览/一次性下载/双步删除/批量预校验。"""
 
     NEW_PASSWORD = "changed-password-0123456789"
+    NEW_USERNAME = "ops-admin"
     PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 
     def setUp(self) -> None:
@@ -2074,12 +2128,12 @@ class AdminImageHttpTests(unittest.TestCase):
         self.assertIsNotNone(match, msg=response.text)
         return match.group(1)
 
-    def _login(self, password: str):
+    def _login(self, password: str, username: str = "admin"):
         page = self.client.get("/admin/login")
         csrf = self._csrf(page)
         return self.client.post(
             "/admin/login",
-            data={"username": "admin", "password": password, "csrf": csrf},
+            data={"username": username, "password": password, "csrf": csrf},
         )
 
     def _sign_in(self) -> str:
@@ -2089,6 +2143,7 @@ class AdminImageHttpTests(unittest.TestCase):
             "/admin/password",
             data={
                 "current_password": self.initial_password,
+                "new_username": "admin",
                 "new_password": self.NEW_PASSWORD,
                 "csrf": self._csrf(page),
             },

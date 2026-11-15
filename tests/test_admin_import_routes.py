@@ -284,6 +284,28 @@ class ImportTemplateStaticTests(unittest.TestCase):
         for field in ("csrf", "staged_id", "kind", "mode", "confirmation_token"):
             self.assertIn(f'name="{field}"', self.template)
 
+    def test_merged_page_contains_text_oauth_and_password_forms(self) -> None:
+        """浏览器/文本导入、OAuth 与密码登录已合并在同一导入页（标签切换）。"""
+        self.assertIn("data-tabs", self.template)
+        for tab in ("token", "session", "codex", "account"):
+            self.assertIn(f'data-tab-target="{tab}"', self.template)
+            self.assertIn(f'data-tab-panel="{tab}"', self.template)
+            self.assertIn(f'value="{tab}"', self.template)
+        # 四个浏览器/文本导入表单各自提交到同一固定路由。
+        self.assertEqual(
+            self.template.count('action="/admin/accounts/import/browser"'), 4
+        )
+        self.assertEqual(self.template.count('name="content"'), 4)
+        self.assertIn('action="/admin/accounts/import/oauth/start"', self.template)
+        self.assertIn('action="/admin/accounts/import/oauth/finish"', self.template)
+        self.assertIn('action="/admin/accounts/password-login"', self.template)
+        # 所有表单 action 都是本地固定路由，无外部/恶意端点。
+        actions = re.findall(r'action="([^"]+)"', self.template)
+        self.assertTrue(actions)
+        for action in actions:
+            with self.subTest(action=action):
+                self.assertTrue(action.startswith("/admin/"))
+
     def test_confirm_is_hidden_when_no_valid_record(self) -> None:
         self.assertIn("{% if preview.valid %}", self.template)
         body = self.template[self.template.index("{% if preview.valid %}") :]
@@ -299,26 +321,50 @@ class ImportTemplateStaticTests(unittest.TestCase):
             "onclick=",
             "javascript:",
             "http://",
-            "https://",
             "accountFile",
             "account_file",
-            "access_token",
-            "refresh_token",
-            "id_token",
             "jwt_sub",
             "email_hash",
-            "email",
-            "password",
             "account_id",
+            "id_token",
             "/v1",
             "/media",
         ):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, self.template)
+        # 合并后的导入页允许合法的字段名与 https/代理占位符。
+        for allowed in (
+            'name="content"',
+            "access_token",
+            "refresh_token",
+            "password",
+            "email",
+            "https://platform.openai.com",
+            "socks5h://127.0.0.1:1080",
+        ):
+            with self.subTest(allowed=allowed):
+                self.assertIn(allowed, self.template)
+        # 字段名只作为 JSON 示例/输入框名出现，绝不预填任何 secret 值。
+        for field in ("access_token", "refresh_token", "password", "email"):
+            with self.subTest(field=field):
+                self.assertNotIn(f'name="{field}" value=', self.template)
+        # 允许的 https 占位符只能是上游固定域名，不引入其它外部端点。
+        hosts = set(re.findall(r"https://([A-Za-z0-9.-]+)", self.template))
+        self.assertEqual(hosts, {"platform.openai.com"})
+        action_hosts = [
+            value for value in re.findall(r'action="([^"]+)"', self.template)
+            if "://" in value
+        ]
+        self.assertEqual(action_hosts, [])
 
     def test_accounts_page_links_to_import_entry(self) -> None:
         listing = ACCOUNTS_TEMPLATE.read_text(encoding="utf-8")
         self.assertIn('href="/admin/accounts/import"', listing)
+        # 账号页不再有 details 折叠区、密码登录与远端导入表单。
+        self.assertNotIn("<details", listing)
+        self.assertNotIn("更多导入方式", listing)
+        self.assertNotIn("/admin/accounts/password-login", listing)
+        self.assertNotIn("/admin/accounts/import/remote", listing)
 
 
 class ImportTemplateRenderTests(unittest.TestCase):
@@ -550,6 +596,7 @@ if HAS_FASTAPI:
     from tests.support import bootstrap_for_tests
 
     NEW_PASSWORD = "changed-password-0123456789"
+    NEW_USERNAME = "admin"
     CSRF_RE = re.compile(r'name="csrf" value="([0-9a-f]{64})"')
     STAGED_RE = re.compile(r'name="staged_id" value="([0-9a-f]{32})"')
     TOKEN_RE = re.compile(r'name="confirmation_token" value="([0-9a-f]{64})"')
@@ -616,6 +663,7 @@ class AdminImportHttpTests(unittest.TestCase):
             "/admin/password",
             data={
                 "current_password": self.initial_password,
+                "new_username": NEW_USERNAME,
                 "new_password": NEW_PASSWORD,
                 "csrf": self._csrf(page),
             },
@@ -767,6 +815,10 @@ class AdminImportHttpTests(unittest.TestCase):
 
     def test_no_preview_or_extra_import_route(self) -> None:
         self._sign_in()
+        # 旧书签 GET /browser 只重定向到合并后的导入页，不再是独立页面。
+        legacy = self.client.get("/admin/accounts/import/browser")
+        self.assertEqual(legacy.status_code, 303)
+        self.assertEqual(legacy.headers["location"], "/admin/accounts/import")
         for path in (
             "/admin/accounts/import/preview",
             "/admin/accounts/import/1",
@@ -775,3 +827,22 @@ class AdminImportHttpTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.client.get(path).status_code, 404)
                 self.assertEqual(self.client.post(path, data={}).status_code, 404)
+
+    def test_import_page_merges_forms_and_accounts_page_has_no_legacy_panels(self) -> None:
+        self._sign_in()
+        page = self.client.get("/admin/accounts/import")
+        self.assertEqual(page.status_code, 200, msg=page.text)
+        for action in (
+            "/admin/accounts/import/browser",
+            "/admin/accounts/import/oauth/start",
+            "/admin/accounts/password-login",
+        ):
+            with self.subTest(action=action):
+                self.assertIn(f'action="{action}"', page.text)
+        self.assertIn("data-tabs", page.text)
+        listing = self.client.get("/admin/accounts")
+        self.assertEqual(listing.status_code, 200, msg=listing.text)
+        self.assertNotIn('action="/admin/accounts/password-login"', listing.text)
+        self.assertNotIn('action="/admin/accounts/import/remote"', listing.text)
+        self.assertNotIn("<details", listing.text)
+        self.assertNotIn("更多导入方式", listing.text)

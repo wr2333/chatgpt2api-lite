@@ -43,7 +43,6 @@ SKELETON_FILES=(
     app/templates/admin_account_edit.html
     app/templates/admin_logs.html
     app/templates/admin_import.html
-    app/templates/admin_import_browser.html
     app/templates/admin_sources.html
     app/templates/admin_images.html
     app/templates/admin_image_delete.html
@@ -343,7 +342,8 @@ hasnt 'jwt_sub|email_hash|account_id|access_token|refresh_token|id_token' \
     app/templates/admin_accounts.html "账号列表模板不含 account_id/jwt_sub/email_hash/token"
 hasnt 'name="access_token" value=|name="refresh_token" value=|name="id_token" value=' \
     app/templates/admin_accounts.html "账号列表模板不预填任何 token"
-has 'type="password"' app/templates/admin_accounts.html "密码输入框为空（不预填）"
+hasnt 'type="password"' app/templates/admin_accounts.html \
+    "账号页不再有密码输入框（密码登录已移到导入页）"
 has 'masked_id' app/templates/admin_accounts.html "账号列表只展示 masked_id"
 has 'name="csrf"' app/templates/admin_accounts.html "账号列表表单含 CSRF"
 hasnt '\|safe|onclick=|javascript:|<script' app/templates/admin_accounts.html \
@@ -366,15 +366,35 @@ for nav in "/admin/accounts:账号" "/admin/images:图片" "/admin/settings:设�
 done
 has 'href="/admin/logs"' app/templates/admin_settings.html "设置页含日志入口"
 has 'href="/admin/sources"' app/templates/admin_accounts.html "账号页含来源入口"
+has 'class="form form--inline" method="post" action="/admin/settings/api-keys"' \
+    app/templates/admin_settings.html "设置页 API 密钥创建表单在 panel head 同行"
+has 'class="button" type="submit">筛选' app/templates/admin_accounts.html \
+    "账号筛选按钮为主按钮"
+has 'class="button" type="submit">筛选' app/templates/admin_images.html \
+    "图片筛选按钮为主按钮"
+hasnt 'button--secondary" type="submit">筛选' app/templates/admin_accounts.html \
+    "账号筛选按钮不再用 secondary"
+hasnt 'button--secondary" type="submit">筛选' app/templates/admin_images.html \
+    "图片筛选按钮不再用 secondary"
 
 printf '\n== 管理员登录（用户名 + 密码）==\n'
 has 'name="username"' app/templates/login.html "登录页含 username 输入"
 has 'name="password"' app/templates/login.html "登录页含 password 输入"
+has 'name="new_username"' app/templates/admin_password.html "改密页含 new_username 输入"
+has 'name="current_password"' app/templates/admin_password.html "改密页含 current_password 输入"
+has 'name="new_password"' app/templates/admin_password.html "改密页含 new_password 输入"
 hasnt 'name="password" value=' app/templates/login.html "登录页不回显密码"
 has 'username: str = Form\(""\)' app/admin/routes.py "登录路由接收 username 表单字段"
+has 'new_username: str = Form\(""\)' app/admin/routes.py "改密路由接收 new_username 表单字段"
 has 'admin\.login\(username, password\)' app/admin/routes.py "登录走用户名 + 密码"
+has 'token, current_password, new_username, new_password' app/admin/routes.py \
+    "change_password 同时改用户名与密码（4 参数）"
 has 'username=username' app/admin/routes.py "登录失败仅回填 username"
 has 'DEFAULT_ADMIN_USERNAME = "admin"' app/admin/models.py "默认用户名为 admin"
+has 'DEFAULT_ADMIN_PASSWORD = "admin"' app/admin/models.py "初始密码固定为 admin"
+has 'return DEFAULT_ADMIN_PASSWORD' app/admin/initial.py "generate_initial_password 返回 admin"
+has 'hash_initial' app/admin/passwords.py "初始密码走 hash_initial（允许短密码）"
+has '_existing_password_text' app/admin/passwords.py "登录/当前密码只校验形态（允许短密码）"
 has 'username' app/migrations/0005_admin.sql "admin_credentials 含 username 列"
 
 printf '\n== 账号导入后台入口（S1–S4）静态约束 ==\n'
@@ -392,9 +412,42 @@ has 'name="confirmation_token"' app/templates/admin_import.html "预览页隐藏
 has 'name="csrf"' app/templates/admin_import.html "导入页表单含 CSRF"
 hasnt '\|safe|onclick=|javascript:|<script' app/templates/admin_import.html \
     "导入模板无 |safe / 内联 JS"
-hasnt 'access_token|refresh_token|id_token|password|jwt_sub|email_hash|accountFile' \
-    app/templates/admin_import.html "导入模板不含凭据/样本目录字样"
+# 浏览器/文本导入、OAuth 与密码登录已合并在同一导入页；字段名只能作为输入框名/JSON 示例。
+hasnt 'jwt_sub|email_hash|accountFile|account_file|id_token|http://' \
+    app/templates/admin_import.html "导入模板不含 jwt_sub/email_hash/样本目录/明文 http"
+has 'access_token' app/templates/admin_import.html "导入模板允许合法字段名：access_token"
+has 'refresh_token' app/templates/admin_import.html "导入模板允许合法字段名：refresh_token"
+has 'name="password"' app/templates/admin_import.html "导入模板允许密码登录输入框"
+has 'name="email"' app/templates/admin_import.html "导入模板允许邮箱输入框"
+has 'https://platform\.openai\.com' app/templates/admin_import.html \
+    "导入模板只用上游固定 https 占位符"
+import_hosts="$(grep -oE 'https://[A-Za-z0-9.-]+' app/templates/admin_import.html | uniq)"
+if [ "$import_hosts" = "https://platform.openai.com" ]; then
+    pass "导入模板 https 主机恰为 platform.openai.com（无其它外部端点）"
+else
+    bad "导入模板含非预期 https 主机：$import_hosts"
+fi
+if grep -Eq 'action="(https?:)?//' app/templates/admin_import.html; then
+    bad "导入模板存在外部/协议相对 action"
+else
+    pass "导入模板所有 action 都是本地固定路由"
+fi
+has 'data-tabs' app/templates/admin_import.html "导入页用标签切换合并四种文本导入"
+for tab in token session codex account; do
+    has "data-tab-target=\"$tab\"" app/templates/admin_import.html "导入页含文本导入标签：$tab"
+done
+has 'action="/admin/accounts/import/browser"' app/templates/admin_import.html \
+    "文本导入表单提交到固定 browser 路由"
+has 'action="/admin/accounts/import/oauth/start"' app/templates/admin_import.html \
+    "OAuth 开始在导入页内"
+has 'action="/admin/accounts/import/oauth/finish"' app/templates/admin_import.html \
+    "OAuth 完成在导入页内"
+has 'action="/admin/accounts/password-login"' app/templates/admin_import.html \
+    "密码登录表单已移到导入页"
 has 'href="/admin/accounts/import"' app/templates/admin_accounts.html "账号页含导入入口"
+hasnt '<details' app/templates/admin_accounts.html "账号页不再有 details 折叠区"
+hasnt '更多导入方式|/admin/accounts/password-login|/admin/accounts/import/remote' \
+    app/templates/admin_accounts.html "账号页不再有密码登录/远端导入表单"
 
 printf '\n== api router 源级精确白名单（app/api/routes.py）==\n'
 # 直接扫描对外 API 路由源码：不依赖测试文件名/测试名。

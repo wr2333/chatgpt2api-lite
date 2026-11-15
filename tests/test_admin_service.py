@@ -21,6 +21,7 @@ from tests.test_accounts_support import make_cipher
 from tests.test_admin_support import (
     INITIAL_PASSWORD,
     NEW_PASSWORD,
+    NEW_USERNAME,
     audit_rows,
     credential_row,
     open_admin,
@@ -319,7 +320,7 @@ class AdminServiceTests(unittest.TestCase):
 
         third = self.service.login("admin", INITIAL_PASSWORD)
         self.service.change_password(
-            third.session_token, INITIAL_PASSWORD, NEW_PASSWORD
+            third.session_token, INITIAL_PASSWORD, NEW_USERNAME, NEW_PASSWORD
         )
         with self.assertRaises(AdminAuthenticationError):
             self.service.authenticate_csrf(third.session_token, third.csrf_token)
@@ -361,10 +362,12 @@ class AdminServiceTests(unittest.TestCase):
         second = self.service.login("admin", INITIAL_PASSWORD)
         self.assertTrue(self.path.exists())
         self.service.change_password(
-            first.session_token, INITIAL_PASSWORD, NEW_PASSWORD
+            first.session_token, INITIAL_PASSWORD, NEW_USERNAME, NEW_PASSWORD
         )
         row = credential_row(self.conn)
         self.assertEqual(row["must_change"], 0)
+        # 改密同时更新用户名。
+        self.assertEqual(row["username"], NEW_USERNAME)
         self.assertTrue(
             self.service._hasher.verify(NEW_PASSWORD, row["password_verifier"])
         )
@@ -375,24 +378,64 @@ class AdminServiceTests(unittest.TestCase):
         for token in (first.session_token, second.session_token):
             with self.assertRaises(AdminSessionInvalid):
                 self.service.authenticate(token)
+        # 旧用户名 + 旧密码、新用户名 + 旧密码都不再能登录。
+        for username in ("admin", NEW_USERNAME):
+            with self.assertRaises(AdminAuthenticationError):
+                self.service.login(username, INITIAL_PASSWORD)
         with self.assertRaises(AdminAuthenticationError):
-            self.service.login("admin", INITIAL_PASSWORD)
-        result = self.service.login("admin", NEW_PASSWORD)
+            self.service.login("admin", NEW_PASSWORD)
+        result = self.service.login(NEW_USERNAME, NEW_PASSWORD)
         self.assertFalse(result.must_change)
+        auth = self.service.authenticate(result.session_token)
+        self.assertEqual(auth.username, NEW_USERNAME)
         self.assertEqual(self._count("audit_log"), 0)
+
+    def test_short_initial_password_login_and_current_password_are_allowed(self) -> None:
+        """初始密码固定为 admin（短口令）：登录/当前密码只校验形态。"""
+        short = models.DEFAULT_ADMIN_PASSWORD
+        self.assertEqual(short, "admin")
+        self.conn.execute(
+            "UPDATE admin_credentials SET password_verifier = ? WHERE id = 1",
+            (self.service._hasher.hash_initial(short),),
+        )
+        self.path.write_text(short + "\n", encoding="utf-8")
+        self.conn.commit()
+        result = self.service.login("admin", short)
+        self.assertTrue(result.must_change)
+        self.service.change_password(
+            result.session_token, short, NEW_USERNAME, NEW_PASSWORD
+        )
+        self.assertEqual(credential_row(self.conn)["username"], NEW_USERNAME)
+        self.assertTrue(
+            self.service._hasher.verify(
+                NEW_PASSWORD, credential_row(self.conn)["password_verifier"]
+            )
+        )
+        self.assertFalse(self.path.exists())
 
     def test_change_password_requires_valid_session_and_current_password(self) -> None:
         result = self.service.login("admin", INITIAL_PASSWORD)
         with self.assertRaises(AdminAuthenticationError):
             self.service.change_password(
-                result.session_token, "wrong-password-012345", NEW_PASSWORD
+                result.session_token, "wrong-password-012345", NEW_USERNAME, NEW_PASSWORD
             )
         row = credential_row(self.conn)
         self.assertEqual(row["must_change"], 1)
+        self.assertEqual(row["username"], "admin")
         self.assertEqual(self._count("admin_sessions"), 1)
         self.assertTrue(self.path.exists())
+        # 用户名先于会话/密码校验：非法用户名固定策略错误且零写入。
+        for candidate in ("", "bad name", "名", None, 1, "a" * 65):
+            with self.subTest(username=repr(candidate)):
+                with self.assertRaises(models.AdminUsernamePolicyError):
+                    self.service.change_password(
+                        result.session_token, INITIAL_PASSWORD, candidate, NEW_PASSWORD
+                    )
+        self.assertEqual(credential_row(self.conn)["username"], "admin")
         with self.assertRaises(AdminSessionInvalid):
-            self.service.change_password("not-a-session", INITIAL_PASSWORD, NEW_PASSWORD)
+            self.service.change_password(
+                "not-a-session", INITIAL_PASSWORD, NEW_USERNAME, NEW_PASSWORD
+            )
 
     def test_change_password_validates_new_password_before_writing(self) -> None:
         result = self.service.login("admin", INITIAL_PASSWORD)
@@ -401,9 +444,10 @@ class AdminServiceTests(unittest.TestCase):
             with self.subTest(candidate=repr(candidate)):
                 with self.assertRaises(AdminPasswordPolicyError):
                     self.service.change_password(
-                        result.session_token, INITIAL_PASSWORD, candidate
+                        result.session_token, INITIAL_PASSWORD, NEW_USERNAME, candidate
                     )
         self.assertEqual(credential_row(self.conn)["password_verifier"], before)
+        self.assertEqual(credential_row(self.conn)["username"], "admin")
         self.assertEqual(self._count("admin_sessions"), 1)
         self.assertTrue(self.path.exists())
 
@@ -415,14 +459,15 @@ class AdminServiceTests(unittest.TestCase):
         ):
             with self.assertRaises(AdminInitialFileError) as ctx:
                 self.service.change_password(
-                    result.session_token, INITIAL_PASSWORD, NEW_PASSWORD
+                    result.session_token, INITIAL_PASSWORD, NEW_USERNAME, NEW_PASSWORD
                 )
         message = str(ctx.exception)
         self.assertEqual(message, "初始密码文件清理失败")
         self.assertNotIn("SECRET", message)
         self.assertNotIn(str(self.path), message)
-        # 密码与会话变更已提交（安全），遗留文件由下次 bootstrap 清理。
+        # 用户名/密码与会话变更已提交（安全），遗留文件由下次 bootstrap 清理。
         self.assertEqual(credential_row(self.conn)["must_change"], 0)
+        self.assertEqual(credential_row(self.conn)["username"], NEW_USERNAME)
         self.assertEqual(self._count("admin_sessions"), 0)
         self.assertTrue(self.path.exists())
         from app.admin import initial
@@ -450,12 +495,13 @@ class AdminServiceTests(unittest.TestCase):
         result = self.service.login("admin", INITIAL_PASSWORD)
         self.conn.execute("BEGIN IMMEDIATE")
         self.service.change_password(
-            result.session_token, INITIAL_PASSWORD, NEW_PASSWORD
+            result.session_token, INITIAL_PASSWORD, NEW_USERNAME, NEW_PASSWORD
         )
         self.conn.execute("ROLLBACK")
-        # 外层回滚后数据库仍是初始密码/must_change；文件未被提前删除。
+        # 外层回滚后数据库仍是初始密码/用户名/must_change；文件未被提前删除。
         row = credential_row(self.conn)
         self.assertEqual(row["must_change"], 1)
+        self.assertEqual(row["username"], "admin")
         self.assertTrue(self.path.exists())
         self.service.login("admin", INITIAL_PASSWORD)
 
