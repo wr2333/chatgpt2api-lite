@@ -768,6 +768,85 @@ hasnt '^[[:space:]]*log[[:space:]]*\{' deploy/Caddyfile "无 access log 段"
 hasnt 'healthz|health' deploy/Caddyfile "无 healthz/健康探测特例"
 hasnt 'admin[[:space:]]+:[0-9]' deploy/Caddyfile "未开放 admin API 端口"
 
+printf '\n== 单文件部署（deploy/docker-compose.yml） ==\n'
+if [ -f deploy/docker-compose.yml ]; then
+    pass "文件存在：deploy/docker-compose.yml"
+    has '^name: chatgpt2api-lite$' deploy/docker-compose.yml "单文件工程名 chatgpt2api-lite"
+    has '^x-public-base-url: &public-base-url https://' deploy/docker-compose.yml \
+        "域名 anchor x-public-base-url 为唯一域名变量"
+    has '^x-app-image: &app-image ghcr.io/wr2333/chatgpt2api-lite:sha-[0-9a-f][0-9a-f]*$' \
+        deploy/docker-compose.yml "app 镜像为 GHCR 预构建 sha tag"
+    has '^[[:space:]]*image: [*]app-image$' deploy/docker-compose.yml "app image 引用 x-app-image"
+    hasnt '^[[:space:]]*build:' deploy/docker-compose.yml "单文件不构建（无 build:）"
+    hasnt 'Caddyfile' deploy/docker-compose.yml "单文件不挂载 Caddy 配置文件"
+    hasnt '^[[:space:]]*image:[[:space:]]*[^[:space:]]*:latest' deploy/docker-compose.yml \
+        "单文件镜像 tag 不含 latest"
+    has 'PUBLIC_BASE_URL: [*]public-base-url' deploy/docker-compose.yml \
+        "app 的 PUBLIC_BASE_URL 引用域名 anchor"
+    single_app_block="$(awk '/^  app:/{f=1;next} f&&/^  [A-Za-z0-9_-]+:/{f=0} f' deploy/docker-compose.yml)"
+    single_caddy_block="$(awk '/^  caddy:/{f=1;next} f&&/^  [A-Za-z0-9_-]+:/{f=0} f' deploy/docker-compose.yml)"
+    if printf '%s\n' "$single_app_block" | grep -Eq '^    ports:'; then
+        bad "单文件 app 不得发布宿主端口（禁止 ports:）"
+    else
+        pass "单文件 app 无 ports:"
+    fi
+    if printf '%s\n' "$single_app_block" | grep -Eq '^      - "8080"'; then
+        pass "单文件 app 仅 expose 8080"
+    else
+        bad "单文件 app 缺少 expose 8080"
+    fi
+    if printf '%s\n' "$single_caddy_block" | grep -Fq '"80:80"' \
+        && printf '%s\n' "$single_caddy_block" | grep -Fq '"443:443"'; then
+        pass "单文件 caddy 公布 80/443"
+    else
+        bad "单文件 caddy 未公布 80/443"
+    fi
+    if printf '%s\n' "$single_caddy_block" | grep -Fq 'reverse-proxy' \
+        && printf '%s\n' "$single_caddy_block" | grep -Fq 'app:8080'; then
+        pass "单文件 caddy 用 reverse-proxy 反代 app:8080"
+    else
+        bad "单文件 caddy 缺少 reverse-proxy app:8080"
+    fi
+    for net in internal edge egress; do
+        if grep -Eq "^  ${net}:$" deploy/docker-compose.yml; then
+            pass "单文件 ${net} 网络"
+        else
+            bad "单文件缺少 ${net} 网络"
+        fi
+    done
+    if [ "$(awk '/^  internal:$/{f=1;next} f&&/^  [A-Za-z]/{f=0} f' deploy/docker-compose.yml \
+        | grep -Ec '^    internal: true$')" -eq 1 ]; then
+        pass "单文件 internal 网络为 internal: true"
+    else
+        bad "单文件 internal 网络不是 internal: true"
+    fi
+    single_volumes="$(awk '/^volumes:/{f=1;next} f&&/^[^[:space:]]/{f=0} f&&/^  [A-Za-z0-9_-]+:/{gsub(":","",$1); print $1}' deploy/docker-compose.yml)"
+    for v in chatgpt2api_db chatgpt2api_media chatgpt2api_config \
+             chatgpt2api_secrets chatgpt2api_backup caddy_data caddy_config; do
+        if printf '%s\n' "$single_volumes" | grep -qx "$v"; then
+            pass "单文件具名卷存在：$v"
+        else
+            bad "单文件缺少具名卷：$v"
+        fi
+    done
+    single_vol_count="$(printf '%s\n' "$single_volumes" | grep -c .)"
+    if [ "$single_vol_count" -eq 7 ]; then
+        pass "单文件具名卷共 7 个"
+    else
+        bad "单文件具名卷数量为 $single_vol_count（应为 7）"
+    fi
+    if [ "$(grep -c 'no-new-privileges:true' deploy/docker-compose.yml)" -eq 2 ] \
+        && [ "$(grep -c '^    logging: [*]default-logging$' deploy/docker-compose.yml)" -eq 2 ] \
+        && grep -Eq '^    mem_limit: ' deploy/docker-compose.yml \
+        && grep -Eq '^    restart: unless-stopped$' deploy/docker-compose.yml; then
+        pass "单文件保留降权/日志轮转/mem_limit/restart"
+    else
+        bad "单文件缺少 no-new-privileges/logging/mem_limit/restart"
+    fi
+else
+    bad "缺少文件：deploy/docker-compose.yml"
+fi
+
 printf '\n== .env.example ==\n'
 hasnt '(sk-|ghp_|BEGIN [A-Z ]*PRIVATE KEY|password[[:space:]]*=[[:space:]]*[^[:space:]]+)' .env.example ".env.example 不含密钥/口令类值"
 has 'MAX_BODY_BYTES=' .env.example "含非敏感占位 MAX_BODY_BYTES"

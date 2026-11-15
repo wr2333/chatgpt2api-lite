@@ -223,6 +223,42 @@ sh scripts/ops.sh readiness
 - 查看结果：GitHub 仓库的 **Actions** 页，`CI` workflow 看 `verify` 与 `build` 两个 job，
   `Publish image` workflow 看 `publish`；红色表示失败，点开失败步骤看日志（日志不含 secrets）。
 
+### 7.2 单文件部署（推荐给只有 Windows + Debian 服务器的场景）
+
+服务器上不需要 `git clone`、不需要源码、`.env` 或 Caddy 配置文件，也不需要任何构建工具：
+整个部署只有一个 `deploy/docker-compose.yml`，镜像是 CI 预构建好的 GHCR 镜像。
+
+1. **下载文件**（服务器不需要登录 GitHub）：
+   - GitHub 网页打开 `deploy/docker-compose.yml` → 右上角 **Download raw file**。私有仓库先用浏览器登录
+     再下载即可（登录发生在本机浏览器，不涉及服务器）。
+   - 也可以在本机（Windows）下载后用 `scp` 传到服务器：
+
+     ```powershell
+     scp .\docker-compose.yml user@server:/opt/chatgpt2api-lite/
+     ```
+
+2. **只改一处域名**：把顶部的 `x-public-base-url: &public-base-url https://img.example.com`
+   改成真实域名。app 的 `PUBLIC_BASE_URL` 与 Caddy 的 `--from` 都引用这个 anchor，其余不用动。
+   镜像 tag 按需改：`x-app-image` 里的 `sha-<commit>`。
+3. **准备 GHCR 访问**（二选一）：
+   - **推荐**：GitHub 仓库 → **Packages** 把镜像包设为 **Public**，服务器直接部署，无需 `docker login`。
+   - 保持 **Private**：在服务器执行一次 `docker login ghcr.io`（用户名 = GitHub 账号，密码 = 具
+     `read:packages` 权限的 PAT）。登录凭据会持久化保存，**不是每次部署都要登录**。
+
+   ```sh
+   cd /opt/chatgpt2api-lite
+   docker compose -f docker-compose.yml up -d
+   docker compose -f docker-compose.yml ps
+   ```
+
+   首次启动后按 §8 第 2 步登录后台；初始口令在密钥卷 `/data/secrets/admin-initial-password.txt`。
+4. **更新**：改 `x-app-image` 的 tag，再执行 `docker compose -f docker-compose.yml up -d`。
+   备份与禁止事项不变：换镜像前先 `docker compose run --rm --no-deps app python -m app.backup create`
+   （见 §3 / §4.1）；任何情况下禁止 `docker compose down -v`（会连同 7 个具名卷一起删除）。
+5. **边界**：这是预构建镜像，服务器**不构建**、不拉源码、不需要 `.env` 或 Caddy 配置文件；
+   Caddy 用 `caddy reverse-proxy --from <域名> --to app:8080` 自动申请/续期证书，
+   所以改域名或 tag 后必须重新 `up -d` 让配置生效。本方案同样**未在真实服务器实测**。
+
 ## 8. 上游图片链路（账号、代理与冒烟）
 
 真实图片服务依赖“已导入的真实账号 + 可出站的上游网络”：

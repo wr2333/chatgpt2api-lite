@@ -5,6 +5,8 @@
 * ``Dockerfile``：基础镜像必须是明确版本 tag（含 version 数字），**不得** ``latest``；
   仍不得 ``COPY`` 整目录或凭据目录。
 * ``compose.yaml`` / ``.env.example``：app 默认 tag 与 Caddy tag 固定、非浮动。
+* ``deploy/docker-compose.yml``：单文件部署（预构建镜像 + Caddy CLI 自动 HTTPS），
+  无 ``build:``、无 Caddy 配置文件挂载、app 不发布宿主端口、7 个具名卷。
 * ``.dockerignore``：继续排除 ``accountFile/``、``.env``、``tests/`` 等既有边界。
 * ``.github/workflows``：恰好两个 workflow —— ``ci.yml``（门禁 + amd64 构建检查）与
   ``publish-image.yml``（构建并推送 GHCR）。
@@ -32,6 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCKERFILE = REPO_ROOT / "Dockerfile"
 DOCKERIGNORE = REPO_ROOT / ".dockerignore"
 COMPOSE = REPO_ROOT / "compose.yaml"
+SINGLE_FILE_COMPOSE = REPO_ROOT / "deploy" / "docker-compose.yml"
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
@@ -129,6 +132,89 @@ class ComposePinTests(_TextAssertions):
     def test_no_latest_image_tag(self) -> None:
         self.assertNotMatches(self.text, r"image:\s*\S*:latest")
         self.assertNotIn("APP_IMAGE_TAG=latest", self.env_text)
+
+
+class SingleFileComposeTests(_TextAssertions):
+    """``deploy/docker-compose.yml``：只改域名即可在服务器部署的单文件方案。"""
+
+    def setUp(self) -> None:
+        self.assertTrue(SINGLE_FILE_COMPOSE.is_file(), "缺少 deploy/docker-compose.yml")
+        self.text = _read(SINGLE_FILE_COMPOSE)
+
+    def _block(self, header: str) -> str:
+        """取 ``  <service>:`` 段落，直到下一个同级 service。"""
+        lines = self.text.splitlines()
+        start = lines.index(f"  {header}:")
+        block: list[str] = []
+        for line in lines[start + 1 :]:
+            if re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+                break
+            block.append(line)
+        return "\n".join(block)
+
+    def _top_level_keys(self, header: str) -> list[str]:
+        lines = self.text.splitlines()
+        start = lines.index(f"{header}:")
+        keys: list[str] = []
+        for line in lines[start + 1 :]:
+            if line and not line.startswith((" ", "\t", "#")):
+                break
+            match = re.match(r"^  ([A-Za-z0-9_.-]+):", line)
+            if match:
+                keys.append(match.group(1))
+        return keys
+
+    def test_project_name_and_domain_anchor(self) -> None:
+        self.assertIn("name: chatgpt2api-lite", self.text)
+        self.assertIn("x-public-base-url: &public-base-url https://", self.text)
+
+    def test_prebuilt_image_without_build(self) -> None:
+        self.assertIn("x-app-image: &app-image ghcr.io/wr2333/chatgpt2api-lite:sha-", self.text)
+        self.assertMatches(self.text, r"^\s*image: \*app-image$")
+        self.assertNotMatches(self.text, r"^\s*build:")
+        self.assertNotIn(":latest", self.text)
+
+    def test_no_caddyfile_mount(self) -> None:
+        self.assertNotIn("Caddyfile", self.text)
+
+    def test_app_publishes_no_host_port(self) -> None:
+        app = self._block("app")
+        self.assertNotMatches(app, r"^\s*ports:")
+        self.assertIn('      - "8080"', app)
+
+    def test_caddy_publishes_80_and_443(self) -> None:
+        caddy = self._block("caddy")
+        self.assertIn('"80:80"', caddy)
+        self.assertIn('"443:443"', caddy)
+
+    def test_seven_named_volumes(self) -> None:
+        self.assertEqual(
+            self._top_level_keys("volumes"),
+            [
+                "chatgpt2api_db",
+                "chatgpt2api_media",
+                "chatgpt2api_config",
+                "chatgpt2api_secrets",
+                "chatgpt2api_backup",
+                "caddy_data",
+                "caddy_config",
+            ],
+        )
+
+    def test_three_networks_with_internal(self) -> None:
+        self.assertEqual(self._top_level_keys("networks"), ["internal", "edge", "egress"])
+        self.assertMatches(self.text, r"^  internal:\n    internal: true$")
+
+    def test_caddy_command_reverse_proxies_to_app(self) -> None:
+        command = self._block("caddy")
+        self.assertMatches(command, r"^    command:$")
+        self.assertIn("reverse-proxy", command)
+        self.assertIn("app:8080", command)
+
+    def test_public_base_url_uses_shared_anchor(self) -> None:
+        self.assertIn("PUBLIC_BASE_URL: *public-base-url", self.text)
+        command = self._block("caddy")
+        self.assertIn("- *public-base-url", command)
 
 
 class WorkflowPresenceTests(unittest.TestCase):
