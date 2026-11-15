@@ -34,8 +34,7 @@ from app.imports.staging import LocalImportStaging
 from app.logging import get_logger
 from app.media.models import MediaStorageError
 from app.media.models import utc_now as media_utc_now
-from app.media.downloads import purge_download_tokens
-from app.media.service import cleanup_orphan_images, purge_expired_images
+from app.media.service import purge_expired_images
 from app.oauth import repository as oauth_repository
 from app.oauth.models import utc_now as oauth_utc_now
 from app.runtime_settings.models import RuntimeSettingsError
@@ -59,7 +58,6 @@ class BootstrapError(RuntimeError):
 class BootstrapResult:
     paths: Paths
     field_key_path: Path
-    media_key_path: Path
     created_keys: tuple[str, ...]
     applied_migrations: tuple[int, ...]
     current_version: int
@@ -134,19 +132,10 @@ def bootstrap(
             RuntimeSettingsService(conn).resolve()
         except RuntimeSettingsError:
             raise BootstrapError("运行参数解析失败：已保存的设置值非法") from None
-        # Phase 5C：迁移完成后清理一次已过期/已消费的一次性下载令牌；
-        # 失败一律 fail-fast 阻止启动，错误消息固定、不含路径/摘要/记录内容。
-        try:
-            purge_download_tokens(conn, now=media_utc_now())
-        except (MediaStorageError, sqlite3.Error):
-            raise BootstrapError(
-                "下载令牌清理失败：无法完成启动前的过期令牌清理"
-            ) from None
         try:
             purge_expired_images(
                 conn, media_dir=paths.media_dir, now=media_utc_now()
             )
-            cleanup_orphan_images(conn, media_dir=paths.media_dir)
         except (MediaStorageError, sqlite3.Error, OSError):
             raise BootstrapError(
                 "媒体清理失败：无法完成启动前的过期/遗留媒体清理"
@@ -214,7 +203,6 @@ def bootstrap(
     return BootstrapResult(
         paths=paths,
         field_key_path=key_paths["field_encryption"],
-        media_key_path=key_paths["media_signing"],
         created_keys=tuple(created),
         applied_migrations=applied,
         current_version=current,

@@ -22,7 +22,6 @@ from app.accounts.models import AccountCandidate, SourceType
 
 __all__ = [
     "DEFAULT_LIMITS",
-    "DEFAULT_STAGING_TTL_SECONDS",
     "ERROR_CANDIDATE_LIMIT_EXCEEDED",
     "ERROR_CODES",
     "ERROR_DEPTH_EXCEEDED",
@@ -46,7 +45,6 @@ __all__ = [
     "ERROR_COMMIT_CONTRACT",
     "ERROR_PREVIEW_FAILED",
     "ERROR_STAGED_DELETE_FAILED",
-    "ERROR_STAGING_FULL",
     "ERROR_STAGING_REQUIRED",
     "DUPLICATE_REASONS",
     "PREVIEW_STATES",
@@ -62,8 +60,6 @@ __all__ = [
     "MAX_CANDIDATES",
     "MAX_IMPORT_BYTES",
     "MAX_PARSE_DEPTH",
-    "MAX_STAGING_TOTAL_BYTES",
-    "MAX_STAGING_TTL_SECONDS",
     "ParseMode",
     "ParseResult",
     "PreparedEntry",
@@ -88,10 +84,6 @@ __all__ = [
 MAX_IMPORT_BYTES: Final = 8 * 1024 * 1024
 MAX_PARSE_DEPTH: Final = 4
 MAX_CANDIDATES: Final = 1000
-DEFAULT_STAGING_TTL_SECONDS: Final = 3600
-MAX_STAGING_TTL_SECONDS: Final = 3600
-# imports 暂存目录**总容量**硬上限（Master 定格 32 MiB）：只允许调小。
-MAX_STAGING_TOTAL_BYTES: Final = 32 * 1024 * 1024
 
 ERROR_EMPTY_INPUT: Final = "empty_input"
 ERROR_TOO_LARGE: Final = "too_large"
@@ -120,7 +112,6 @@ ERROR_COMMIT_CONTRACT: Final = "commit_contract_error"
 # 预览阶段（只读查重/密码器）异常：固定安全失败，不含原始异常文本。
 ERROR_PREVIEW_FAILED: Final = "preview_failed"
 # 暂存目录总量超过硬上限（安全失败并删除半成品）。
-ERROR_STAGING_FULL: Final = "staging_full"
 # 已验证的暂存删除失败：不进入 DB 写入，固定安全错误。
 ERROR_STAGED_DELETE_FAILED: Final = "staged_delete_failed"
 
@@ -148,7 +139,6 @@ ERROR_CODES: Final = frozenset(
         ERROR_COMMIT_CONTRACT,
         ERROR_PREVIEW_FAILED,
         ERROR_STAGED_DELETE_FAILED,
-        ERROR_STAGING_FULL,
         ERROR_STAGING_REQUIRED,
     }
 )
@@ -219,7 +209,6 @@ _SAFE_MESSAGES: Final[dict[str, str]] = {
     ERROR_STAGING_REQUIRED: "该操作需要有效的暂存导入",
     ERROR_COMMIT_CONTRACT: "入库已完成但返回结果异常，请核对账号列表",
     ERROR_PREVIEW_FAILED: "导入预览失败，请重新准备",
-    ERROR_STAGING_FULL: "导入暂存区容量已达上限",
     ERROR_STAGED_DELETE_FAILED: "暂存导入删除失败，未执行入库",
 }
 

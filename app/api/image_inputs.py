@@ -2,8 +2,7 @@
 
 * 与官方 SDK 的 multipart 并存；JSON 模式下图片字段接受
   ``images`` / ``image`` / ``image[]`` / ``image_url`` / ``image_url[]``；
-* 远程 URL 只允许 http(s)、必须是公网 IP（拒绝 loopback/私网/链路本地），
-  最多 3 次重定向且逐跳复验，下载上限 ``MAX_IMAGE_BYTES``、超时 20 秒；
+* 远程 URL 只允许 http(s)，下载上限 ``MAX_IMAGE_BYTES``、超时 20 秒；
 * data URL 与裸 base64 都按魔数校验 PNG/JPEG/WebP；
 * 任何失败折叠为固定 ``ImageContractError``（invalid_image/invalid_mask/
   invalid_request），不包含 URL、异常或上游原文。
@@ -13,9 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-import ipaddress
-import socket
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from app.config import Settings
 from app.images.models import (
@@ -36,7 +33,6 @@ __all__ = ["build_json_edit_request"]
 
 _IMAGE_KEYS = ("images", "image", "image[]", "image_url", "image_url[]")
 _MASK_KEYS = ("mask", "mask[]")
-_MAX_REDIRECTS = 3
 _DOWNLOAD_TIMEOUT = 20.0
 _ALLOWED_MIME = frozenset({"image/png", "image/jpeg", "image/webp"})
 
@@ -82,75 +78,36 @@ def _decode_base64(value: str, code: str) -> tuple[bytes, str, str]:
     return data, f"image.{extension}", mime
 
 
-def _validate_public_host(host: str, port: int) -> None:
-    try:
-        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
-    except OSError:
-        _fail(INVALID_IMAGE)
-    for info in infos:
-        address = info[4][0]
-        try:
-            ip = ipaddress.ip_address(address)
-        except ValueError:
-            _fail(INVALID_IMAGE)
-        # 只允许公网地址：拒绝 loopback/私网/链路本地/保留/多播。
-        if not ip.is_global or ip.is_multicast:
-            _fail(INVALID_IMAGE)
-
-
 def _download_remote(url: str, settings: Settings) -> tuple[bytes, str, str]:
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        _fail(INVALID_IMAGE)
     session = HttpSession(
         proxy=settings.upstream_proxy,
         impersonate=settings.upstream_impersonate,
         verify=settings.upstream_verify_tls,
     )
-    current = url
     try:
-        for _ in range(_MAX_REDIRECTS + 1):
-            parts = urlsplit(current)
-            if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
-                _fail(INVALID_IMAGE)
-            try:
-                port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
-            except ValueError:
-                _fail(INVALID_IMAGE)
-            _validate_public_host(parts.hostname, port)
-            response = session.get(current, timeout=_DOWNLOAD_TIMEOUT, allow_redirects=False)
-            status = response.status_code
-            if 300 <= status < 400:
-                location = ""
-                try:
-                    location = str(response.headers.get("Location") or "")
-                except Exception:
-                    location = ""
-                response.close()
-                if not location:
-                    _fail(INVALID_IMAGE)
-                current = urljoin(current, location)
-                continue
-            if not 200 <= status < 300:
-                response.close()
-                _fail(INVALID_IMAGE)
-            declared = ""
-            try:
-                declared = str(response.headers.get("Content-Type") or "").lower()
-            except Exception:
-                declared = ""
-            payload = response.read_all()
+        response = session.get(url, timeout=_DOWNLOAD_TIMEOUT)
+        status = response.status_code
+        if not 200 <= status < 300:
             response.close()
-            if not payload or len(payload) > MAX_IMAGE_BYTES:
-                _fail(INVALID_IMAGE)
-            if declared and not declared.startswith("image/"):
-                _fail(INVALID_IMAGE)
-            mime = _check_magic(payload, INVALID_IMAGE)
-            name = unquote(parts.path.rsplit("/", 1)[-1]) or "image"
-            if "." not in name:
-                extension = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[mime]
-                name = f"{name}.{extension}"
-            return payload, name, mime
+            _fail(INVALID_IMAGE)
+        declared = str(response.headers.get("Content-Type") or "").lower()
+        payload = response.read_all()
+        response.close()
+        if not payload or len(payload) > MAX_IMAGE_BYTES:
+            _fail(INVALID_IMAGE)
+        if declared and not declared.startswith("image/"):
+            _fail(INVALID_IMAGE)
+        mime = _check_magic(payload, INVALID_IMAGE)
+        name = unquote(parts.path.rsplit("/", 1)[-1]) or "image"
+        if "." not in name:
+            extension = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[mime]
+            name = f"{name}.{extension}"
+        return payload, name, mime
     finally:
         session.close()
-    _fail(INVALID_IMAGE)
 
 
 def _source_input(value: object, settings: Settings, code: str) -> ImageInput:
@@ -200,17 +157,6 @@ def _expand(value: object, settings: Settings, code: str) -> list[ImageInput]:
         for entry in value:
             items.extend(_expand(entry, settings, code))
         return items
-    if isinstance(value, str):
-        # 允许把 JSON 数组写成字符串（兼容表单风格）。
-        text = value.strip()
-        if text.startswith("["):
-            import json
-
-            try:
-                parsed = json.loads(text)
-            except (ValueError, RecursionError):
-                _fail(code)
-            return _expand(parsed, settings, code)
     return [_source_input(value, settings, code)]
 
 

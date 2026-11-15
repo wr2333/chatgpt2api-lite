@@ -1044,17 +1044,6 @@ class ApiHttpTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, msg=response.text)
         self.assertIn("b64_json", response.json()["data"][0])
 
-    def test_edits_json_rejects_private_image_url(self) -> None:
-        response = self._post_json(
-            "/v1/images/edits",
-            {
-                "prompt": "x",
-                "model": "gpt-image-2",
-                "images": ["http://127.0.0.1/secret.png"],
-            },
-        )
-        self._assert_error(response, 400, "invalid_image")
-
     def test_edits_rejects_oversized_body_with_413(self) -> None:
         body = _multipart(
             _part("prompt", data=b"x"),

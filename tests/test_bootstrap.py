@@ -37,8 +37,8 @@ class BootstrapKeyValidationTests(unittest.TestCase):
     def test_new_keys_are_created_and_validated(self) -> None:
         # 本机缺 cryptography：此用例只验证目录/密钥/迁移；AES 后端探测被显式 patch。
         result = bootstrap_for_tests(self.paths)
-        self.assertEqual(set(result.created_keys), {"field_encryption", "media_signing"})
-        for name in (key_files.FIELD_ENCRYPTION_KEY, key_files.MEDIA_SIGNING_KEY):
+        self.assertEqual(set(result.created_keys), {"field_encryption"})
+        for name in (key_files.FIELD_ENCRYPTION_KEY,):
             path = self.paths.secrets_dir / name
             self.assertEqual(len(path.read_bytes()), key_files.KEY_LENGTH)
         self.assertEqual(result.current_version, 12)
@@ -48,12 +48,6 @@ class BootstrapKeyValidationTests(unittest.TestCase):
         with self.assertRaises(bootstrap.BootstrapError):
             bootstrap_for_tests(self.paths)
         # fail-fast 发生在打开数据库之前
-        self.assertFalse(self.paths.db_path.exists())
-
-    def test_existing_short_media_key_blocks_startup(self) -> None:
-        self._write_existing_key(key_files.MEDIA_SIGNING_KEY, b"\x02" * 31)
-        with self.assertRaises(bootstrap.BootstrapError):
-            bootstrap_for_tests(self.paths)
         self.assertFalse(self.paths.db_path.exists())
 
     def test_existing_long_key_blocks_startup(self) -> None:
@@ -163,7 +157,7 @@ class BootstrapStagingPurgeTests(unittest.TestCase):
 
 
 class BootstrapMediaPurgeTests(unittest.TestCase):
-    """Phase 5B：迁移后 fail-closed 解析运行参数并清理一次过期媒体。"""
+    """Phase 5B：迁移后 fail-closed 解析运行参数并只清理一次过期媒体。"""
 
     EXPIRED = "1" * 32
     PERMANENT = "2" * 32
@@ -247,7 +241,7 @@ class BootstrapMediaPurgeTests(unittest.TestCase):
         self.assertIn("媒体清理失败", str(ctx.exception))
         self.assertNotIn("disk_low", str(ctx.exception))
 
-    def test_startup_cleans_tmp_and_orphans_but_keeps_recorded(self) -> None:
+    def test_startup_does_not_clean_tmp_or_orphans(self) -> None:
         permanent = self._seed(self.PERMANENT, expires_at=None)
         images = self.paths.media_dir / "images"
         temp = images / ".tmp-0123456789abcdef"
@@ -259,28 +253,12 @@ class BootstrapMediaPurgeTests(unittest.TestCase):
 
         bootstrap_for_tests(self.paths)
 
-        self.assertFalse(temp.exists())
-        self.assertFalse(orphan.exists())
+        # 启动只清理过期媒体：遗留临时文件/孤儿文件交给定期维护。
+        self.assertTrue(temp.exists())
+        self.assertTrue(orphan.exists())
         self.assertTrue(unknown.is_file())
         self.assertTrue((self.paths.media_dir / permanent).is_file())
         self.assertIsNone(self._deleted_at(self.PERMANENT))
-
-    def test_startup_orphan_cleanup_failure_blocks_startup(self) -> None:
-        images = self.paths.media_dir / "images"
-        images.mkdir(parents=True, exist_ok=True)
-        temp = images / ".tmp-fedcba9876543210"
-        temp.write_bytes(b"leftover")
-        with mock.patch(
-            "app.bootstrap.cleanup_orphan_images",
-            side_effect=MediaStorageError("cleanup_failed"),
-        ):
-            with self.assertRaises(bootstrap.BootstrapError) as ctx:
-                bootstrap_for_tests(self.paths)
-        message = str(ctx.exception)
-        self.assertIn("媒体清理失败", message)
-        self.assertNotIn("cleanup_failed", message)
-        self.assertNotIn(str(images), message)
-        self.assertTrue(temp.exists())
 
     def _token_hashes(self) -> list[str]:
         conn = db.connect(self.paths.db_path)
@@ -319,7 +297,8 @@ class BootstrapMediaPurgeTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_startup_purges_expired_and_consumed_download_tokens(self) -> None:
+    def test_startup_keeps_download_token_rows(self) -> None:
+        """启动不再清理一次性下载令牌：过期/已消费行都保留给定期维护。"""
         self._seed(self.PERMANENT, expires_at=None)
         self._seed_token(token_id="5" * 32, token_hash="b" * 64)
         self._seed_token(
@@ -333,25 +312,13 @@ class BootstrapMediaPurgeTests(unittest.TestCase):
             expires_at="2020-01-01T00:05:00.000000Z",
         )
         bootstrap_for_tests(self.paths)
-        self.assertEqual(self._token_hashes(), ["b" * 64])
-
-    def test_startup_token_purge_failure_blocks_startup(self) -> None:
-        with mock.patch(
-            "app.bootstrap.purge_download_tokens",
-            side_effect=MediaStorageError("db_failed"),
-        ):
-            with self.assertRaises(bootstrap.BootstrapError) as ctx:
-                bootstrap_for_tests(self.paths)
-        message = str(ctx.exception)
-        self.assertIn("下载令牌清理失败", message)
-        self.assertNotIn("db_failed", message)
-        self.assertNotIn("token", message.lower())
+        self.assertEqual(self._token_hashes(), ["b" * 64, "c" * 64, "d" * 64])
 
     def test_startup_media_db_failure_blocks_startup(self) -> None:
         import sqlite3
 
         with mock.patch(
-            "app.bootstrap.cleanup_orphan_images",
+            "app.bootstrap.purge_expired_images",
             side_effect=sqlite3.OperationalError(
                 "SELECT path FROM images WHERE path='/data/media/images/x.png'"
             ),

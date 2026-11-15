@@ -4,7 +4,7 @@
 * 生成/编辑共用同一条链路：上传引用图 → sentinel/conduit → SSE → 轮询 → 下载；
 * ``mask`` 作为额外的引用图上传，并在提示词中说明用途（上游没有独立 mask 参数）；
 * 返回 :class:`app.images.models.ImageResult`（只有 bytes 与可选 revised_prompt），
-  落盘与签名 URL 由 :mod:`app.upstream.gateway` 交给媒体服务处理；
+  落盘与稳定媒体 URL 由 :mod:`app.upstream.gateway` 交给媒体服务处理；
 * 所有失败折叠成 :mod:`app.upstream.errors` 的固定分类，不上抛上游原文。
 """
 
@@ -130,7 +130,6 @@ class ChatGPTImageAdapter:
         timeout: float,
     ) -> list[bytes]:
         deadline = time.monotonic() + max(_MIN_BUDGET_SECONDS, float(timeout))
-        started_at = time.time()
         creds = self._accounts.ensure_fresh(account_id)
         client = self._accounts.client(creds.access_token, account_id=account_id)
         conversation_id = ""
@@ -175,12 +174,6 @@ class ChatGPTImageAdapter:
                     or is_content_policy_message(task_error)
                 ):
                     raise UpstreamContentPolicy()
-                if not conversation_id and (
-                    is_model_text_reply(scan.message) or task_error
-                ):
-                    recovered = client.find_conversation_by_prompt(prompt, started_at)
-                    if recovered:
-                        conversation_id = recovered
                 if not conversation_id:
                     raise UpstreamNoImage()
                 if _remaining(deadline) <= 5:

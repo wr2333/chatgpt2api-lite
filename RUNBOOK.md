@@ -72,7 +72,7 @@ restore 在线安全。`backup-create` 同样建议在静止点（`docker compos
 包含：SQLite backup API 一致性副本（`db/app.sqlite3`）、`media/`（排除 `media/tmp`）、
 固定字段 `manifest.json`（格式版本、schema 版本、创建时间、相对路径、大小、SHA-256）。
 
-**不包含**：`/data/secrets`（主密钥、签名密钥、初始密码文件）、环境变量、`.env`、
+**不包含**：`/data/secrets`（主密钥、初始密码文件）、环境变量、`.env`、
 任何凭据样本目录。因此**仅凭快照无法在新机器还原可用实例**，密钥卷必须由部署组织单独保护（§5）。
 
 ## 4. 升级 / 回滚 / 数据恢复
@@ -154,7 +154,7 @@ sh scripts/ops.sh readiness
 - **禁止**把密钥卷的明文归档、密钥值或任何敏感备份写入仓库、工作树、`backup` 卷、
   工单或日志。
 - **本项目不自动化**密钥卷的备份与恢复，也不提供替代命令或秘密处理路线。
-- 密钥卷内含主密钥与签名密钥，属最高敏感等级：不要用 `cat`/`ls` 打印卷内容，
+- 密钥卷内含主密钥与初始密码文件，属最高敏感等级：不要用 `cat`/`ls` 打印卷内容，
   也不要通过环境变量传递密钥。
 - 需要恢复密钥卷时同样是停机操作（先 `docker compose stop app`），恢复后 `readiness`
   必须通过。
@@ -216,7 +216,7 @@ curl -sS https://$DOMAIN/v1/models   -H "Authorization: Bearer $API_KEY"
 curl -sS https://$DOMAIN/v1/images/generations   -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json'   -d '{"prompt":"画一只戴墨镜的橘猫","model":"gpt-image-2","n":1,"size":"1024x1024","response_format":"url"}'
 ```
 
-返回的 `data[].url` 是短期签名媒体地址（TTL 由「设置 → 运行参数 → URL 有效期」控制，
+返回的 `data[].url` 是稳定媒体地址（随机 32hex ID 即能力凭据，
 默认 600 秒，上限 3600 秒）；需要字节时用 `"response_format":"b64_json"`。
 
 5. **令牌过期与刷新**：账号 access token 临近过期时自动用 refresh token 兑换；
@@ -231,10 +231,10 @@ curl -sS https://$DOMAIN/v1/images/generations   -H "Authorization: Bearer $API_
    - 账号页支持批量刷新/启停、导出（含凭据附件）、凭据编辑、每账号代理；
    - 密码新增/重登使用 Auth0 + sentinel；遇到 MFA/邮箱验证码会明确失败（不自动取码），需人工处理后再导入。
 8. **远端拉号**：账号页「远端来源」可一次性从 CPA（Bearer secret）或 Sub2API（x-api-key）拉取并导入，不保存服务器地址/密钥，重复账号跳过。
-9. **异步任务与流式**：`POST /api/image-tasks/generations|edits` 返回 202，`GET /api/image-tasks[/{id}]` 查询进度/结果，`POST /api/image-tasks/{id}/resume-poll` 续轮询超时任务；同步端点支持 `stream: true` 的 SSE（`image.generation.chunk`/`result`/`[DONE]`）。
+9. **异步任务与流式**：`POST /api/image-tasks/generations|edits` 返回 202，`GET /api/image-tasks[/{id}]` 查询进度/结果；超时任务不提供续轮询；同步端点支持 `stream: true` 的 SSE（`image.generation.chunk`/`result`/`[DONE]`）。
 10. **浏览器/文本导入与 OAuth**：账号页「导入」→「浏览器/文本导入」，支持 Token 行、Session JSON、Codex auth.json、账号 JSON；OAuth 页生成授权链接，浏览器登录后把回调 URL 或 code 粘回兑换。无 MFA 账号可直接成功；MFA 账号会提示人工处理。
 11. **远端来源**：账号页「远端来源」可持久化添加 CPA/Sub2API 服务器（密钥加密保存），拉取文件/账号列表后勾选导入，后台任务带进度；重复账号自动跳过。
-12. **媒体地址**：生成结果返回 `https://$DOMAIN/media/images/<32hex>` 稳定地址（ID 即能力凭据）；旧签名 `exp+sig` 仍兼容。
+12. **媒体地址**：生成结果返回 `https://$DOMAIN/media/images/<32hex>` 稳定地址（ID 即能力凭据），不接受任何 query；管理面下载直接返回附件。
 13. **手工冒烟（可选，需要真实账号文件）**：在仓库根目录、已安装 `fastapi`/`httpx`/`curl-cffi`
    的环境里运行：
 
@@ -246,6 +246,6 @@ PUBLIC_BASE_URL=https://api.example.test UPSTREAM_PROXY=socks5h://127.0.0.1:1080
 `.smoke-data/` 已在 `.gitignore` 中，验证后可自行删除。
 
 > 已在本机（Windows + 本地 SOCKS5 代理）用真实账号验证生成、编辑、`n=2`、`b64_json`、
-> 额度刷新与签名 URL 下载；**未**在真实 Docker/Debian/Caddy/HTTPS 与 arm64 实机验证。
+> 额度刷新与稳定媒体 URL；**未**在真实 Docker/Debian/Caddy/HTTPS 与 arm64 实机验证。
 > `curl-cffi` 的 manylinux wheel 由 `pyproject.toml` 安装，镜像内不需额外 apt 依赖，
 > 但该结论同样未在真实镜像构建中实测。

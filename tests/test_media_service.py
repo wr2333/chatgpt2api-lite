@@ -1,4 +1,4 @@
-"""Phase 5B 媒体服务：存储/软删除/清理/水位/签名 URL（fake-only，无真实 adapter）。
+"""Phase 5B 媒体服务：存储/软删除/到期清理/水位/公开 URL（fake-only，无真实 adapter）。
 
 测试直接构造 PNG/JPEG/WebP 字节并调用 service，不属生产假图运行时输出；
 不访问网络、真实凭据目录或真实上游。
@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import sqlite3
 import tempfile
@@ -18,14 +17,8 @@ from unittest import mock
 
 from app import db, migrate
 from app.config import Paths
-from app.images import signing
 from app.media import repository, storage
 from app.media.admin import ImageState
-from app.media.downloads import (
-    DOWNLOAD_TOKEN_LABEL,
-    DownloadTokenService,
-    download_content_url,
-)
 from app.media.models import MediaStorageError, StoredImage, format_utc
 from app.media.service import MediaService
 from app.runtime_settings.models import RuntimeSettingsError
@@ -36,20 +29,6 @@ JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 16
 WEBP = b"RIFF" + b"\x10\x00\x00\x00" + b"WEBP" + b"\x00" * 16
 KEY = b"\x01" * 32
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
-
-
-class FakeDigestCipher:
-    """测试用假密码器：确定性摘要；不保存任何明文。"""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str]] = []
-        self.value_override: str | None = None
-
-    def sealed_digest(self, value: str, label: str) -> str:
-        self.calls.append((label, value))
-        if self.value_override is not None:
-            return self.value_override
-        return hashlib.sha256((label + "\x00" + value).encode("utf-8")).hexdigest()
 
 
 def _iso(moment: datetime) -> str:
@@ -79,7 +58,6 @@ class MediaServiceTestBase(unittest.TestCase):
             "media_dir": self.paths.media_dir,
             "result_max_bytes": self.result_max_bytes,
             "base_url": "https://api.example.test",
-            "signing_key": KEY,
         }
         kwargs.update(overrides)
         return MediaService(self.conn, **kwargs)  # type: ignore[arg-type]
@@ -224,24 +202,6 @@ class StoreResultTests(MediaServiceTestBase):
             self.conn.execute("SELECT COUNT(*) FROM images").fetchone()[0], 0
         )
 
-    def test_store_runs_cleanup_before_disk_check(self) -> None:
-        expired = self.seed("3" * 32, created_at=NOW - timedelta(days=40),
-                            expires_at=NOW - timedelta(days=1))
-        permanent = self.seed("4" * 32, expires_at=None)
-        future = self.seed("5" * 32, expires_at=NOW + timedelta(days=5))
-        self.service().store_result(PNG, now=NOW)
-        self.assertIsNotNone(repository.get_image(self.conn, expired.id))
-        self.assertIsNotNone(
-            self.conn.execute(
-                "SELECT deleted_at FROM images WHERE id = ?", (expired.id,)
-            ).fetchone()[0]
-        )
-        self.assertFalse((self.paths.media_dir / expired.path).exists())
-        for image in (permanent, future):
-            self.assertTrue((self.paths.media_dir / image.path).is_file())
-            self.assertIsNone(repository.get_image(self.conn, image.id).deleted_at)
-
-
 class PurgeAndDeleteTests(MediaServiceTestBase):
     def test_purge_only_soft_deletes_expired_active_images(self) -> None:
         expired = self.seed(
@@ -320,8 +280,9 @@ class DiskAdmissionTests(MediaServiceTestBase):
             self.conn.execute("SELECT COUNT(*) FROM images").fetchone()[0], 2
         )
 
-    def test_ratio_boundary_is_strictly_less_than(self) -> None:
-        # 默认阈值：1 GiB 或 10%。free = 10% 整 → 允许；少 1 字节 → 拒绝。
+    def test_min_free_bytes_boundary_is_inclusive(self) -> None:
+        # 只剩字节阈值：free == min_free_bytes 允许；少 1 字节拒绝。
+        self.set_setting("media.min_free_bytes", str(10 * GiB))
         with mock.patch(
             "app.media.storage.shutil.disk_usage",
             return_value=SimpleNamespace(free=10 * GiB, total=100 * GiB, used=90 * GiB),
@@ -350,44 +311,32 @@ class DiskAdmissionTests(MediaServiceTestBase):
         )
 
 
-class SignedUrlTests(MediaServiceTestBase):
-    def test_default_ttl_and_base_url_come_from_settings_not_host(self) -> None:
+class BuildPublicUrlTests(MediaServiceTestBase):
+    """公开 URL 只由 base_url + 随机 32hex ID 决定（无签名/无 query）。"""
+
+    def test_url_is_base_url_plus_stable_id_path(self) -> None:
         image_id = "9" * 32
-        url = self.service().build_signed_url(image_id, now=NOW)
-        self.assertTrue(
-            url.startswith(f"https://api.example.test/media/images/{image_id}?exp=")
+        url = self.service().build_public_url(image_id)
+        self.assertEqual(
+            url, f"https://api.example.test/media/images/{image_id}"
         )
-        self.assertIn("&sig=", url)
-        relative = url[len("https://api.example.test"):]
-        self.assertEqual(signing.verify_media_path(KEY, relative, now=int(NOW.timestamp())), image_id)
-        _, exp, _ = signing.parse_media_path(relative)
-        self.assertEqual(exp - int(NOW.timestamp()), 600)
+        self.assertNotIn("?", url)
+        self.assertNotIn("&", url)
 
-    def test_runtime_ttl_is_used(self) -> None:
-        self.set_setting("media.url_ttl_seconds", "60")
-        url = self.service().build_signed_url("a" * 32, now=NOW)
-        relative = url[len("https://api.example.test"):]
-        _, exp, _ = signing.parse_media_path(relative)
-        self.assertEqual(exp - int(NOW.timestamp()), 60)
+    def test_base_url_trailing_slash_is_normalised(self) -> None:
+        url = self.service(base_url="https://api.example.test/").build_public_url(
+            "a" * 32
+        )
+        self.assertEqual(
+            url, f"https://api.example.test/media/images/{'a' * 32}"
+        )
 
-    def test_explicit_ttl_must_not_exceed_3600(self) -> None:
-        service = self.service()
-        url = service.build_signed_url("b" * 32, now=NOW, ttl_seconds=3600)
-        relative = url[len("https://api.example.test"):]
-        _, exp, _ = signing.parse_media_path(relative)
-        self.assertEqual(exp - int(NOW.timestamp()), 3600)
-        for ttl in (0, -1, 3601, True, "60"):
-            with self.subTest(ttl=ttl):
-                with self.assertRaises(MediaStorageError):
-                    service.build_signed_url("b" * 32, now=NOW, ttl_seconds=ttl)  # type: ignore[arg-type]
-
-    def test_invalid_id_or_base_url_is_fixed_error(self) -> None:
-        with self.assertRaises(MediaStorageError):
-            self.service().build_signed_url("../x", now=NOW)
-        with self.assertRaises(MediaStorageError):
-            self.service(base_url="http://insecure.test").build_signed_url(
-                "c" * 32, now=NOW
-            )
+    def test_invalid_id_is_fixed_error(self) -> None:
+        for value in ("../x", "A" * 32, "a" * 31, None):
+            with self.subTest(value=value):
+                with self.assertRaises(MediaStorageError) as ctx:
+                    self.service().build_public_url(value)  # type: ignore[arg-type]
+                self.assertEqual(ctx.exception.code, "invalid_input")
 
 
 class OpenActiveImageTests(MediaServiceTestBase):
@@ -557,114 +506,6 @@ class DeletePurgeDbErrorTests(MediaServiceTestBase):
         self._assert_fixed_db_failed(ctx)
 
 
-class OrphanCleanupTests(MediaServiceTestBase):
-    """崩溃遗留：只清 ``.tmp-*`` 与无 DB 记录的严格媒体文件。"""
-
-    def _images(self) -> Path:
-        return self.paths.media_dir / "images"
-
-    def _touch(self, name: str, *, data: bytes = PNG) -> Path:
-        path = self._images() / name
-        path.write_bytes(data)
-        return path
-
-    def test_store_removes_tmp_and_orphans_and_keeps_recorded(self) -> None:
-        active = self.seed("1" * 32, expires_at=NOW + timedelta(days=5))
-        permanent = self.seed("2" * 32, expires_at=None)
-        soft_deleted = self.seed(
-            "3" * 32,
-            expires_at=NOW + timedelta(days=5),
-            deleted_at=_iso(NOW - timedelta(days=1)),
-        )
-        temp = self._touch(".tmp-0123456789abcdef", data=b"leftover")
-        orphan = self._touch(f"{'e' * 32}.png")
-        unknown = [
-            self._touch("notes.txt", data=b"keep"),
-            self._touch(".tmp-nope", data=b"keep"),
-            self._touch(f"{'a' * 31}.png"),
-            self._touch(f"{'b' * 32}.gif"),
-        ]
-        outside = self.paths.media_dir / "outside.txt"
-        outside.write_bytes(b"keep")
-
-        self.service().store_result(PNG, now=NOW)
-
-        self.assertFalse(temp.exists())
-        self.assertFalse(orphan.exists())
-        for kept in unknown:
-            self.assertTrue(kept.exists())
-        self.assertTrue(outside.is_file())
-        for image in (active, permanent, soft_deleted):
-            self.assertTrue((self.paths.media_dir / image.path).is_file())
-        # 受保护行不变：永久/未到期/软删除记录仍在库内
-        self.assertIsNone(repository.get_image(self.conn, active.id).deleted_at)
-        self.assertIsNone(repository.get_image(self.conn, permanent.id).deleted_at)
-        self.assertIsNotNone(
-            repository.get_image(self.conn, soft_deleted.id).deleted_at
-        )
-
-    def test_cleanup_runs_after_purge_and_before_disk_check(self) -> None:
-        expired = self.seed(
-            "4" * 32,
-            created_at=NOW - timedelta(days=40),
-            expires_at=NOW - timedelta(days=1),
-        )
-        temp = self._touch(".tmp-aaaaaaaaaaaaaaaa", data=b"leftover")
-        self.set_setting("media.min_free_bytes", str(1024**4))
-        with mock.patch(
-            "app.media.storage.shutil.disk_usage",
-            return_value=SimpleNamespace(free=2 * GiB, total=100 * GiB, used=98 * GiB),
-        ):
-            with self.assertRaises(MediaStorageError) as ctx:
-                self.service().store_result(PNG, now=NOW)
-        self.assertEqual(ctx.exception.code, "disk_low")
-        self.assertFalse(temp.exists())
-        self.assertFalse((self.paths.media_dir / expired.path).exists())
-        self.assertIsNotNone(repository.get_image(self.conn, expired.id).deleted_at)
-
-    def test_cleanup_db_failure_is_fixed(self) -> None:
-        with mock.patch.object(
-            repository,
-            "list_image_paths",
-            side_effect=sqlite3.OperationalError(
-                "SELECT path FROM images WHERE path='/data/media/images/x.png'"
-            ),
-        ):
-            with self.assertRaises(MediaStorageError) as ctx:
-                self.service().store_result(PNG, now=NOW)
-        self.assertEqual(ctx.exception.code, "db_failed")
-        self.assertEqual(str(ctx.exception), "db_failed")
-        self.assertEqual(self.image_files(), [])
-
-    def test_cleanup_file_failure_is_fixed(self) -> None:
-        with mock.patch.object(
-            storage,
-            "cleanup_artifacts",
-            side_effect=MediaStorageError("cleanup_failed"),
-        ):
-            with self.assertRaises(MediaStorageError) as ctx:
-                self.service().store_result(PNG, now=NOW)
-        self.assertEqual(ctx.exception.code, "cleanup_failed")
-        self.assertEqual(self.image_files(), [])
-
-    def test_cleanup_with_unsafe_media_root_is_fixed_error(self) -> None:
-        with mock.patch.object(
-            storage.os, "lstat", side_effect=OSError("denied")
-        ):
-            with self.assertRaises(MediaStorageError) as ctx:
-                self.service().cleanup_orphans()
-        self.assertEqual(ctx.exception.code, "cleanup_failed")
-        self.assertNotIn(str(self.paths.media_dir), str(ctx.exception))
-
-    def test_cleanup_does_not_scan_outside_images_dir(self) -> None:
-        # media 根下的严格形态文件名不在 images/ 内，必须保留。
-        outside_strict = self.paths.media_dir / f"{'f' * 32}.png"
-        self.paths.media_dir.mkdir(parents=True, exist_ok=True)
-        outside_strict.write_bytes(PNG)
-        self.service().cleanup_orphans()
-        self.assertTrue(outside_strict.is_file())
-
-
 class OpenActiveImageSafetyTests(MediaServiceTestBase):
     """读取路径不安全/缺失与数据库异常均固定错误，不泄露路径。"""
 
@@ -692,157 +533,6 @@ class OpenActiveImageSafetyTests(MediaServiceTestBase):
                 self.service().open_active_image("6" * 32, now=NOW)
         self.assertEqual(ctx.exception.code, "db_failed")
         self.assertEqual(str(ctx.exception), "db_failed")
-
-
-class DownloadTokenServiceTests(MediaServiceTestBase):
-    """一次性下载令牌：只存摘要、绑定、300 秒、单次消费与固定错误。"""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.cipher = FakeDigestCipher()
-        self.image = self.seed("a" * 32, expires_at=NOW + timedelta(days=1))
-
-    def tokens(self) -> DownloadTokenService:
-        return DownloadTokenService(self.conn, self.cipher)
-
-    def token_rows(self) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT id, image_id, token_hash, purpose, created_at, expires_at,"
-            " consumed_at FROM image_download_tokens ORDER BY id"
-        ).fetchall()
-
-    def test_issue_stores_only_digest_with_300s_expiry(self) -> None:
-        raw = self.tokens().issue(self.image.id, now=NOW)
-        self.assertRegex(raw, r"\A[A-Za-z0-9_-]{32,128}\Z")
-        rows = self.token_rows()
-        self.assertEqual(len(rows), 1)
-        row = rows[0]
-        self.assertEqual(row[1], self.image.id)
-        self.assertEqual(row[3], "download")
-        self.assertEqual(row[4], "2026-01-01T00:00:00.000000Z")
-        self.assertEqual(row[5], "2026-01-01T00:05:00.000000Z")
-        self.assertIsNone(row[6])
-        self.assertNotEqual(row[2], raw)
-        self.assertEqual(row[2], self.cipher.sealed_digest(raw, DOWNLOAD_TOKEN_LABEL))
-        self.assertNotIn(raw, str(row))
-        self.assertNotIn("a" * 32, repr(self.tokens()))
-
-    def test_issue_rejects_missing_expired_deleted_or_invalid(self) -> None:
-        expired = self.seed(
-            "b" * 32,
-            created_at=NOW - timedelta(days=10),
-            expires_at=NOW - timedelta(days=1),
-        )
-        deleted = self.seed(
-            "c" * 32, deleted_at="2026-01-05T00:00:00.000000Z"
-        )
-        for image_id, expected in (
-            ("d" * 32, "not_found"),
-            (expired.id, "not_found"),
-            (deleted.id, "not_found"),
-            ("NOT-HEX", "invalid_input"),
-        ):
-            with self.subTest(image_id=image_id):
-                with self.assertRaises(MediaStorageError) as ctx:
-                    self.tokens().issue(image_id, now=NOW)
-                self.assertEqual(ctx.exception.code, expected)
-        self.assertEqual(self.token_rows(), [])
-
-    def test_consume_is_single_use_and_bound_to_image(self) -> None:
-        service = self.tokens()
-        raw = service.issue(self.image.id, now=NOW)
-        other = self.seed("e" * 32, expires_at=NOW + timedelta(days=1))
-        self.assertFalse(service.consume(raw, other.id, now=NOW))
-        self.assertTrue(service.consume(raw, self.image.id, now=NOW))
-        self.assertFalse(service.consume(raw, self.image.id, now=NOW))
-        row = self.token_rows()[0]
-        self.assertIsNotNone(row[6])
-
-    def test_consume_rejects_expired_bad_or_malformed(self) -> None:
-        service = self.tokens()
-        raw = service.issue(self.image.id, now=NOW)
-        self.assertFalse(
-            service.consume(raw, self.image.id, now=NOW + timedelta(seconds=301))
-        )
-        self.assertFalse(service.consume("short", self.image.id, now=NOW))
-        self.assertFalse(service.consume(raw, "NOT-HEX", now=NOW))
-        self.assertFalse(service.consume(None, self.image.id, now=NOW))
-
-    def test_consume_clamps_clock_rollback(self) -> None:
-        raw = self.tokens().issue(self.image.id, now=NOW)
-        self.assertTrue(
-            self.tokens().consume(
-                raw, self.image.id, now=NOW - timedelta(days=1)
-            )
-        )
-        row = self.token_rows()[0]
-        self.assertGreaterEqual(row[6], row[4])
-
-    def test_purge_removes_consumed_and_expired_only(self) -> None:
-        service = self.tokens()
-        first = service.issue(self.image.id, now=NOW)
-        service.issue(self.image.id, now=NOW)
-        service.issue(self.image.id, now=NOW)
-        self.assertTrue(service.consume(first, self.image.id, now=NOW))
-        remaining_before = len(self.token_rows())
-        purged = service.purge(now=NOW + timedelta(seconds=1))
-        self.assertEqual(purged, remaining_before - 2)
-        self.assertEqual(len(self.token_rows()), 2)
-        purged_all = service.purge(now=NOW + timedelta(seconds=400))
-        self.assertEqual(purged_all, 2)
-        self.assertEqual(self.token_rows(), [])
-
-    def test_collision_retry_is_fixed(self) -> None:
-        with mock.patch.object(
-            repository,
-            "insert_download_token",
-            side_effect=sqlite3.IntegrityError("UNIQUE token_hash"),
-        ) as patched:
-            with self.assertRaises(MediaStorageError) as ctx:
-                self.tokens().issue(self.image.id, now=NOW)
-        self.assertEqual(ctx.exception.code, "db_failed")
-        self.assertEqual(patched.call_count, 3)
-        self.assertNotIn("UNIQUE", str(ctx.exception))
-
-    def test_sqlite_errors_are_fixed_codes(self) -> None:
-        raw = self.tokens().issue(self.image.id, now=NOW)
-        with mock.patch.object(
-            repository, "consume_download_token", side_effect=sqlite3.OperationalError("x")
-        ):
-            with self.assertRaises(MediaStorageError) as ctx:
-                self.tokens().consume(raw, self.image.id, now=NOW)
-        self.assertEqual(ctx.exception.code, "db_failed")
-        with mock.patch.object(
-            repository, "purge_download_tokens", side_effect=sqlite3.OperationalError("x")
-        ):
-            with self.assertRaises(MediaStorageError) as ctx:
-                self.tokens().purge(now=NOW)
-        self.assertEqual(ctx.exception.code, "db_failed")
-        with mock.patch.object(
-            repository, "get_active_image", side_effect=sqlite3.OperationalError("x")
-        ):
-            with self.assertRaises(MediaStorageError) as ctx:
-                self.tokens().issue("f" * 32, now=NOW)
-        self.assertEqual(ctx.exception.code, "db_failed")
-
-    def test_invalid_cipher_output_is_rejected(self) -> None:
-        self.cipher.value_override = "zz"
-        with self.assertRaises(MediaStorageError) as ctx:
-            self.tokens().issue(self.image.id, now=NOW)
-        self.assertEqual(ctx.exception.code, "invalid_input")
-        self.assertEqual(self.token_rows(), [])
-        self.assertFalse(self.tokens().consume("a" * 43, self.image.id, now=NOW))
-
-    def test_content_url_has_single_download_query(self) -> None:
-        raw = self.tokens().issue(self.image.id, now=NOW)
-        url = download_content_url(self.image.id, raw)
-        self.assertEqual(
-            url, f"/admin/images/{self.image.id}/content?download={raw}"
-        )
-        for bad in ("a b", "a+b", "a/b", "", None):
-            with self.subTest(bad=bad):
-                with self.assertRaises(MediaStorageError):
-                    download_content_url(self.image.id, bad)
 
 
 class AdminImageListingTests(MediaServiceTestBase):

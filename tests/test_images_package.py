@@ -59,7 +59,6 @@ class ImagesPackageBoundaryTests(unittest.TestCase):
                 "models.py",
                 "mask.py",
                 "queue.py",
-                "signing.py",
                 "tokens.py",
             },
         )
@@ -137,13 +136,6 @@ class ImagesPackageBoundaryTests(unittest.TestCase):
         for package in ('"app.api"', '"app.images"'):
             with self.subTest(package=package):
                 self.assertIn(package, pyproject)
-
-    def test_no_media_read_or_db_access_in_signing(self) -> None:
-        source = _sources()["signing.py"]
-        for marker in ("sqlite3", "open(", "pathlib", "shutil", "glob"):
-            with self.subTest(marker=marker):
-                self.assertNotIn(marker, source)
-
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

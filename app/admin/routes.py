@@ -1,8 +1,8 @@
 """Phase 4C/4E/5C + 账号导入入口 管理面 HTTP 接线（唯一允许的管理路由集合）。
 
 边界：
-* 只注册任务白名单中的 24 个 GET/POST 与 ``/static`` 挂载（Phase 5C 新增
-  ``/admin/images`` 图片库 5 条、账号导入入口 4 条、账号真实刷新 1 条）；
+* 只注册任务白名单中的 GET/POST 与 ``/static`` 挂载（账号、图片库、日志、
+  远端来源、浏览器/OAuth 导入等显式路由）；
 * 每个请求在同一同步调用栈内打开 SQLite 连接、构造 ``FieldCipher`` /
   ``AdminService`` / ``ApiKeyService`` / ``AccountService``，并在 ``finally``
   关闭；不把连接、密钥或 token 放入 ``app.state``；
@@ -22,8 +22,7 @@
   时按既有规则滑动 ``admin_sessions``，属正常会话维护，不算账号写，也不产生
   审计事件）；
 * 账号导入入口只处理管理员经 HTTP 主动上传的 multipart 内容：先写入
-  ``<media_tmp_dir>/imports`` 受限暂存（沿用 8 MiB 单文件 / 32 MiB 总量 /
-  1 小时 TTL），再用无状态 ``ImportService`` 渲染不含凭据的预览；确认/取消
+  ``<media_tmp_dir>/imports`` 受限暂存（8 MiB 单文件上限），再用无状态 ``ImportService`` 渲染不含凭据的预览；确认/取消
   都从同一预览表单回传 opaque ``staged_id`` + 隐藏 ``confirmation_token``，
   不接受逐项选择（确认整批导入全部 valid），令牌只出现在受保护的 no-store
   HTML 隐藏字段，绝不进入 URL/日志/普通文本；不读取、不列出、不解析
@@ -105,7 +104,6 @@ from app.imports import (
 )
 from app.media.admin import ImageState, require_batch_ids
 from app.logs import LOG_ENDPOINTS, LOG_ENDPOINT_FILTERS, list_calls
-from app.media.downloads import DownloadTokenService, download_content_url
 from app.media.models import (
     EXTENSIONS,
     INVALID_INPUT,
@@ -327,10 +325,8 @@ def _media_error_response(exc: MediaStorageError) -> Response:
 
 
 @contextmanager
-def _media_services(
-    request: Request,
-) -> Iterator[tuple[AdminService, MediaService, DownloadTokenService]]:
-    """单请求同步上下文：管理会话 + 媒体 + 下载令牌，finally 关闭连接。"""
+def _media_services(request: Request) -> Iterator[tuple[AdminService, MediaService]]:
+    """单请求同步上下文：管理会话 + 媒体，finally 关闭连接。"""
     settings = getattr(request.app.state, "settings", None)
     if settings is None:
         raise AdminError("管理面配置不可用")
@@ -349,8 +345,7 @@ def _media_services(
             result_max_bytes=settings.result_max_bytes,
             base_url=settings.base_url,
         )
-        tokens = DownloadTokenService(conn, cipher)
-        yield admin, media, tokens
+        yield admin, media
     finally:
         conn.close()
 
@@ -709,8 +704,6 @@ def update_runtime_settings(
     queue_max_wait_seconds: str = Form(""),
     queue_retry_after_seconds: str = Form(""),
     media_retention_days: str = Form(""),
-    media_url_ttl_seconds: str = Form(""),
-    media_min_free_ratio: str = Form(""),
     media_min_free_bytes: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
@@ -728,8 +721,6 @@ def update_runtime_settings(
         "queue_max_wait_seconds": queue_max_wait_seconds,
         "queue_retry_after_seconds": queue_retry_after_seconds,
         "media_retention_days": media_retention_days,
-        "media_url_ttl_seconds": media_url_ttl_seconds,
-        "media_min_free_ratio": media_min_free_ratio,
         "media_min_free_bytes": media_min_free_bytes,
     }
     if tuple(payload) != RUNTIME_FORM_FIELDS:  # pragma: no cover - 防御性
@@ -1365,7 +1356,8 @@ def start_refresh_accounts(
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
-    REFRESH_JOB.start(settings.paths, settings, ids)
+    if not REFRESH_JOB.start(settings.paths, settings, ids):
+        return _fixed(409, "已有刷新任务运行中")
     return _slide_session(_redirect(ACCOUNTS_PATH), token)
 
 
@@ -1644,7 +1636,7 @@ def images_page(
     from_bound: str | None = None
     to_bound: str | None = None
     try:
-        with _media_services(request) as (admin, media, _tokens):
+        with _media_services(request) as (admin, media):
             try:
                 auth = admin.authenticate(token)
             except AdminSessionInvalid:
@@ -1702,26 +1694,18 @@ def images_page(
 
 @router.get("/admin/images/{image_id}/content")
 def image_content(request: Request, image_id: str) -> Response:
-    """图片内容：空 query 走会话预览；恰好一个 ``download`` query 走一次性令牌。
-
-    两条分支**互不代偿**：令牌分支绝不接受会话 cookie，预览分支拒绝任何
-    query（包括 ``download``）。所有失败统一空体 404 + 固定安全头。
-    """
-    query_items = request.query_params.multi_items()
-    if not query_items:
-        return _image_content_preview(request, image_id)
-    if len(query_items) != 1 or query_items[0][0] != "download":
+    """图片内容预览：只接受会话 cookie，不接受任何 query。"""
+    if request.query_params:
         return _content_not_found()
-    return _image_content_download(request, image_id, query_items[0][1])
+    return _image_content_preview(request, image_id)
 
 
 def _image_content_preview(request: Request, image_id: str) -> Response:
-    """会话预览分支：绝不使用公开签名路由，也不接受任何 query 参数。"""
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
         return _content_not_found()
     try:
-        with _media_services(request) as (admin, media, _tokens):
+        with _media_services(request) as (admin, media):
             try:
                 auth = admin.authenticate(token)
             except AdminSessionInvalid:
@@ -1740,39 +1724,18 @@ def _image_content_preview(request: Request, image_id: str) -> Response:
     return _slide_session(_file_response(target, media_type), token)
 
 
-def _image_content_download(
-    request: Request, image_id: str, raw_token: str
-) -> Response:
-    """一次性令牌分支：先原子消费绑定令牌，再打开活跃图片。"""
-    try:
-        with _media_services(request) as (_admin, media, tokens):
-            if not tokens.consume(raw_token, image_id):
-                return _content_not_found()
-            try:
-                record, target = media.open_active_image(image_id)
-            except MediaStorageError:
-                return _content_not_found()
-            media_type = mime_for_format(record.format)
-            filename = f"{record.id}.{EXTENSIONS[record.format]}"
-    except AdminError:
-        return _content_not_found()
-    except Exception:
-        return _content_not_found()
-    return _file_response(target, media_type, filename=filename)
-
-
 @router.post("/admin/images/{image_id}/download")
 def download_image(
     request: Request,
     image_id: str,
     csrf: str = Form(""),
 ) -> Response:
-    """签发一次性下载令牌；明文只出现在一次 303 Location 中。"""
+    """管理面下载：校验会话与 CSRF 后直接返回附件。"""
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
         return _redirect("/admin/login")
     try:
-        with _media_services(request) as (admin, _media, tokens):
+        with _media_services(request) as (admin, media):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -1780,15 +1743,18 @@ def download_image(
             if auth.must_change:
                 return _slide_session(_redirect("/admin/password"), token)
             try:
-                raw_token = tokens.issue(image_id)
-                location = download_content_url(image_id, raw_token)
+                record, target = media.open_active_image(image_id)
             except MediaStorageError as exc:
                 return _media_error_response(exc)
+            media_type = mime_for_format(record.format)
+            filename = f"{record.id}.{EXTENSIONS[record.format]}"
     except AdminError:
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
-    return _slide_session(_redirect(location), token)
+    return _slide_session(
+        _file_response(target, media_type, filename=filename), token
+    )
 
 
 @router.post("/admin/images/{image_id}/delete")
@@ -1803,7 +1769,7 @@ def delete_image(
     if not token:
         return _redirect("/admin/login")
     try:
-        with _media_services(request) as (admin, media, _tokens):
+        with _media_services(request) as (admin, media):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -1857,7 +1823,7 @@ def batch_delete_images(
     if not token:
         return _redirect("/admin/login")
     try:
-        with _media_services(request) as (admin, media, _tokens):
+        with _media_services(request) as (admin, media):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -1906,7 +1872,7 @@ def image_thumbnail(request: Request, image_id: str) -> Response:
     if not token:
         return _content_not_found()
     try:
-        with _media_services(request) as (admin, media, _tokens):
+        with _media_services(request) as (admin, media):
             try:
                 auth = admin.authenticate(token)
             except AdminSessionInvalid:
@@ -1935,7 +1901,7 @@ def download_images_zip(
     if not token:
         return _redirect("/admin/login")
     try:
-        with _media_services(request) as (admin, media, _tokens):
+        with _media_services(request) as (admin, media):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -1965,7 +1931,7 @@ def compress_images(request: Request, csrf: str = Form("")) -> Response:
     if not token:
         return _redirect("/admin/login")
     try:
-        with _media_services(request) as (admin, media, _tokens):
+        with _media_services(request) as (admin, media):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -1995,7 +1961,7 @@ def delete_images_to_target(
     if not token:
         return _redirect("/admin/login")
     try:
-        with _media_services(request) as (admin, media, _tokens):
+        with _media_services(request) as (admin, media):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -2033,7 +1999,7 @@ def update_image_tags(
     if not token:
         return _redirect("/admin/login")
     try:
-        with _media_services(request) as (admin, media, _tokens):
+        with _media_services(request) as (admin, media):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -2793,9 +2759,10 @@ def import_source_items(
                     return _fixed(404, "未找到")
             finally:
                 conn.close()
-            SOURCE_IMPORT_JOB.start(
+            if not SOURCE_IMPORT_JOB.start(
                 settings.paths, settings, source_id, list(selected)
-            )
+            ):
+                return _fixed(409, "已有导入任务运行中")
     except AdminError:
         return _fixed(500, "服务器错误")
     except Exception:

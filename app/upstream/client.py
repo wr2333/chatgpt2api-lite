@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 import re
-import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Final, Iterator
@@ -61,7 +60,6 @@ _POW_SCRIPT: Final = "https://chatgpt.com/backend-api/sentinel/sdk.js"
 _IMAGE_POLL_INITIAL_WAIT: Final = 8.0
 _IMAGE_POLL_INTERVAL: Final = 5.0
 _IMAGE_SETTLE: Final = 2.0
-_MAX_POLL_ATTEMPTS: Final = 240
 
 _CONVERSATION_ID_RE: Final = re.compile(r'"conversation_id"\s*:\s*"([^"]+)"')
 _FILE_SERVICE_RE: Final = re.compile(r"file-service://([A-Za-z0-9_-]+)")
@@ -819,9 +817,6 @@ class ChatGPTClient:
         state = _ScanState()
         cap = max(1.0, float(hard_cap_seconds))
         deadline = time.monotonic() + cap
-        watchdog = threading.Timer(cap, response.close)
-        watchdog.daemon = True
-        watchdog.start()
         try:
             for payload in self._iter_sse(response):
                 scan_payload(payload, state)
@@ -830,7 +825,6 @@ class ChatGPTClient:
                 if time.monotonic() >= deadline:
                     break
         finally:
-            watchdog.cancel()
             response.close()
         return state.scan
 
@@ -915,14 +909,6 @@ class ChatGPTClient:
             ]
             if not pointer_parts:
                 continue
-            metadata = message.get("metadata") or {}
-            if (
-                str(author.get("role") or "") == "assistant"
-                and isinstance(metadata, dict)
-                and metadata.get("is_visually_hidden_from_conversation") is not True
-            ):
-                # 助手消息里的图片引用同样可能是结果；但用户消息已被排除。
-                pass
             file_ids: list[str] = []
             sediment_ids: list[str] = []
             for part in pointer_parts:
@@ -977,11 +963,9 @@ class ChatGPTClient:
         found_sediment = list(dict.fromkeys(sediment_ids or []))
         if not found_files and not found_sediment and _IMAGE_POLL_INITIAL_WAIT > 0:
             time.sleep(min(_IMAGE_POLL_INITIAL_WAIT, max(0.0, timeout_seconds)))
-        attempts = 0
         hit_key: tuple[tuple[str, ...], tuple[str, ...]] | None = None
         backoff = 2.0
-        while time.time() - start < timeout_seconds and attempts < _MAX_POLL_ATTEMPTS:
-            attempts += 1
+        while time.time() - start < timeout_seconds:
             try:
                 conversation = self.get_conversation(conversation_id)
             except UpstreamError as exc:
@@ -1049,42 +1033,6 @@ class ChatGPTClient:
         return sorted(result)
 
     # ---------------------------------------------------------------- 恢复/任务错误
-    def list_recent_conversations(self, limit: int = 10) -> list[dict[str, Any]]:
-        """列出最近对话（SSE 未拿到 conversation_id 时用于恢复）。"""
-        path = (
-            "/backend-api/conversations?offset=0&limit="
-            f"{max(1, min(int(limit), 20))}&order=updated&conversation_filter=all"
-        )
-        response = self._session.get(
-            BASE_URL + path,
-            headers=self._headers(path, {"Accept": "application/json"}),
-            timeout=10,
-        )
-        if not 200 <= response.status_code < 300:
-            return []
-        try:
-            payload = response.json()
-        except Exception:
-            return []
-        items = payload.get("items") or payload.get("conversations") or []
-        return [item for item in items if isinstance(item, dict)]
-
-    def find_conversation_by_prompt(self, prompt: str, started_at: float) -> str:
-        """按 prompt 前缀匹配最近会话；失败返回空串。"""
-        needle = str(prompt or "").strip()[:32]
-        if not needle:
-            return ""
-        for item in self.list_recent_conversations(limit=10):
-            title = str(
-                item.get("title")
-                or item.get("name")
-                or item.get("snippet")
-                or ""
-            ).strip()
-            if title and (needle in title or title[:12] in needle):
-                return str(item.get("id") or item.get("conversation_id") or "")
-        return ""
-
     def query_backend_tasks(self, conversation_id: str) -> str:
         """读取 /backend-api/tasks 中该会话的结构化错误文本；失败返回空串。"""
         path = "/backend-api/tasks"

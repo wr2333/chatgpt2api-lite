@@ -108,24 +108,6 @@ RUNTIME_SETTING_SPECS: tuple[RuntimeSettingSpec, ...] = (
         maximum=3_650,
     ),
     RuntimeSettingSpec(
-        key="media.url_ttl_seconds",
-        form_name="media_url_ttl_seconds",
-        label="URL 有效期（秒）",
-        kind="int",
-        default=600,
-        minimum=60,
-        maximum=3_600,
-    ),
-    RuntimeSettingSpec(
-        key="media.min_free_ratio",
-        form_name="media_min_free_ratio",
-        label="磁盘最小可用比例",
-        kind="decimal",
-        default=Decimal("0.10"),
-        minimum=Decimal("0.01"),
-        maximum=Decimal("0.99"),
-    ),
-    RuntimeSettingSpec(
         key="media.min_free_bytes",
         form_name="media_min_free_bytes",
         label="磁盘最小可用字节",
@@ -158,8 +140,6 @@ class RuntimeSettings:
     queue_max_wait_seconds: int
     queue_retry_after_seconds: int
     media_retention_days: int
-    media_url_ttl_seconds: int
-    media_min_free_ratio: Decimal
     media_min_free_bytes: int
 
     def __repr__(self) -> str:  # pragma: no cover - 仅用于隐藏值

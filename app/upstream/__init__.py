@@ -6,7 +6,7 @@
 * 凭据只在本包内按账号临时解密，用于构造上游请求，绝不写入日志/响应/模板；
 * 上游错误一律折叠为固定 code（见 :mod:`app.upstream.errors`），不把上游原文
   透传给客户端；
-* 生成结果的落盘/签名 URL 仍由 :mod:`app.media` 承担，本包只返回 bytes。
+* 生成结果的落盘/稳定媒体 URL 仍由 :mod:`app.media` 承担，本包只返回 bytes。
 """
 
 from __future__ import annotations

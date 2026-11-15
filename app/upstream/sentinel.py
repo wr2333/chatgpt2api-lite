@@ -141,17 +141,9 @@ def build_sentinel_token(
     try:
         data = response.json() if response.text else {}
     except Exception:
-        fallback = json.dumps(
-            {
-                "p": generator.requirements_token(),
-                "t": "",
-                "c": "",
-                "id": device_id,
-                "flow": flow,
-            },
-            separators=(",", ":"),
-        )
-        return fallback, ""
+        raise RuntimeError("sentinel_req_failed") from None
+    if not isinstance(data, dict):
+        raise RuntimeError("sentinel_req_failed")
     token = str(data.get("token") or "").strip()
     if response.status_code != 200 or not token:
         raise RuntimeError("sentinel_req_failed")

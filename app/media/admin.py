@@ -29,6 +29,7 @@ __all__ = [
     "ADMIN_IMAGE_PAGE_SIZE",
     "AdminImageListItem",
     "MAX_TAGS",
+    "MAX_ZIP_IMAGES",
     "normalize_tag",
     "normalize_tags",
     "AdminImagePage",
@@ -87,6 +88,7 @@ def mask_image_id(value: object) -> str:
 
 _TAG_RE = re.compile(r"\A[a-z0-9_-]{1,32}\Z")
 MAX_TAGS = 10
+MAX_ZIP_IMAGES = 20
 
 
 def normalize_tag(value: object) -> str:

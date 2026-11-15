@@ -1,22 +1,17 @@
-"""媒体结果服务（Phase 5B）：存储、软删除、到期清理、磁盘准入与签名 URL。
+"""媒体结果服务（Phase 5B）：存储、软删除、到期清理与磁盘准入。
 
 边界：
 
-* ``store_result`` **只供未来 adapter 调用**；本阶段没有任何路由调用它，
-  因此不会产生假图片运行时结果；
 * 存储只接受魔数匹配的 PNG/JPEG/WebP，大小受 ``Settings.result_max_bytes`` 限制；
-  随机 opaque 路径、``0600``、原子写 + ``fsync``、失败清理；
+  随机 opaque 路径、``0600``、原子写、失败清理；
 * 新图 ``expires_at = created_at + runtime retention_days``（默认 30 天）；
-* 写入前**先**清理到期图、再清理崩溃遗留（严格 ``.tmp-*`` 与无 DB 记录的
-  孤儿媒体文件），然后才按 runtime settings 判定磁盘水位；命中固定
-  ``disk_low``，**不删除任何未过期或永久图**；
+* 写入前只按 runtime settings 判定磁盘水位；命中固定 ``disk_low``；
 * 软删除先删文件再写 ``deleted_at``；文件缺失也可软删除；永久图
   （``expires_at IS NULL``）与未到期图永不被清理逻辑选中；系统时钟回拨时
   ``deleted_at`` 取 ``max(now, created_at)``，绝不早于 ``created_at``；
-* 清理时机只有「bootstrap 一次」与「每次 ``store_result`` 前」，本模块
-  不启动任何定时器/后台线程；
+* 清理时机由 bootstrap 与媒体清理线程负责，本模块不启动定时器/后台线程；
 * 所有 SQLite 异常与文件异常都映射为固定 :class:`MediaStorageError` code
-  （``db_failed``/``cleanup_failed``/``delete_failed``/``not_found`` 等），
+  （``db_failed``/``delete_failed``/``not_found`` 等），
   不向调用方泄露 SQL、真实路径、文件名或记录内容；
 * 运行参数一律经 :class:`RuntimeSettingsService` 只读解析，非法已保存值
   fail-closed（原样抛出固定 ``RuntimeSettingsError``）；
@@ -32,7 +27,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
-from app.images import signing
 from app.media import repository, storage
 from app.media.admin import (
     ADMIN_IMAGE_PAGE_SIZE,
@@ -41,6 +35,7 @@ from app.media.admin import (
     ImageState,
     image_state_for,
     require_batch_ids,
+    MAX_ZIP_IMAGES,
 )
 from app.media.models import (
     DB_FAILED,
@@ -48,7 +43,6 @@ from app.media.models import (
     EXTENSIONS,
     INVALID_FORMAT,
     INVALID_INPUT,
-    MAX_URL_TTL_SECONDS,
     NOT_FOUND,
     WRITE_FAILED,
     MediaStorageError,
@@ -70,7 +64,7 @@ from app.media.models import (
 )
 from app.runtime_settings.service import RuntimeSettingsService
 
-__all__ = ["MediaService", "cleanup_orphan_images", "purge_expired_images"]
+__all__ = ["MediaService", "purge_expired_images"]
 
 _SAVEPOINT_SEQ = itertools.count(1)
 
@@ -149,31 +143,6 @@ def purge_expired_images(
     return removed
 
 
-def cleanup_orphan_images(
-    conn: sqlite3.Connection,
-    *,
-    media_dir: str | Path,
-) -> int:
-    """清理 ``images/`` 内崩溃遗留：严格 ``.tmp-*`` 与无 DB 记录的孤儿文件。
-
-    受保护集合是数据库里的**全部**路径（含永久/未到期/已软删除记录），
-    因此已登记文件绝不被删除；数据库查询与文件操作失败都抛固定 code。
-    """
-    try:
-        registered = repository.list_image_paths(conn)
-    except sqlite3.Error:
-        raise media_error(DB_FAILED) from None
-    protected: set[str] = set()
-    for path in registered:
-        try:
-            image_id, ext = parse_relative_path(path)
-        except MediaStorageError:
-            # 形态已由 0006 固定；意外形态不参与保护判定，也不会被清理命中
-            continue
-        protected.add(f"{image_id}.{ext}")
-    return storage.cleanup_artifacts(media_dir, protected_names=frozenset(protected))
-
-
 class MediaService:
     """媒体结果存储/读取/清理入口（每个调用方构造一次，不复用连接）。"""
 
@@ -184,8 +153,6 @@ class MediaService:
         media_dir: str | Path,
         result_max_bytes: int,
         base_url: str,
-        signing_key: bytes | None = None,
-        secrets_dir: str | Path | None = None,
     ) -> None:
         if conn is None:
             raise ValueError("conn 不能为空")
@@ -197,8 +164,6 @@ class MediaService:
         self._media_dir = Path(media_dir)
         self._result_max_bytes = result_max_bytes
         self._base_url = base_url
-        self._signing_key = signing_key
-        self._secrets_dir = None if secrets_dir is None else Path(secrets_dir)
 
     # ---------------------------------------------------------------- 运行参数
     def settings(self):
@@ -208,10 +173,6 @@ class MediaService:
     # ---------------------------------------------------------------- 清理
     def purge_expired(self, *, now: datetime | None = None) -> int:
         return purge_expired_images(self._conn, media_dir=self._media_dir, now=now)
-
-    def cleanup_orphans(self) -> int:
-        """清理崩溃遗留（严格 ``.tmp-*`` 与无 DB 记录的孤儿媒体文件）。"""
-        return cleanup_orphan_images(self._conn, media_dir=self._media_dir)
 
     # ---------------------------------------------------------------- 写入
     def store_result(
@@ -231,16 +192,11 @@ class MediaService:
         account = require_account_id(account_id)
         settings = self.settings()
         moment = _moment(now)
-        # 先清理到期图，再清理崩溃遗留，最后做磁盘水位判定；
-        # 三步都不触碰有 DB 记录的未过期/永久图。
-        self.purge_expired(now=moment)
-        self.cleanup_orphans()
         free, total = storage.disk_usage_snapshot(self._media_dir)
         if not storage.disk_allows(
             free,
             total,
             min_free_bytes=settings.media_min_free_bytes,
-            min_free_ratio=settings.media_min_free_ratio,
         ):
             raise media_error(DISK_LOW)
 
@@ -496,14 +452,15 @@ class MediaService:
             raise media_error(WRITE_FAILED) from None
 
     def zip_images(self, image_ids: object) -> bytes:
-        """把选中的活跃图片打包为 ZIP（字节）；单次上限 200 MB。"""
+        """把选中的活跃图片打包为 ZIP（字节）；单次最多 20 张。"""
         import io
         import zipfile
 
         clean_ids = require_batch_ids(image_ids)
+        if len(clean_ids) > MAX_ZIP_IMAGES:
+            raise media_error(INVALID_INPUT)
         buffer = io.BytesIO()
         added = 0
-        total = 0
         used_names: set[str] = set()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             for image_id in clean_ids:
@@ -515,9 +472,6 @@ class MediaService:
                     payload = target.read_bytes()
                 except OSError:
                     continue
-                total += len(payload)
-                if total > 200 * 1024 * 1024:
-                    raise media_error(INVALID_INPUT)
                 name = f"{image_id}.{EXTENSIONS.get(record.format, 'png')}"
                 if name in used_names:
                     continue
@@ -704,8 +658,6 @@ class MediaService:
             mime_for_format(record.format)
             if EXTENSIONS[record.format] != ext:
                 raise media_error(NOT_FOUND)
-            # 交付前：lstat 拒绝符号链接/非普通文件，并用 O_NOFOLLOW 打开
-            # 校验 inode；框架后续 FileResponse 按路径重开的窗口仍在。
             target = storage.verify_read_target(self._media_dir, record.path)
         except MediaStorageError:
             raise media_error(NOT_FOUND) from None
@@ -715,60 +667,12 @@ class MediaService:
     def build_public_url(self, image_id: str) -> str:
         """稳定公开 URL（与参考项目一致）：随机 32hex ID 即能力凭据。
 
-        不依赖签名/到期；``build_signed_url`` 仍保留给需要显式签名的场景。
+        不依赖签名/到期。
         """
         clean_id = require_image_id(image_id)
         return f"{self._base_url.rstrip('/')}/media/images/{clean_id}"
 
-    # ---------------------------------------------------------------- 签名 URL
-    def build_signed_url(
-        self,
-        image_id: str,
-        *,
-        now: datetime | None = None,
-        ttl_seconds: int | None = None,
-    ) -> str:
-        """生成对外签名 URL：``Settings.base_url`` + 媒体路径 + 运行时 TTL。
-
-        TTL 受 runtime settings（60..3600）与 :data:`MAX_URL_TTL_SECONDS` 双重
-        约束；绝不从请求 ``Host`` 推导基址。
-        """
-        clean_id = require_image_id(image_id)
-        settings = self.settings()
-        if ttl_seconds is None:
-            ttl = int(settings.media_url_ttl_seconds)
-        else:
-            if (
-                type(ttl_seconds) is not int
-                or ttl_seconds <= 0
-                or ttl_seconds > MAX_URL_TTL_SECONDS
-            ):
-                raise media_error(INVALID_INPUT)
-            ttl = ttl_seconds
-        if ttl <= 0 or ttl > MAX_URL_TTL_SECONDS:
-            raise media_error(INVALID_INPUT)
-        moment = _moment(now)
-        exp = int(moment.timestamp()) + ttl
-        try:
-            return signing.build_media_url(
-                self._base_url, self._require_signing_key(), clean_id, exp
-            )
-        except signing.MediaSignatureError:
-            raise media_error(INVALID_INPUT) from None
-
     # ---------------------------------------------------------------- 内部
-    def _require_signing_key(self) -> bytes:
-        if self._signing_key is not None:
-            return self._signing_key
-        if self._secrets_dir is None:
-            raise media_error(INVALID_INPUT)
-        from app.security import keys as key_files
-
-        try:
-            return key_files.load_media_signing_key(self._secrets_dir)
-        except Exception:
-            raise media_error(INVALID_INPUT) from None
-
     def _discard(self, relative: str) -> None:
         try:
             storage.delete_image(self._media_dir, relative)

@@ -1,4 +1,4 @@
-"""管理员服务：登录/退避/会话/CSRF/TTL/改密/事务/无审计与无泄漏。"""
+"""管理员服务：登录/会话/CSRF/TTL/改密/事务/无审计与无泄漏。"""
 
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(str(ctx.exception), "管理员认证失败")
         self.assertEqual(self._count("admin_sessions"), 0)
 
-    def test_failed_logins_have_identical_error_and_count(self) -> None:
+    def test_failed_logins_have_identical_error_and_no_lockout_state(self) -> None:
         messages = set()
         for password in ("wrong-password-012345", "", "x" * 300, None):
             with self.subTest(password=password):
@@ -96,28 +96,18 @@ class AdminServiceTests(unittest.TestCase):
                     self.service.login(password)
                 messages.add(str(ctx.exception))
         self.assertEqual(messages, {"管理员认证失败"})
-        self.assertEqual(credential_row(self.conn)["failed_attempts"], 4)
+        # 登录已无失败计数/锁定：失败一律不写 failed_attempts/locked_until。
+        self.assertEqual(credential_row(self.conn)["failed_attempts"], 0)
+        self.assertIsNone(credential_row(self.conn)["locked_until"])
 
-    def test_fifth_failure_locks_60_seconds_then_exponential_cap(self) -> None:
-        expected = {5: 60, 6: 120, 7: 240, 8: 480, 9: 900, 10: 900}
-        for attempt in range(1, 11):
+    def test_repeated_failures_do_not_lock_or_backoff(self) -> None:
+        for _ in range(10):
             with self.assertRaises(AdminAuthenticationError):
                 self.service.login("wrong-password-012345")
             row = credential_row(self.conn)
-            self.assertEqual(row["failed_attempts"], attempt)
-            if attempt < 5:
-                self.assertIsNone(row["locked_until"])
-                continue
-            delay = expected[attempt]
-            self.assertEqual(
-                row["locked_until"], models.add_seconds(delay, base=self.clock.value)
-            )
-            # 锁定期间即使密码正确也统一失败，且不延长锁定。
-            with self.assertRaises(AdminAuthenticationError):
-                self.service.login(INITIAL_PASSWORD)
-            self.assertEqual(credential_row(self.conn)["failed_attempts"], attempt)
-            self.assertEqual(credential_row(self.conn)["locked_until"], row["locked_until"])
-            self.clock.advance(delay)
+            self.assertEqual(row["failed_attempts"], 0)
+            self.assertIsNone(row["locked_until"])
+        # 连续失败后正确密码立即生效（无锁定、无退避、无计数字段写入）。
         result = self.service.login(INITIAL_PASSWORD)
         self.assertTrue(result.must_change)
         row = credential_row(self.conn)
@@ -451,7 +441,8 @@ class AdminServiceTests(unittest.TestCase):
             self.service.login("wrong-password-012345")
         self.conn.execute("COMMIT")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0], 1)
-        self.assertEqual(credential_row(self.conn)["failed_attempts"], 1)
+        # 失败登录不再写入失败计数。
+        self.assertEqual(credential_row(self.conn)["failed_attempts"], 0)
 
     def test_all_session_and_csrf_values_absent_from_database_text(self) -> None:
         result = self.service.login(INITIAL_PASSWORD)

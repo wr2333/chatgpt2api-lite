@@ -321,8 +321,6 @@ def import_source(
                 skipped += 1
             except (ValidationError, AccountError):
                 failed += 1
-            except Exception:
-                failed += 1
         _set_status(conn, source_id, status="success" if failed == 0 else "error")
         conn.execute(
             "UPDATE remote_sources SET last_import_at = ? WHERE id = ?",

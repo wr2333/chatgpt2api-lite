@@ -242,8 +242,8 @@ class Settings:
     upstream_model: str = "auto"
     upstream_timeout_seconds: int = 300
     upstream_poll_timeout_seconds: int = 240
-    upstream_max_attempts: int = 3
-    upstream_remove_conversation: bool = True
+    upstream_max_attempts: int = 2
+    upstream_remove_conversation: bool = False
     upstream_verify_tls: bool = True
     upstream_client_version: str = ""
     upstream_client_build_number: str = ""
@@ -279,10 +279,10 @@ class Settings:
                 env, "UPSTREAM_POLL_TIMEOUT_SECONDS", 240, minimum=30, maximum=900
             ),
             upstream_max_attempts=_bounded_int(
-                env, "UPSTREAM_MAX_ATTEMPTS", 3, minimum=1, maximum=10
+                env, "UPSTREAM_MAX_ATTEMPTS", 2, minimum=1, maximum=10
             ),
             upstream_remove_conversation=_flag(
-                env, "UPSTREAM_REMOVE_CONVERSATION", True
+                env, "UPSTREAM_REMOVE_CONVERSATION", False
             ),
             upstream_verify_tls=_flag(env, "UPSTREAM_VERIFY_TLS", True),
             upstream_client_version=_upstream_text(

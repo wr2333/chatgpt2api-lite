@@ -30,9 +30,6 @@ __all__ = [
     "SESSION_IDLE_TTL_SECONDS",
     "SESSION_TOKEN_BYTES",
     "SessionAuth",
-    "LOGIN_FAILURE_THRESHOLD",
-    "LOGIN_LOCK_BASE_SECONDS",
-    "LOGIN_LOCK_MAX_SECONDS",
     "add_seconds",
     "format_utc",
     "is_digest",
@@ -61,9 +58,6 @@ SESSION_TOKEN_MIN_LENGTH = 32
 SESSION_TOKEN_MAX_LENGTH = 128
 
 # 登录失败：第 5 次失败起锁 60 秒，指数退避，上限 900 秒。
-LOGIN_FAILURE_THRESHOLD = 5
-LOGIN_LOCK_BASE_SECONDS = 60
-LOGIN_LOCK_MAX_SECONDS = 900
 
 # 密码：12..256 UTF-8 字节，拒绝控制字符。
 MIN_PASSWORD_BYTES = 12

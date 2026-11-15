@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import os
-import stat
 import tempfile
 import unittest
-from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -69,15 +67,6 @@ class MediaStorageTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "write_failed")
         self.assertEqual(self._files(), [])
 
-    def test_fsync_failure_cleans_up_and_raises_fixed_error(self) -> None:
-        with mock.patch.object(storage.os, "fsync", side_effect=OSError("boom")):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.write_image(
-                    self.media_dir, image_id="3" * 32, format="png", data=PNG
-                )
-        self.assertEqual(ctx.exception.code, "write_failed")
-        self.assertEqual(self._files(), [])
-
     def test_open_failure_raises_fixed_error_without_temp_file(self) -> None:
         with mock.patch.object(storage.os, "open", side_effect=OSError("denied")):
             with self.assertRaises(MediaStorageError) as ctx:
@@ -86,6 +75,16 @@ class MediaStorageTests(unittest.TestCase):
                 )
         self.assertEqual(ctx.exception.code, "write_failed")
         self.assertEqual(self._files(), [])
+
+    def test_write_does_not_fsync(self) -> None:
+        with mock.patch.object(storage.os, "fsync") as fsync:
+            storage.write_image(
+                self.media_dir, image_id="3" * 32, format="png", data=PNG
+            )
+        fsync.assert_not_called()
+        self.assertEqual(
+            [p.name for p in self._files()], [f"{'3' * 32}.png"]
+        )
 
     def test_delete_missing_returns_false_and_existing_true(self) -> None:
         image_id = "5" * 32
@@ -160,64 +159,31 @@ class MediaStorageTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, "disk_usage_failed")
 
     def test_disk_allows_byte_threshold_is_inclusive(self) -> None:
-        self.assertTrue(
-            storage.disk_allows(
-                100, 1000, min_free_bytes=100, min_free_ratio=Decimal("0.01")
-            )
-        )
-        self.assertFalse(
-            storage.disk_allows(
-                99, 1000, min_free_bytes=100, min_free_ratio=Decimal("0.01")
-            )
-        )
-
-    def test_disk_allows_ratio_threshold_is_inclusive(self) -> None:
-        self.assertTrue(
-            storage.disk_allows(
-                100, 1000, min_free_bytes=1, min_free_ratio=Decimal("0.10")
-            )
-        )
-        self.assertFalse(
-            storage.disk_allows(
-                99, 1000, min_free_bytes=1, min_free_ratio=Decimal("0.10")
-            )
-        )
+        self.assertTrue(storage.disk_allows(100, 1000, min_free_bytes=100))
+        self.assertFalse(storage.disk_allows(99, 1000, min_free_bytes=100))
 
     def test_disk_allows_rejects_invalid_arguments(self) -> None:
-        for free, total, min_bytes, ratio in (
-            (100, 0, 1, Decimal("0.1")),
-            (100, 1000, -1, Decimal("0.1")),
-            (100, 1000, 1, 0.1),
-            (100, 1000, 1, Decimal("NaN")),
-            (100, 1000, 1, Decimal("1.5")),
-            (-1, 1000, 1, Decimal("0.1")),
-            (2000, 1000, 1, Decimal("0.1")),
+        for free, total, min_bytes in (
+            (100, 0, 1),
+            (100, 1000, -1),
+            (100, 1000, True),
+            (100, 1000, "1"),
+            (-1, 1000, 1),
+            (2000, 1000, 1),
         ):
-            with self.subTest(free=free, total=total, ratio=ratio):
+            with self.subTest(free=free, total=total, min_bytes=min_bytes):
                 with self.assertRaises(MediaStorageError):
-                    storage.disk_allows(
-                        free, total, min_free_bytes=min_bytes, min_free_ratio=ratio  # type: ignore[arg-type]
-                    )
+                    storage.disk_allows(free, total, min_free_bytes=min_bytes)  # type: ignore[arg-type]
 
-
-def _fake_lstat(target: Path, mode: int):
-    """只对 ``target`` 返回假 stat（其余路径委派真实 ``os.lstat``）。"""
-    real = os.lstat
-
-    def fake(path, *args, **kwargs):
-        try:
-            candidate = Path(path)
-        except TypeError:
-            return real(path, *args, **kwargs)
-        if candidate == target:
-            return SimpleNamespace(st_mode=mode, st_dev=0, st_ino=0)
-        return real(path, *args, **kwargs)
-
-    return mock.patch.object(storage.os, "lstat", fake)
+    def test_disk_allows_no_longer_accepts_ratio(self) -> None:
+        with self.assertRaises(TypeError):
+            storage.disk_allows(  # type: ignore[call-arg]
+                100, 1000, min_free_bytes=1, min_free_ratio=0.1
+            )
 
 
 class MediaReadPathSafetyTests(unittest.TestCase):
-    """读取路径：lstat 拒绝符号链接/非普通文件，O_NOFOLLOW + inode 一致性。"""
+    """读取路径：只校验固定相对路径与文件存在。"""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -258,254 +224,18 @@ class MediaReadPathSafetyTests(unittest.TestCase):
                     storage.verify_read_target(self.media_dir, value)
                 self.assertNotIn(str(self.media_dir), str(ctx.exception))
 
-    def test_symlinked_target_is_not_found_and_untouched(self) -> None:
-        with _fake_lstat(self.target, stat.S_IFLNK | 0o777):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.verify_read_target(self.media_dir, self.relative)
-        self.assertEqual(ctx.exception.code, "not_found")
-        self.assertEqual(self.target.read_bytes(), PNG)
-
-    def test_symlinked_images_dir_is_not_found(self) -> None:
-        with _fake_lstat(self.target.parent, stat.S_IFLNK | 0o777):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.verify_read_target(self.media_dir, self.relative)
-        self.assertEqual(ctx.exception.code, "not_found")
-
-    def test_symlinked_media_root_is_not_found(self) -> None:
-        with _fake_lstat(self.media_dir, stat.S_IFLNK | 0o777):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.verify_read_target(self.media_dir, self.relative)
-        self.assertEqual(ctx.exception.code, "not_found")
-
-    def test_inode_mismatch_after_lstat_is_not_found(self) -> None:
-        real_fstat = os.fstat
-
-        def fake_fstat(fd):
-            info = real_fstat(fd)
-            return SimpleNamespace(
-                st_mode=stat.S_IFREG | 0o600,
-                st_dev=info.st_dev,
-                st_ino=info.st_ino + 1,
-            )
-
-        with mock.patch.object(storage.os, "fstat", fake_fstat):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.verify_read_target(self.media_dir, self.relative)
-        self.assertEqual(ctx.exception.code, "not_found")
-
-    def test_open_failure_is_not_found(self) -> None:
-        with mock.patch.object(storage.os, "open", side_effect=OSError("denied")):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.verify_read_target(self.media_dir, self.relative)
-        self.assertEqual(ctx.exception.code, "not_found")
-        self.assertNotIn("denied", str(ctx.exception))
-
-    def test_delete_refuses_symlink_target_without_unlinking(self) -> None:
-        with _fake_lstat(self.target, stat.S_IFLNK | 0o777):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.delete_image(self.media_dir, self.relative)
-        self.assertEqual(ctx.exception.code, "not_found")
-        self.assertTrue(self.target.is_file())
-
-    def test_delete_refuses_non_regular_target(self) -> None:
+    def test_delete_non_regular_target_is_fixed_error(self) -> None:
         target = self.media_dir / "images" / f"{'d' * 32}.png"
         target.mkdir()
         self.addCleanup(target.rmdir)
         with self.assertRaises(MediaStorageError) as ctx:
             storage.delete_image(self.media_dir, f"images/{'d' * 32}.png")
-        self.assertEqual(ctx.exception.code, "not_found")
+        self.assertEqual(ctx.exception.code, "delete_failed")
         self.assertTrue(target.is_dir())
 
     def test_delete_with_missing_media_root_returns_false(self) -> None:
         absent = Path(self._tmp.name) / "absent"
         self.assertFalse(storage.delete_image(absent, self.relative))
-
-    def test_delete_with_unsafe_images_dir_is_not_found(self) -> None:
-        with _fake_lstat(self.target.parent, stat.S_IFLNK | 0o777):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.delete_image(self.media_dir, self.relative)
-        self.assertEqual(ctx.exception.code, "not_found")
-        self.assertTrue(self.target.is_file())
-
-    @unittest.skipUnless(os.name == "posix", "POSIX 符号链接语义")
-    def test_real_symlink_target_is_not_found(self) -> None:
-        outside = Path(self._tmp.name) / "outside.bin"
-        outside.write_bytes(PNG)
-        self.target.unlink()
-        self.target.symlink_to(outside)
-        with self.assertRaises(MediaStorageError) as ctx:
-            storage.verify_read_target(self.media_dir, self.relative)
-        self.assertEqual(ctx.exception.code, "not_found")
-        self.assertTrue(outside.is_file())
-
-
-def _strict_name(index: int, ext: str = "png") -> str:
-    return f"{index:032x}.{ext}"
-
-
-class CleanupArtifactsTests(unittest.TestCase):
-    """崩溃遗留清理：只删除严格 .tmp-* 与无 DB 记录的严格媒体文件。"""
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.media_dir = Path(self._tmp.name) / "media"
-        self.images = self.media_dir / "images"
-        self.images.mkdir(parents=True)
-
-    def _touch(self, name: str, *, data: bytes = b"x") -> Path:
-        path = self.images / name
-        path.write_bytes(data)
-        return path
-
-    def test_missing_images_dir_cleans_nothing(self) -> None:
-        self.assertEqual(
-            storage.cleanup_artifacts(
-                Path(self._tmp.name) / "absent", protected_names=frozenset()
-            ),
-            0,
-        )
-
-    def test_removes_strict_temp_and_unrecorded_media_only(self) -> None:
-        temp = self._touch(".tmp-0123456789abcdef")
-        orphan = self._touch(_strict_name(1))
-        orphan_jpg = self._touch(_strict_name(2, "jpg"))
-        protected = self._touch(_strict_name(3))
-        protected_deleted = self._touch(_strict_name(4, "webp"))
-        unknown_names = (
-            self._touch("notes.txt"),
-            self._touch(".tmp-XYZ"),
-            self._touch(".tmp-0123456789abcde"),
-            self._touch(f"{'a' * 31}.png"),
-            self._touch(f"{'b' * 32}.gif"),
-            self._touch(f"{'c' * 32}.png.bak"),
-        )
-        outside = self.media_dir / "outside.txt"
-        outside.write_bytes(b"keep")
-        self.images.joinpath("subdir").mkdir()
-        removed = storage.cleanup_artifacts(
-            self.media_dir,
-            protected_names=frozenset(
-                {protected.name, protected_deleted.name}
-            ),
-        )
-        self.assertEqual(removed, 3)
-        for gone in (temp, orphan, orphan_jpg):
-            self.assertFalse(gone.exists())
-        for kept in (protected, protected_deleted, *unknown_names, outside):
-            self.assertTrue(kept.exists())
-        self.assertTrue(self.images.joinpath("subdir").is_dir())
-
-    def test_symlinked_entry_is_never_removed(self) -> None:
-        link = self.images / _strict_name(5)
-        with mock.patch.object(
-            storage.os,
-            "scandir",
-            return_value=_FakeScandir([_FakeEntry(link, stat.S_IFLNK | 0o777)]),
-        ):
-            removed = storage.cleanup_artifacts(
-                self.media_dir, protected_names=frozenset()
-            )
-        self.assertEqual(removed, 0)
-
-    def test_images_dir_symlink_is_cleanup_failed(self) -> None:
-        with _fake_lstat(self.images, stat.S_IFLNK | 0o777):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.cleanup_artifacts(
-                    self.media_dir, protected_names=frozenset()
-                )
-        self.assertEqual(ctx.exception.code, "cleanup_failed")
-        self.assertNotIn(str(self.media_dir), str(ctx.exception))
-
-    def test_media_root_symlink_is_cleanup_failed_without_scan(self) -> None:
-        orphan = self._touch(_strict_name(7))
-        with _fake_lstat(self.media_dir, stat.S_IFLNK | 0o777):
-            with mock.patch.object(storage.os, "scandir") as scandir:
-                with self.assertRaises(MediaStorageError) as ctx:
-                    storage.cleanup_artifacts(
-                        self.media_dir, protected_names=frozenset()
-                    )
-        self.assertEqual(ctx.exception.code, "cleanup_failed")
-        scandir.assert_not_called()
-        self.assertTrue(orphan.is_file())
-        self.assertNotIn(str(self.media_dir), str(ctx.exception))
-
-    def test_media_root_non_directory_is_cleanup_failed(self) -> None:
-        for mode in (stat.S_IFREG | 0o600, stat.S_IFIFO | 0o600):
-            with self.subTest(mode=mode):
-                with _fake_lstat(self.media_dir, mode):
-                    with self.assertRaises(MediaStorageError) as ctx:
-                        storage.cleanup_artifacts(
-                            self.media_dir, protected_names=frozenset()
-                        )
-                self.assertEqual(ctx.exception.code, "cleanup_failed")
-
-    def test_media_root_lstat_failure_is_cleanup_failed(self) -> None:
-        with mock.patch.object(
-            storage.os, "lstat", side_effect=OSError("denied")
-        ):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.cleanup_artifacts(
-                    self.media_dir, protected_names=frozenset()
-                )
-        self.assertEqual(ctx.exception.code, "cleanup_failed")
-        self.assertNotIn("denied", str(ctx.exception))
-
-    def test_missing_media_root_cleans_nothing(self) -> None:
-        self.assertEqual(
-            storage.cleanup_artifacts(
-                Path(self._tmp.name) / "absent", protected_names=frozenset()
-            ),
-            0,
-        )
-
-    def test_unlink_failure_is_fixed_error(self) -> None:
-        self._touch(_strict_name(6))
-        with mock.patch.object(
-            storage.os, "unlink", side_effect=OSError("denied")
-        ):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.cleanup_artifacts(
-                    self.media_dir, protected_names=frozenset()
-                )
-        self.assertEqual(ctx.exception.code, "cleanup_failed")
-        self.assertNotIn("denied", str(ctx.exception))
-
-    def test_scandir_failure_is_fixed_error(self) -> None:
-        with mock.patch.object(
-            storage.os, "scandir", side_effect=OSError("denied")
-        ):
-            with self.assertRaises(MediaStorageError) as ctx:
-                storage.cleanup_artifacts(
-                    self.media_dir, protected_names=frozenset()
-                )
-        self.assertEqual(ctx.exception.code, "cleanup_failed")
-
-    def test_invalid_media_dir_is_invalid_input(self) -> None:
-        with self.assertRaises(MediaStorageError) as ctx:
-            storage.cleanup_artifacts(None, protected_names=frozenset())  # type: ignore[arg-type]
-        self.assertEqual(ctx.exception.code, "invalid_input")
-
-
-class _FakeEntry:
-    def __init__(self, path: Path, mode: int) -> None:
-        self.path = str(path)
-        self.name = path.name
-        self._info = SimpleNamespace(st_mode=mode)
-
-    def stat(self, *, follow_symlinks: bool = True):
-        return self._info
-
-
-class _FakeScandir:
-    def __init__(self, entries) -> None:
-        self._entries = entries
-
-    def __enter__(self):
-        return iter(self._entries)
-
-    def __exit__(self, *exc_info) -> bool:
-        return False
 
 
 if __name__ == "__main__":

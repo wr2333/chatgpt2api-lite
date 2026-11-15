@@ -2,8 +2,7 @@
 
 约定（与实施计划 §9 一致）：
 
-* 两个 32 字节随机密钥：``field-encryption.key``（字段级 AEAD）、
-  ``media-signing.key``（媒体签名 URL）；
+* 一个 32 字节随机密钥：``field-encryption.key``（字段级 AEAD）；
 * **只在文件不存在时生成**；已存在的文件（例如管理员提供的）不改内容；
 * 生成后权限落为 ``0400``（属主只读）；
 * 生产加载规则**只有一条**：``0400`` 且属主 = app 运行 UID；
@@ -23,7 +22,6 @@ from pathlib import Path
 
 __all__ = [
     "FIELD_ENCRYPTION_KEY",
-    "MEDIA_SIGNING_KEY",
     "KEY_FILENAMES",
     "KEY_LENGTH",
     "OWNER_READ_ONLY",
@@ -38,14 +36,12 @@ __all__ = [
     "key_paths",
     "load_key",
     "load_field_encryption_key",
-    "load_media_signing_key",
     "permission_allowed",
 ]
 
 KEY_LENGTH = 32
 FIELD_ENCRYPTION_KEY = "field-encryption.key"
-MEDIA_SIGNING_KEY = "media-signing.key"
-KEY_FILENAMES = (FIELD_ENCRYPTION_KEY, MEDIA_SIGNING_KEY)
+KEY_FILENAMES = (FIELD_ENCRYPTION_KEY,)
 
 OWNER_READ_ONLY = 0o400
 
@@ -85,7 +81,6 @@ def key_paths(secrets_dir: str | os.PathLike[str]) -> dict[str, Path]:
     root = Path(secrets_dir)
     return {
         "field_encryption": root / FIELD_ENCRYPTION_KEY,
-        "media_signing": root / MEDIA_SIGNING_KEY,
     }
 
 
@@ -224,10 +219,6 @@ def load_field_encryption_key(
     secrets_dir: str | os.PathLike[str], **kwargs: object
 ) -> bytes:
     return load_key(key_paths(secrets_dir)["field_encryption"], **kwargs)  # type: ignore[arg-type]
-
-
-def load_media_signing_key(secrets_dir: str | os.PathLike[str], **kwargs: object) -> bytes:
-    return load_key(key_paths(secrets_dir)["media_signing"], **kwargs)  # type: ignore[arg-type]
 
 
 def inspect_key(

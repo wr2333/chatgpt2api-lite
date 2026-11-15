@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from urllib.parse import quote, urlsplit
 
-from app.accounts.models import AccountCandidate, SourceType
+from app.accounts.models import AccountCandidate
 from app.imports.adapters import parse_cpa, parse_sub2api
 from app.imports.models import ParseMode
 from app.upstream.http import HttpSession
@@ -27,8 +27,6 @@ __all__ = [
 
 _MAX_BYTES = 8 * 1024 * 1024
 _TIMEOUT = 30.0
-_MAX_CPA_FILES = 50
-_MAX_SUB2API_ACCOUNTS = 200
 
 
 class RemoteImportError(RuntimeError):
@@ -87,7 +85,7 @@ def list_cpa_items(
         if not isinstance(files, list):
             raise RemoteImportError("remote_failed")
         items: list[dict[str, str]] = []
-        for item in files[:_MAX_CPA_FILES]:
+        for item in files:
             if not isinstance(item, dict):
                 continue
             name = str(item.get("name") or "").strip()
@@ -122,44 +120,21 @@ def fetch_cpa_candidates(
             items = list_cpa_items(base, secret_key, proxy=proxy)
             names = [item["name"] for item in items]
         candidates: list[AccountCandidate] = []
-        for name in names[:_MAX_CPA_FILES]:
+        for name in names:
             clean = str(name or "").strip()
             if not clean:
                 continue
-            try:
-                item = _get_json(
-                    session,
-                    f"{base}/v0/management/auth-files/download?name={quote(clean, safe='')}",
-                    headers=headers,
-                )
-            except RemoteImportError:
-                continue
+            item = _get_json(
+                session,
+                f"{base}/v0/management/auth-files/download?name={quote(clean, safe='')}",
+                headers=headers,
+            )
             parsed = parse_cpa(
                 json.dumps(item, ensure_ascii=False).encode("utf-8"), ParseMode.AUTO
             )
-            if parsed.candidates:
-                candidates.extend(entry.candidate for entry in parsed.candidates)
-                continue
-            access = str(item.get("access_token") or item.get("accessToken") or "").strip()
-            if not access:
-                continue
-            try:
-                candidates.append(
-                    AccountCandidate(
-                        source_type=SourceType.CPA,
-                        access_token=access,
-                        refresh_token=str(
-                            item.get("refresh_token") or item.get("refreshToken") or ""
-                        ).strip()
-                        or None,
-                        id_token=str(item.get("id_token") or "").strip() or None,
-                        email=str(item.get("email") or "").strip() or None,
-                        password=str(item.get("password") or "").strip() or None,
-                        plan_type=str(item.get("plan_type") or "").strip() or None,
-                    )
-                )
-            except Exception:
-                continue
+            if not parsed.candidates:
+                raise RemoteImportError("remote_failed")
+            candidates.extend(entry.candidate for entry in parsed.candidates)
         return candidates
     finally:
         session.close()
@@ -198,14 +173,14 @@ def list_sub2api_items(
         headers = _sub2api_headers(api_key)
         query = (
             f"{base}/api/v1/admin/accounts?platform=openai&type=oauth"
-            f"&page=1&page_size={_MAX_SUB2API_ACCOUNTS}"
+            "&page=1&page_size=1000"
         )
         if group_id:
             query += f"&group={quote(str(group_id), safe='')}"
         payload = _get_json(session, query, headers=headers)
         items, _total = _sub2api_list_payload(payload)
         result: list[dict[str, str]] = []
-        for item in items[:_MAX_SUB2API_ACCOUNTS]:
+        for item in items:
             if not isinstance(item, dict):
                 continue
             account_id = item.get("id")
@@ -245,9 +220,7 @@ def fetch_sub2api_candidates(
                 base, api_key, group_id=group_id, proxy=proxy
             )
             ids = [item["id"] for item in items]
-        clean_ids = [str(item) for item in ids if str(item).strip()][
-            :_MAX_SUB2API_ACCOUNTS
-        ]
+        clean_ids = [str(item) for item in ids if str(item).strip()]
         if not clean_ids:
             return []
         payload = _get_json(

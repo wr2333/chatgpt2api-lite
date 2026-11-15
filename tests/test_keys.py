@@ -38,18 +38,15 @@ class KeyFileTests(unittest.TestCase):
         self.secrets = Path(self._tmp.name) / "secrets"
         self.secrets.mkdir()
 
-    def test_ensure_creates_two_32_byte_keys(self) -> None:
+    def test_ensure_creates_field_key(self) -> None:
         paths = key_files.ensure_keys(self.secrets)
-        self.assertEqual(
-            set(paths),
-            {"field_encryption", "media_signing"},
-        )
+        self.assertEqual(set(paths), {"field_encryption"})
         for path in paths.values():
             self.assertTrue(path.is_file())
             self.assertEqual(len(path.read_bytes()), key_files.KEY_LENGTH)
             self.assertEqual(
                 {p.name for p in self.secrets.iterdir()},
-                {key_files.FIELD_ENCRYPTION_KEY, key_files.MEDIA_SIGNING_KEY},
+                {key_files.FIELD_ENCRYPTION_KEY},
             )
 
     def test_ensure_is_idempotent_and_never_overwrites(self) -> None:
@@ -57,16 +54,9 @@ class KeyFileTests(unittest.TestCase):
         before = {name: p.read_bytes() for name, p in paths.items()}
 
         self.assertFalse(key_files.ensure_key(paths["field_encryption"]))
-        self.assertFalse(key_files.ensure_key(paths["media_signing"]))
 
         after = {name: p.read_bytes() for name, p in paths.items()}
         self.assertEqual(before, after)
-
-    def test_keys_differ(self) -> None:
-        paths = key_files.ensure_keys(self.secrets)
-        self.assertNotEqual(
-            paths["field_encryption"].read_bytes(), paths["media_signing"].read_bytes()
-        )
 
     def test_load_requires_explicit_allow_on_non_posix(self) -> None:
         paths = key_files.ensure_keys(self.secrets)
@@ -100,7 +90,7 @@ class KeyFileTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "POSIX 权限语义")
     def test_posix_permission_enforced(self) -> None:
-        path = self.secrets / key_files.MEDIA_SIGNING_KEY
+        path = self.secrets / key_files.FIELD_ENCRYPTION_KEY
         key_files.ensure_key(path)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o400)
         self.assertEqual(len(key_files.load_key(path)), 32)

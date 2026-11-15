@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import unittest
 from datetime import datetime, timezone
-from decimal import Decimal
 
 from app.media import admin as media_admin
 from app.media import models
@@ -223,49 +222,6 @@ class PublicReprAndErrorTests(unittest.TestCase):
             with self.subTest(key=key):
                 with self.assertRaises(models.MediaStorageError):
                     models.image_from_row(broken)
-
-
-class DiskRatioHelperTests(unittest.TestCase):
-    def test_ratio_decimal_is_used_not_float(self) -> None:
-        # 该用例只证明比较使用 Decimal：0.1 的十进制精确值不因二进制浮点漂移。
-        self.assertLess(Decimal("0.1"), Decimal(1))
-        self.assertFalse(Decimal("0.10") < Decimal("0.1"))
-
-
-class DownloadTokenFormTests(unittest.TestCase):
-    def test_new_download_token_is_url_safe_and_random(self) -> None:
-        tokens = {models.new_download_token() for _ in range(16)}
-        self.assertEqual(len(tokens), 16)
-        for value in tokens:
-            self.assertRegex(value, r"\A[A-Za-z0-9_-]{32,128}\Z")
-            self.assertTrue(models.is_download_token(value))
-            self.assertEqual(models.require_download_token(value), value)
-
-    def test_download_token_rejects_unsafe_or_short_forms(self) -> None:
-        for value in (
-            None,
-            123,
-            "",
-            "a" * 31,
-            "a" * 129,
-            "a b",
-            "a+b",
-            "a/b",
-            "a=b",
-            "令牌" * 16,
-            "a.b",
-            "\n" + "a" * 32,
-        ):
-            with self.subTest(value=value):
-                self.assertFalse(models.is_download_token(value))
-                with self.assertRaises(models.MediaStorageError) as ctx:
-                    models.require_download_token(value)
-                self.assertEqual(ctx.exception.code, models.INVALID_INPUT)
-
-    def test_token_constants_are_fixed(self) -> None:
-        self.assertEqual(models.DOWNLOAD_TOKEN_TTL_SECONDS, 300)
-        self.assertEqual(models.DOWNLOAD_TOKEN_PURPOSE, "download")
-        self.assertEqual(models.DOWNLOAD_TOKEN_BYTES, 32)
 
 
 class AdminImageModelTests(unittest.TestCase):

@@ -3,7 +3,6 @@
 * API Key 鉴权与同步端点一致；
 * 任务输入只在内存中执行，不落库；返回的任务只含状态/进度/媒体 URL；
 * 创建返回 ``202``；查询按 API Key 隔离；
-* ``resume-poll`` 只对超时且保存了 conversation_id/account_id 的任务有效；
 * 所有错误使用固定错误体，不包含上游原文/凭据。
 """
 
@@ -30,8 +29,7 @@ from app.api.routes import (
     _PayloadTooLarge,
 )
 from app.images import models as image_models
-from app.tasks import TaskNotFound, create_task, get_task, list_tasks, resume_task
-from app.upstream.errors import UpstreamError, api_error_code
+from app.tasks import create_task, get_task, list_tasks
 from app.upstream.models import IMAGE_CATALOG
 
 __all__ = ["router"]
@@ -161,38 +159,3 @@ async def create_edit_task(request: Request) -> object:
         contract=contract,
     )
     return _json({"id": task_id, "status": "queued"}, status_code=202)
-
-
-@router.post("/api/image-tasks/{task_id}/resume-poll")
-async def resume_image_task(request: Request, task_id: str) -> object:
-    failure, view = _authenticate(request)
-    if failure is not None:
-        return failure
-    try:
-        clean_id = _task_id(task_id)
-    except image_models.ImageContractError as exc:
-        return _fixed_error(exc.code)
-    try:
-        body = await _read_body(request, _max_body_bytes(request))
-        payload = _parse_generation_payload(body) if body else {}
-    except _PayloadTooLarge:
-        return _fixed_error(api_errors.PAYLOAD_TOO_LARGE)
-    except image_models.ImageContractError as exc:
-        return _fixed_error(exc.code)
-    extra = payload.get("extra_timeout_secs", 30.0)
-    if not isinstance(extra, (int, float)) or isinstance(extra, bool):
-        return _fixed_error(api_errors.INVALID_REQUEST)
-    try:
-        task = await run_in_threadpool(
-            resume_task,
-            _paths(request),
-            _resolved_settings(request),
-            key_id=str(getattr(view, "id", "")),
-            task_id=clean_id,
-            extra_timeout_seconds=float(extra),
-        )
-    except TaskNotFound:
-        return _fixed_error(api_errors.TASK_NOT_FOUND)
-    except UpstreamError as exc:
-        return _fixed_error(api_error_code(exc), retry_after=exc.retry_after)
-    return _json(task)

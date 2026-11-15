@@ -3,7 +3,7 @@
 
 用途：用账号文件里的真实账号走完整链路
 ``/v1/images/generations`` / ``/v1/images/edits`` → ChatGPT 网页图片生成 →
-媒体落盘 → 签名 URL。
+媒体落盘 → 稳定媒体 URL。
 
 安全约束：
 

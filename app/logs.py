@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app.db import connect
@@ -54,10 +54,6 @@ def record_call(
     if endpoint not in _ENDPOINTS or status not in _STATUSES:
         return
     try:
-        cutoff = (
-            datetime.now(timezone.utc) - timedelta(days=30)
-        ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        conn.execute("DELETE FROM call_logs WHERE created_at < ?", (cutoff,))
         conn.execute(
             """
             INSERT INTO call_logs (

@@ -57,19 +57,14 @@ def _error_code(payload: object, fallback: str) -> str:
         error = payload.get("error")
         if isinstance(error, dict):
             code = str(error.get("code") or "")
-            message = str(error.get("message") or "")
         else:
             code = str(error or "")
-            message = str(payload.get("message") or "")
-        lowered = (code + " " + message).lower()
-        if "invalid credentials" in lowered or "wrong password" in lowered:
+        if code in {"invalid_credentials", "wrong_password"}:
             return "invalid_password"
-        if "unsupported_country" in lowered:
-            return "unsupported_region"
-        if "rate_limit" in lowered:
+        if code == "rate_limit_exceeded":
             return "rate_limited"
-        if code:
-            return "login_failed"
+        if code.startswith("unsupported_country"):
+            return "unsupported_region"
     return fallback
 
 

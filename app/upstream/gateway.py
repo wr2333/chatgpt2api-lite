@@ -10,9 +10,7 @@
 
 from __future__ import annotations
 
-import itertools
 import sqlite3
-import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
@@ -39,13 +37,9 @@ from app.upstream.slots import GATE
 
 __all__ = ["GenerationOutcome", "ImageGateway"]
 
-_rotation = itertools.count()
-_rotation_lock = threading.Lock()
-
-
 @dataclass(frozen=True, slots=True)
 class GenerationOutcome:
-    """一次成功生成：媒体记录 + 原始 bytes + 签名 URL + 实际账号。"""
+    """一次成功生成：媒体记录 + 原始 bytes + 稳定媒体 URL + 实际账号。"""
 
     images: tuple[StoredImage, ...]
     payloads: tuple[bytes, ...]
@@ -68,13 +62,10 @@ class ImageGateway:
         settings: Settings,
         *,
         conn_factory=connect,
-        signing_key: bytes | None = None,
     ) -> None:
         self._paths = paths
         self._settings = settings
         self._conn_factory = conn_factory
-        # 仅测试注入；生产从密钥卷读取（None 表示按 secrets_dir 加载）。
-        self._signing_key = signing_key
 
     # ---------------------------------------------------------------- 对外
     def generate(
@@ -110,22 +101,19 @@ class ImageGateway:
             for future in futures:
                 try:
                     results.append(future.result())
-                except BaseException as exc:  # 单张失败不阻塞其它图片
+                except BaseException as exc:
                     errors.append(exc)
-        if results:
-            return GenerationOutcome(
-                images=tuple(
-                    image for outcome in results for image in outcome.images
-                ),
-                payloads=tuple(
-                    payload for outcome in results for payload in outcome.payloads
-                ),
-                urls=tuple(url for outcome in results for url in outcome.urls),
-                account_id=results[0].account_id,
-            )
         if errors:
+            self._discard_outcomes(results)
             raise errors[0]
-        raise UpstreamUnavailable()
+        if not results:
+            raise UpstreamUnavailable()
+        return GenerationOutcome(
+            images=tuple(image for outcome in results for image in outcome.images),
+            payloads=tuple(payload for outcome in results for payload in outcome.payloads),
+            urls=tuple(url for outcome in results for url in outcome.urls),
+            account_id=results[0].account_id,
+        )
 
     def _execute_single(
         self,
@@ -149,12 +137,10 @@ class ImageGateway:
                 media_dir=self._paths.media_dir,
                 result_max_bytes=self._settings.result_max_bytes,
                 base_url=self._settings.base_url,
-                signing_key=self._signing_key,
-                secrets_dir=self._paths.secrets_dir,
             )
 
             account_id = GATE.acquire(
-                self._rotated(candidates),
+                candidates,
                 limit=limit,
                 wait_seconds=wait_seconds,
                 per_account_limit=max(
@@ -165,12 +151,11 @@ class ImageGateway:
                 error = UpstreamError(QUEUE_FULL, retry_after=retry_after)
                 raise error
             try:
-                ordered = self._rotated(candidates)
                 attempts = min(
-                    len(ordered), max(1, int(self._settings.upstream_max_attempts))
+                    len(candidates), max(1, int(self._settings.upstream_max_attempts))
                 )
                 last_error: BaseException | None = None
-                for candidate in ordered[:attempts]:
+                for candidate in candidates[:attempts]:
                     outcome, last_error = self._try_account(
                         accounts, media, mode, contract, candidate, progress
                     )
@@ -274,12 +259,6 @@ class ImageGateway:
                 accounts.record_failure(account_id, error_code="no_image_generated")
                 return None, exc
             except UpstreamError as exc:
-                # 普通上游/网络错误：同账号短等待重试一次，再切换账号。
-                if refresh_attempt == 0 and exc.code == "upstream_error":
-                    import time as _time
-
-                    _time.sleep(1.0)
-                    continue
                 accounts.record_failure(account_id, error_code=exc.code)
                 return None, exc
         return None, last_error
@@ -288,11 +267,23 @@ class ImageGateway:
     def _accounts(self, conn: sqlite3.Connection) -> UpstreamAccounts:
         return open_accounts(conn, self._paths, self._settings)
 
-    @staticmethod
-    def _rotated(candidates: list[str]) -> list[str]:
-        if len(candidates) <= 1:
-            return list(candidates)
-        with _rotation_lock:
-            start = next(_rotation) % len(candidates)
-        return list(candidates[start:]) + list(candidates[:start])
+    def _discard_outcomes(self, outcomes: list[GenerationOutcome]) -> None:
+        if not outcomes:
+            return
+        conn = self._conn_factory(self._paths.db_path)
+        try:
+            media = MediaService(
+                conn,
+                media_dir=self._paths.media_dir,
+                result_max_bytes=self._settings.result_max_bytes,
+                base_url=self._settings.base_url,
+            )
+            for outcome in outcomes:
+                for image in outcome.images:
+                    try:
+                        media.delete_result(image.id)
+                    except Exception:
+                        continue
+        finally:
+            conn.close()
 

@@ -22,19 +22,16 @@ from app.media.models import StoredImage, image_from_row, require_format
 
 __all__ = [
     "COLUMNS",
-    "consume_download_token",
     "count_admin_images",
     "get_active_image",
     "get_admin_image_summary",
     "get_image",
     "get_images",
-    "insert_download_token",
     "insert_image",
     "list_admin_images",
     "list_expired",
     "list_image_paths",
     "mark_deleted",
-    "purge_download_tokens",
 ]
 
 COLUMNS = (
@@ -87,31 +84,6 @@ _SELECT_PATHS = "SELECT path FROM images"
 _ADMIN_LIST_COLUMNS = "id, format, bytes, created_at, expires_at, deleted_at, tags"
 _ADMIN_SELECT = f"SELECT {_ADMIN_LIST_COLUMNS} FROM images"
 _ADMIN_SUMMARY = _ADMIN_SELECT + " WHERE id = ?"
-
-# 下载令牌：只存密钥化摘要；明文不进入本模块。
-_INSERT_DOWNLOAD_TOKEN = """
-INSERT INTO image_download_tokens (
-    id, image_id, token_hash, purpose, created_at, expires_at, consumed_at
-) VALUES (?, ?, ?, ?, ?, ?, NULL)
-"""
-
-# 原子条件消费：token_hash + image_id + purpose + 未消费 + 未过期；
-# consumed_at 取 max(now, created_at)，系统时钟回拨时不早于 created_at。
-_CONSUME_DOWNLOAD_TOKEN = """
-UPDATE image_download_tokens
-SET consumed_at = max(?, created_at)
-WHERE token_hash = ?
-  AND image_id = ?
-  AND purpose = ?
-  AND consumed_at IS NULL
-  AND expires_at > ?
-"""
-
-_PURGE_DOWNLOAD_TOKENS = """
-DELETE FROM image_download_tokens
-WHERE consumed_at IS NOT NULL OR expires_at <= ?
-"""
-
 
 def _as_mapping(row: object) -> dict[str, object]:
     if isinstance(row, sqlite3.Row):
@@ -342,41 +314,3 @@ def get_images(
         f"{_SELECT_SQL} WHERE id IN ({placeholders})", list(image_ids)
     ).fetchall()
     return tuple(image_from_row(_as_mapping(row)) for row in rows)
-
-
-def insert_download_token(
-    conn: sqlite3.Connection,
-    *,
-    token_id: str,
-    image_id: str,
-    token_hash: str,
-    purpose: str,
-    created_at: str,
-    expires_at: str,
-) -> None:
-    """固定列插入（只存摘要）；调用方负责碰撞重试与错误映射。"""
-    conn.execute(
-        _INSERT_DOWNLOAD_TOKEN,
-        (token_id, image_id, token_hash, purpose, created_at, expires_at),
-    )
-
-
-def consume_download_token(
-    conn: sqlite3.Connection,
-    *,
-    token_hash: str,
-    image_id: str,
-    purpose: str,
-    now: str,
-) -> bool:
-    """原子条件消费；只有未消费且未过期的绑定令牌返回 True。"""
-    cursor = conn.execute(
-        _CONSUME_DOWNLOAD_TOKEN, (now, token_hash, image_id, purpose, now)
-    )
-    return cursor.rowcount > 0
-
-
-def purge_download_tokens(conn: sqlite3.Connection, *, now: str) -> int:
-    """删除已消费或已过期令牌；返回删除条数。"""
-    cursor = conn.execute(_PURGE_DOWNLOAD_TOKENS, (now,))
-    return cursor.rowcount

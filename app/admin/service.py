@@ -31,9 +31,6 @@ from app.admin.models import (
     ADMIN_CSRF_LABEL,
     ADMIN_PRELOGIN_CSRF_LABEL,
     ADMIN_SESSION_DIGEST_LABEL,
-    LOGIN_FAILURE_THRESHOLD,
-    LOGIN_LOCK_BASE_SECONDS,
-    LOGIN_LOCK_MAX_SECONDS,
     SESSION_ABSOLUTE_TTL_SECONDS,
     SESSION_IDLE_TTL_SECONDS,
     SESSION_TOKEN_BYTES,
@@ -109,20 +106,10 @@ class AdminService:
                 if credentials is None:
                     failure = True
                 else:
-                    locked = (
-                        credentials.locked_until is not None
-                        and credentials.locked_until > moment
+                    verified = text is not None and self._hasher.verify(
+                        text, credentials.password_verifier
                     )
-                    # 锁定期间先拒绝，绝不执行 PBKDF2（避免被用作 CPU 消耗）。
-                    verified = False
-                    if not locked:
-                        verified = text is not None and self._hasher.verify(
-                            text, credentials.password_verifier
-                        )
-                    if locked or not verified:
-                        # 锁定期间不延长锁定，避免任意请求把管理员永久锁在门外。
-                        if not locked:
-                            self._record_failure(credentials, moment)
+                    if not verified:
                         failure = True
                     else:
                         repository.reset_login_failures(
@@ -145,23 +132,6 @@ class AdminService:
             return require_password(password)
         except AdminPasswordPolicyError:
             return None
-
-    def _record_failure(self, credentials: repository.StoredAdminCredentials, moment: str) -> None:
-        attempts = credentials.failed_attempts + 1
-        locked_until: str | None = None
-        if attempts >= LOGIN_FAILURE_THRESHOLD:
-            exponent = min(attempts - LOGIN_FAILURE_THRESHOLD, 4)
-            delay = min(
-                LOGIN_LOCK_BASE_SECONDS * (2**exponent),
-                LOGIN_LOCK_MAX_SECONDS,
-            )
-            locked_until = add_seconds(delay, base=moment)
-        repository.record_login_failure(
-            self._conn,
-            failed_attempts=attempts,
-            locked_until=locked_until,
-            updated_at=moment,
-        )
 
     def _create_session(self, *, must_change: bool, moment: str) -> LoginResult:
         raw_token = secrets.token_urlsafe(SESSION_TOKEN_BYTES)

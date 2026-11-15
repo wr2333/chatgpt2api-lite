@@ -6,7 +6,7 @@
   预览/准备/确认结果对象；
 * :mod:`app.imports.extractor`：UTF-8 JSON/TXT 解码与受限容器遍历；
 * :mod:`app.imports.adapters`：CPA/Sub2API/Generic/txt/Session/Codex 白名单映射；
-* :mod:`app.imports.staging`：``<media_tmp_dir>/imports`` 随机暂存与 TTL 清理；
+* :mod:`app.imports.staging`：``<media_tmp_dir>/imports`` 随机暂存与启动清理；
 * :mod:`app.imports.service`：预览（只读查重）/整批原子确认（无状态、无路由）。
 """
 
@@ -23,13 +23,11 @@ from app.imports.adapters import (
 )
 from app.imports.models import (
     DEFAULT_LIMITS,
-    DEFAULT_STAGING_TTL_SECONDS,
     DUPLICATE_REASONS,
     ERROR_CODES,
     MAX_CANDIDATES,
     MAX_IMPORT_BYTES,
     MAX_PARSE_DEPTH,
-    MAX_STAGING_TOTAL_BYTES,
     PREVIEW_STATES,
     WARNING_CODES,
     ImportCommitFailure,
@@ -54,7 +52,6 @@ from app.imports.staging import LocalImportStaging, StagedImport
 __all__ = [
     "ADAPTERS",
     "DEFAULT_LIMITS",
-    "DEFAULT_STAGING_TTL_SECONDS",
     "DUPLICATE_REASONS",
     "ERROR_CODES",
     "ImportCommitFailure",
@@ -71,7 +68,6 @@ __all__ = [
     "MAX_CANDIDATES",
     "MAX_IMPORT_BYTES",
     "MAX_PARSE_DEPTH",
-    "MAX_STAGING_TOTAL_BYTES",
     "PREVIEW_STATES",
     "ParseMode",
     "ParseResult",

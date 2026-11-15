@@ -4,16 +4,10 @@
 
 * 文件名是 32 位小写十六进制随机 ID，**不接受**原始文件名/扩展名；
 * 文件权限固定 ``0600``，目录权限固定 ``0700``（POSIX）；
-* 单文件严格不超过 8 MiB（可调小），超限立即删除半成品；
-* **总容量硬上限 32 MiB**（``MAX_STAGING_TOTAL_BYTES``，只允许调小）：
-  ``stage`` 前先清理过期普通文件、统计 imports 目录当前普通文件总大小，
-  写入过程中也保证“现有 + 本次”不超限，超限安全失败并删除半成品；
+* 单文件严格不超过 ``ImportLimits.max_bytes``（默认 8 MiB），超限立即删除半成品；
 * read/remove/cancel/purge 只接受白名单 ID，永不拼接任意路径，永不跟随
   符号链接或目录，不能越出 imports 目录；
-* TTL 固定默认 3600 秒（可调小），只清理 imports 目录内的普通文件；
-  ``read`` 遇到已过 TTL 的文件先删除再返回固定 ``staged_not_found``；
-* 清理时机：**启动（bootstrap）一次 + 每次 ``stage`` 前**；本阶段**没有**
-  定时后台任务，不声称已实现定时调度；
+* 启动时清理一次 imports 目录内的普通文件；本阶段**没有**定时后台任务；
 * 公共对象与异常消息不显示真实文件路径或文件内容。
 """
 
@@ -31,15 +25,11 @@ from typing import BinaryIO, Final
 
 from app.imports.models import (
     DEFAULT_LIMITS,
-    DEFAULT_STAGING_TTL_SECONDS,
     ERROR_INVALID_OPAQUE_ID,
     ERROR_STAGED_IO,
     ERROR_STAGED_NOT_FOUND,
-    ERROR_STAGING_FULL,
     ERROR_STAGING_PATH_INVALID,
     ERROR_TOO_LARGE,
-    MAX_STAGING_TOTAL_BYTES,
-    MAX_STAGING_TTL_SECONDS,
     ImportFailure,
     ImportLimits,
 )
@@ -47,7 +37,6 @@ from app.imports.models import (
 __all__ = [
     "IMPORTS_DIRNAME",
     "LocalImportStaging",
-    "MAX_STAGING_TOTAL_BYTES",
     "STAGED_FILE_MODE",
     "StagedImport",
 ]
@@ -98,35 +87,19 @@ def _silent_unlink(path: Path) -> None:
 class LocalImportStaging:
     """受限本地暂存区；路径只保存在私有的 ``_root``，不在公共 repr/错误中。"""
 
-    __slots__ = ("_limits", "_max_total_bytes", "_root", "_ttl_seconds")
+    __slots__ = ("_limits", "_root")
 
     def __init__(
         self,
         media_tmp_dir: str | os.PathLike[str],
         *,
         limits: ImportLimits = DEFAULT_LIMITS,
-        ttl_seconds: int = DEFAULT_STAGING_TTL_SECONDS,
-        max_total_bytes: int = MAX_STAGING_TOTAL_BYTES,
     ) -> None:
         if not isinstance(limits, ImportLimits):
             raise ValueError("limits 必须是 ImportLimits")
-        if (
-            type(ttl_seconds) is not int
-            or not 1 <= ttl_seconds <= MAX_STAGING_TTL_SECONDS
-        ):
-            raise ValueError(f"ttl_seconds 必须是 1..{MAX_STAGING_TTL_SECONDS} 的整数")
-        if (
-            type(max_total_bytes) is not int
-            or not 1 <= max_total_bytes <= MAX_STAGING_TOTAL_BYTES
-        ):
-            raise ValueError(
-                f"max_total_bytes 必须是 1..{MAX_STAGING_TOTAL_BYTES} 的整数"
-            )
         if not isinstance(media_tmp_dir, (str, os.PathLike)):
             raise ValueError("media_tmp_dir 必须是路径")
         self._limits = limits
-        self._ttl_seconds = ttl_seconds
-        self._max_total_bytes = max_total_bytes
         self._root = Path(media_tmp_dir) / IMPORTS_DIRNAME
         try:
             self._root.mkdir(parents=True, exist_ok=True, mode=STAGED_DIR_MODE)
@@ -142,19 +115,7 @@ class LocalImportStaging:
                 raise ImportFailure(ERROR_STAGED_IO) from None
 
     def __repr__(self) -> str:
-        return (
-            f"LocalImportStaging(ttl_seconds={self._ttl_seconds}, "
-            f"max_bytes={self._limits.max_bytes}, "
-            f"max_total_bytes={self._max_total_bytes})"
-        )
-
-    @property
-    def ttl_seconds(self) -> int:
-        return self._ttl_seconds
-
-    @property
-    def max_total_bytes(self) -> int:
-        return self._max_total_bytes
+        return f"LocalImportStaging(max_bytes={self._limits.max_bytes})"
 
     def _target(self, staged: StagedImport | str) -> tuple[str, Path]:
         opaque_id = staged.opaque_id if isinstance(staged, StagedImport) else staged
@@ -190,20 +151,12 @@ class LocalImportStaging:
             raw = bytes(data)
             if len(raw) > self._limits.max_bytes:
                 raise ImportFailure(ERROR_TOO_LARGE)
-            if len(raw) > self._max_total_bytes:
-                raise ImportFailure(ERROR_STAGING_FULL)
             reader: BinaryIO | None = None
         else:
             raw = b""
             reader = data  # type: ignore[assignment]
             if not callable(getattr(reader, "read", None)):
                 raise ImportFailure(ERROR_STAGED_IO)
-
-        # 清理时机：启动一次 + 每次暂存前（本阶段无定时后台任务）。
-        self.purge()
-        current_total = self._regular_file_bytes()
-        if reader is None and current_total + len(raw) > self._max_total_bytes:
-            raise ImportFailure(ERROR_STAGING_FULL)
 
         opaque_id = secrets.token_hex(16)
         path = self._root / opaque_id
@@ -227,8 +180,6 @@ class LocalImportStaging:
                         written += len(chunk)
                         if written > self._limits.max_bytes:
                             raise ImportFailure(ERROR_TOO_LARGE)
-                        if current_total + written > self._max_total_bytes:
-                            raise ImportFailure(ERROR_STAGING_FULL)
                         handle.write(chunk)
                 handle.flush()
             if os.name == "posix":
@@ -257,29 +208,6 @@ class LocalImportStaging:
                 except OSError:
                     pass
 
-    def _regular_file_bytes(self) -> int:
-        """统计 imports 目录内普通文件总字节数；跳过符号链接/目录/未知名。
-
-        只扫描 imports 目录本身，不递归、不跟随链接；统计失败安全报错。
-        """
-        total = 0
-        try:
-            entries = list(os.scandir(self._root))
-        except FileNotFoundError:
-            return 0
-        except OSError:
-            raise ImportFailure(ERROR_STAGED_IO) from None
-        for entry in entries:
-            try:
-                if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
-                    continue
-                total += entry.stat(follow_symlinks=False).st_size
-            except FileNotFoundError:
-                continue
-            except OSError:
-                raise ImportFailure(ERROR_STAGED_IO) from None
-        return total
-
     def exists(self, staged: StagedImport | str) -> bool:
         _, path = self._target(staged)
         try:
@@ -289,22 +217,10 @@ class LocalImportStaging:
         return stat.S_ISREG(info.st_mode)
 
     def read(self, staged: StagedImport | str) -> bytes:
-        """按白名单 ID 读取；不跟随符号链接，不越界。
-
-        已过 TTL 的文件先删除（尽力），再返回固定 ``staged_not_found``；
-        删除本身失败则只返回固定 ``staged_io_error``。
-        """
+        """按白名单 ID 读取；不跟随符号链接，不越界。"""
         _, path = self._target(staged)
         info = self._stat_regular(path)
         if info is None:
-            raise ImportFailure(ERROR_STAGED_NOT_FOUND)
-        if info.st_mtime <= time.time() - self._ttl_seconds:
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                raise ImportFailure(ERROR_STAGED_IO) from None
             raise ImportFailure(ERROR_STAGED_NOT_FOUND)
         if info.st_size > self._limits.max_bytes:
             raise ImportFailure(ERROR_TOO_LARGE)
@@ -347,16 +263,8 @@ class LocalImportStaging:
         """取消语义与 remove 相同（无残留）；失败同样安全报错。"""
         return self.remove(staged)
 
-    def purge(self, now: float | None = None) -> int:
-        """清理 imports 目录内超过 TTL 的普通文件；返回删除数量。
-
-        调用时机固定为：bootstrap 启动一次 + 每次 ``stage`` 前。本阶段没有
-        定时后台任务，不能声称已实现定期调度。
-        """
-        current = time.time() if now is None else now
-        if type(current) not in (int, float):
-            raise ValueError("now 必须是数值")
-        cutoff = current - self._ttl_seconds
+    def purge(self) -> int:
+        """清理 imports 目录内全部暂存普通文件；返回删除数量。"""
         removed = 0
         try:
             entries = list(os.scandir(self._root))
@@ -369,9 +277,6 @@ class LocalImportStaging:
                 if entry.is_symlink():
                     continue
                 if not entry.is_file(follow_symlinks=False):
-                    continue
-                info = entry.stat(follow_symlinks=False)
-                if info.st_mtime > cutoff:
                     continue
                 os.unlink(entry.path)
                 removed += 1

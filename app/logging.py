@@ -46,7 +46,6 @@ SENSITIVE_KEYS: tuple[str, ...] = (
     "session_token",
 )
 
-# 一次性下载令牌查询键：`?download=<raw>` 不得出现在任何日志行。
 _QUERY_KEYS: tuple[str, ...] = SENSITIVE_KEYS + (
     "token",
     "code",

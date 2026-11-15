@@ -50,7 +50,6 @@ SKELETON_FILES=(
     app/templates/admin_image_batch_delete.html
     app/migrations/0007_image_download_tokens.sql
     app/media/admin.py
-    app/media/downloads.py
     app/static/app.css
     app/static/app.js
     app/bootstrap.py
@@ -127,7 +126,7 @@ has 'openapi_url=None' app/main.py "openapi_url 关闭"
 has '^from app\.admin\.routes import router as admin_router$' app/main.py "main 只导入 admin router"
 has '^from app\.api\.routes import router as api_router$' app/main.py "main 只导入 api router"
 has '^from app\.api\.tasks import router as tasks_router$' app/main.py "main 导入异步任务 router"
-has '^from app\.media\.routes import router as media_router$' app/main.py "main 只导入 media router（签名媒体读取）"
+has '^from app\.media\.routes import router as media_router$' app/main.py "main 只导入 media router（媒体读取）"
 has '^[[:space:]]*application\.include_router\(admin_router\)[[:space:]]*$' app/main.py "main include admin_router"
 has '^[[:space:]]*application\.include_router\(api_router\)[[:space:]]*$' app/main.py "main include api_router"
 has '^[[:space:]]*application\.include_router\(tasks_router\)[[:space:]]*$' app/main.py "main include tasks_router"
@@ -274,8 +273,8 @@ has 'runtime\.update\(payload\)' app/admin/routes.py "运行参数 POST 走固�
 has 'RuntimeSettingsError' app/admin/routes.py "非法输入映射固定设置错误"
 has 'name="csrf"' app/templates/admin_settings.html "设置页表单含 CSRF"
 for field in queue_max_concurrency queue_capacity queue_max_wait_seconds \
-             queue_retry_after_seconds media_retention_days media_url_ttl_seconds \
-             media_min_free_ratio media_min_free_bytes; do
+             queue_retry_after_seconds media_retention_days \
+             media_min_free_bytes; do
     has "name=\"$field\"" app/templates/admin_settings.html "设置页含运行参数字段：$field"
 done
 has '/admin/settings/runtime' app/templates/admin_settings.html "设置页提交到固定运行参数路由"
@@ -419,8 +418,7 @@ for f in app/upstream/__init__.py app/upstream/errors.py app/upstream/http.py   
 done
 has 'curl-cffi' pyproject.toml "pyproject 声明 curl-cffi（浏览器 TLS 指纹）"
 has 'app.upstream' pyproject.toml "pyproject 声明 app.upstream 包"
-has 'from curl_cffi import requests' app/upstream/http.py "http 层优先使用 curl_cffi"
-has 'urllib.request' app/upstream/http.py "http 层保留 urllib 兜底"
+has 'from curl_cffi import requests' app/upstream/http.py "http 层硬依赖 curl_cffi"
 has 'chat-requirements/prepare' app/upstream/client.py "client 走 sentinel prepare"
 has 'chat-requirements/finalize' app/upstream/client.py "client 走 sentinel finalize"
 has 'proofofwork' app/upstream/client.py "client 处理 proof-of-work 挑战"
@@ -450,7 +448,7 @@ has '/refresh' app/templates/admin_accounts.html "账号列表提供真实刷新
 printf '\n== 媒体包（Phase 5B）静态约束 ==\n'
 for f in app/migrations/0006_images.sql app/media/__init__.py app/media/models.py \
          app/media/repository.py app/media/storage.py app/media/service.py \
-         app/media/admin.py app/media/downloads.py app/media/routes.py; do
+         app/media/admin.py app/media/routes.py; do
     exists "$f"
 done
 has 'ON DELETE SET NULL' app/migrations/0006_images.sql "images.account_id FK ON DELETE SET NULL"
@@ -461,26 +459,26 @@ has 'idx_images_deleted_at' app/migrations/0006_images.sql "images 删除状态�
 hasnt 'INSERT INTO audit_log|UPDATE audit_log|DELETE FROM audit_log|ALTER TABLE' app/migrations/0006_images.sql \
     "0006 不写审计/不回改旧对象（无 ALTER TABLE）"
 for f in app/migrations/0006_images.sql app/media/models.py app/media/repository.py \
-         app/media/storage.py app/media/service.py app/media/admin.py \
-         app/media/downloads.py; do
+         app/media/storage.py app/media/service.py app/media/admin.py ; do
     hasnt 'httpx|requests|urllib|socket|aiohttp|subprocess' "$f" "$f 无网络/子进程"
     hasnt 'accountFile|read_temporary_credentials|decrypt_text|FieldCipher' "$f" \
         "$f 不读凭据/不解密"
 done
 has 'shutil\.disk_usage' app/media/storage.py "storage 使用 shutil.disk_usage 判定水位"
 has 'os\.replace' app/media/storage.py "storage 原子替换写入"
-has 'os\.fsync' app/media/storage.py "storage fsync 文件/目录"
+has 'os\.replace' app/media/storage.py "storage 原子替换写入"
 has '0o600' app/media/storage.py "storage 临时文件 0600"
 has '0o750' app/media/storage.py "媒体目录 0750"
 has 'DISK_LOW' app/media/service.py "service 映射固定 disk_low"
 has 'RuntimeSettingsService' app/media/service.py "service 读取 runtime settings"
 has 'retention_days' app/media/service.py "新图到期按 runtime retention_days"
-has 'verify_media_path' app/media/routes.py "公开路由先验签（含到期与路径语法）"
+has 'request\.url\.query' app/media/routes.py "公开路由拒绝任何 query"
+has 'require_image_id' app/media/routes.py "公开路由只接受随机 32hex ID"
 hasnt 'store_result' app/media/routes.py "路由绝不调用 store_result（不造图）"
 has 'Cache-Control' app/media/routes.py "媒体响应含 Cache-Control no-store"
 has 'X-Content-Type-Options' app/media/routes.py "媒体响应含 nosniff"
 for f in app/media/models.py app/media/repository.py app/media/storage.py \
-         app/media/service.py app/media/admin.py app/media/downloads.py; do
+         app/media/service.py app/media/admin.py; do
     hasnt 'Thread|BackgroundTasks|asyncio|schedule|sleep\(' "$f" "$f 无定时/后台任务"
     hasnt 'print\(|logging|"""logger|logger' "$f" "$f 不打印/不记日志"
 done
@@ -518,51 +516,26 @@ else
     bad "缺少媒体路由精确白名单测试"
 fi
 
-printf '\n== 图片库/下载令牌（Phase 5C）静态约束 ==\n'
-for f in app/migrations/0007_image_download_tokens.sql app/media/admin.py \
-         app/media/downloads.py app/templates/admin_images.html \
-         app/templates/admin_image_delete.html \
-         app/templates/admin_image_batch_delete.html; do
+printf '
+== 图片库（Phase 5C）静态约束 ==
+'
+for f in app/migrations/0007_image_download_tokens.sql app/media/admin.py          app/templates/admin_images.html          app/templates/admin_image_delete.html          app/templates/admin_image_batch_delete.html; do
     exists "$f"
 done
-has 'image_download_tokens' app/migrations/0007_image_download_tokens.sql \
-    "0007 新增 image_download_tokens 表"
-has 'ON DELETE CASCADE' app/migrations/0007_image_download_tokens.sql \
-    "令牌 image_id FK ON DELETE CASCADE"
-has "purpose = 'download'" app/migrations/0007_image_download_tokens.sql \
-    "令牌 purpose 固定 download"
-has 'token_hash' app/migrations/0007_image_download_tokens.sql "只保存 token_hash"
-has 'idx_image_download_tokens_expires_at' app/migrations/0007_image_download_tokens.sql \
-    "令牌 expires_at 索引"
-has 'idx_image_download_tokens_consumed_at' app/migrations/0007_image_download_tokens.sql \
-    "令牌 consumed_at 索引"
-has 'idx_image_download_tokens_image_id' app/migrations/0007_image_download_tokens.sql \
-    "令牌 image_id 索引"
-hasnt 'raw_token|plaintext|token TEXT' app/migrations/0007_image_download_tokens.sql \
-    "0007 不存明文令牌"
-hasnt 'INSERT INTO audit_log|UPDATE audit_log|DELETE FROM audit_log|ALTER TABLE|DROP TABLE' \
-    app/migrations/0007_image_download_tokens.sql \
-    "0007 不写审计/不回改旧对象"
-has 'sealed_digest' app/media/downloads.py "下载令牌只经密钥化摘要写入 DB"
-has 'DOWNLOAD_TOKEN_TTL_SECONDS: Final = 300' app/media/models.py \
-    "下载令牌固定 300 秒"
-has 'consumed_at = max' app/media/repository.py "令牌单条原子条件消费"
-has 'purge_download_tokens' app/bootstrap.py "bootstrap 迁移后清理过期/已消费令牌"
-has '下载令牌清理失败' app/bootstrap.py "令牌清理失败固定 BootstrapError"
+has 'image_download_tokens' app/migrations/0007_image_download_tokens.sql     "0007 保留历史 image_download_tokens 表"
 has 'MediaService\(' app/admin/routes.py "图片库复用 MediaService 软删除"
-has 'DownloadTokenService\(' app/admin/routes.py "图片库构造下载令牌服务"
+hasnt 'DownloadTokenService|download_content_url' app/admin/routes.py     "管理面不再使用一次性下载令牌"
 has 'FileResponse' app/admin/routes.py "图片内容用 FileResponse 固定 MIME"
 has 'Referrer-Policy' app/admin/routes.py "图片内容响应 no-referrer"
-has 'query_params' app/admin/routes.py "content 只接受恰好一个 download query"
+has 'query_params' app/admin/routes.py "content 拒绝任何 query"
 has 'require_batch_ids' app/admin/routes.py "批量选择固定上限/唯一校验"
 has 'DELETE_CONFIRM_VALUE' app/admin/routes.py "图片删除双步确认值"
-for t in app/templates/admin_images.html app/templates/admin_image_delete.html \
-         app/templates/admin_image_batch_delete.html; do
+hasnt 'sealed_digest|purge_download_tokens' app/bootstrap.py     "bootstrap 不再清理下载令牌"
+for t in app/templates/admin_images.html app/templates/admin_image_delete.html          app/templates/admin_image_batch_delete.html; do
     has 'masked_id' "$t" "$t 只展示掩码图片 ID"
     has 'name="csrf"' "$t" "$t 含 CSRF"
     hasnt '\|safe|onclick=|javascript:|<script' "$t" "$t 无 |safe / 内联 JS"
-    hasnt 'token_hash|sha256|account_id|source_type|accountFile' "$t" \
-        "$t 不渲染 digest/账号/凭据"
+    hasnt 'token_hash|sha256|account_id|source_type|accountFile' "$t"         "$t 不渲染 digest/账号/凭据"
 done
 hasnt 'download=' app/templates/admin_images.html "列表模板不渲染下载令牌"
 hasnt 'download=' app/templates/admin_image_delete.html "删除确认页不渲染下载令牌"

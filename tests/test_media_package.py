@@ -15,7 +15,6 @@ MEDIA_SOURCES = (
     MEDIA / "storage.py",
     MEDIA / "service.py",
     MEDIA / "admin.py",
-    MEDIA / "downloads.py",
     MEDIA / "routes.py",
 )
 CORE_SOURCES = MEDIA_SOURCES[:-1]
@@ -127,19 +126,6 @@ class MediaPackageBoundaryTests(unittest.TestCase):
         for marker in ("raw_token", "token TEXT", "plaintext"):
             self.assertNotIn(marker, sql)
 
-    def test_download_service_never_stores_or_logs_raw_tokens(self) -> None:
-        downloads = (MEDIA / "downloads.py").read_text(encoding="utf-8")
-        self.assertIn("sealed_digest", downloads)
-        self.assertIn("DOWNLOAD_TOKEN_TTL_SECONDS", downloads)
-        repository = (MEDIA / "repository.py").read_text(encoding="utf-8")
-        self.assertIn("token_hash", repository)
-        self.assertNotIn("raw_token", repository)
-        for path in (MEDIA / "downloads.py", MEDIA / "admin.py"):
-            text = path.read_text(encoding="utf-8")
-            for marker in ("print(", "logging", "logger", "FieldCipher"):
-                with self.subTest(path=path.name, marker=marker):
-                    self.assertNotIn(marker, text)
-
     def test_no_other_router_hub_in_media_package(self) -> None:
         for path in MEDIA_SOURCES:
             text = path.read_text(encoding="utf-8")
@@ -152,9 +138,9 @@ class MediaPackageBoundaryTests(unittest.TestCase):
     def test_media_reads_no_credentials_and_no_upstream_adapter(self) -> None:
         service = (MEDIA / "service.py").read_text(encoding="utf-8")
         storage = (MEDIA / "storage.py").read_text(encoding="utf-8")
-        downloads = (MEDIA / "downloads.py").read_text(encoding="utf-8")
         admin = (MEDIA / "admin.py").read_text(encoding="utf-8")
-        for text in (service, storage, downloads, admin):
+        routes = (MEDIA / "routes.py").read_text(encoding="utf-8")
+        for text in (service, storage, admin, routes):
             self.assertNotIn("account_secrets", text)
             self.assertNotIn("access_token", text)
             self.assertNotIn("refresh_token", text)
@@ -165,8 +151,10 @@ class MediaPackageBoundaryTests(unittest.TestCase):
     def test_docs_state_phase5c_implemented_and_limits(self) -> None:
         init = (MEDIA / "__init__.py").read_text(encoding="utf-8")
         self.assertIn("Phase 5C", init)
-        self.assertIn("一次性下载令牌", init)
         self.assertNotIn("已批准未实施", init)
+        # 一次性下载令牌与签名 URL 已删除，文档不得再声称提供
+        self.assertNotIn("build_signed_url(", init)
+        self.assertNotIn("download_content_url", init)
         # 不声称真实 adapter/假图/恢复能力存在
         self.assertNotIn("真实上游 adapter 已实现", init)
         self.assertIn("批量恢复", init)

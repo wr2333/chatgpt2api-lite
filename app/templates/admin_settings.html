@@ -41,12 +41,6 @@
       <label class="label" for="media_retention_days">结果保留（天）</label>
       <input class="input" id="media_retention_days" name="media_retention_days" type="text" value="{{ runtime_text.media_retention_days }}" inputmode="numeric" autocomplete="off" required>
       <span class="muted">{% if "media_retention_days" in saved_fields %}已保存{% else %}默认{% endif %}</span>
-      <label class="label" for="media_url_ttl_seconds">URL 有效期（秒）</label>
-      <input class="input" id="media_url_ttl_seconds" name="media_url_ttl_seconds" type="text" value="{{ runtime_text.media_url_ttl_seconds }}" inputmode="numeric" autocomplete="off" required>
-      <span class="muted">{% if "media_url_ttl_seconds" in saved_fields %}已保存{% else %}默认{% endif %}</span>
-      <label class="label" for="media_min_free_ratio">磁盘最小可用比例</label>
-      <input class="input" id="media_min_free_ratio" name="media_min_free_ratio" type="text" value="{{ runtime_text.media_min_free_ratio }}" inputmode="decimal" autocomplete="off" required>
-      <span class="muted">{% if "media_min_free_ratio" in saved_fields %}已保存{% else %}默认{% endif %}</span>
       <label class="label" for="media_min_free_bytes">磁盘最小可用字节</label>
       <input class="input" id="media_min_free_bytes" name="media_min_free_bytes" type="text" value="{{ runtime_text.media_min_free_bytes }}" inputmode="numeric" autocomplete="off" required>
       <span class="muted">{% if "media_min_free_bytes" in saved_fields %}已保存{% else %}默认{% endif %}</span>

@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import unittest
-from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -36,8 +35,6 @@ EXPECTED_KEYS = (
     "queue.max_wait_seconds",
     "queue.retry_after_seconds",
     "media.retention_days",
-    "media.url_ttl_seconds",
-    "media.min_free_ratio",
     "media.min_free_bytes",
 )
 
@@ -47,8 +44,6 @@ DEFAULTS = {
     "queue.max_wait_seconds": 300,
     "queue.retry_after_seconds": 5,
     "media.retention_days": 30,
-    "media.url_ttl_seconds": 600,
-    "media.min_free_ratio": Decimal("0.10"),
     "media.min_free_bytes": 1_073_741_824,
 }
 
@@ -73,15 +68,8 @@ CREATE TABLE audit_log (
 
 
 def form_payload(**overrides: str) -> dict[str, str]:
-    """由内置默认构造 8 字段表单文本（比例用 UI 文本）。"""
-    payload = {
-        spec.form_name: (
-            str(spec.default)
-            if spec.kind == "int"
-            else format(Decimal(spec.default), "f")
-        )
-        for spec in RUNTIME_SETTING_SPECS
-    }
+    """由内置默认构造 7 字段表单文本。"""
+    payload = {spec.form_name: str(spec.default) for spec in RUNTIME_SETTING_SPECS}
     payload.update(overrides)
     return payload
 
@@ -89,8 +77,8 @@ def form_payload(**overrides: str) -> dict[str, str]:
 class RuntimeSettingsModelTests(unittest.TestCase):
     def test_fixed_whitelist_keys_form_fields_and_defaults(self) -> None:
         self.assertEqual(RUNTIME_SETTING_KEYS, EXPECTED_KEYS)
-        self.assertEqual(len(RUNTIME_SETTING_KEYS), 8)
-        self.assertEqual(len(set(RUNTIME_SETTING_KEYS)), 8)
+        self.assertEqual(len(RUNTIME_SETTING_KEYS), 6)
+        self.assertEqual(len(set(RUNTIME_SETTING_KEYS)), 6)
         self.assertEqual(
             RUNTIME_FORM_FIELDS,
             (
@@ -99,8 +87,6 @@ class RuntimeSettingsModelTests(unittest.TestCase):
                 "queue_max_wait_seconds",
                 "queue_retry_after_seconds",
                 "media_retention_days",
-                "media_url_ttl_seconds",
-                "media_min_free_ratio",
                 "media_min_free_bytes",
             ),
         )
@@ -114,8 +100,6 @@ class RuntimeSettingsModelTests(unittest.TestCase):
                 (1, 86_400),
                 (1, 3_600),
                 (1, 3_650),
-                (60, 3_600),
-                (Decimal("0.01"), Decimal("0.99")),
                 (1_048_576, 1_099_511_627_776),
             ],
         )
@@ -149,8 +133,6 @@ class RuntimeSettingsModelTests(unittest.TestCase):
                 "queue.max_wait_seconds": "86400",
                 "queue.retry_after_seconds": "3600",
                 "media.retention_days": "3650",
-                "media.url_ttl_seconds": "60",
-                "media.min_free_ratio": "0.99",
                 "media.min_free_bytes": "1048576",
             }
         )
@@ -159,8 +141,6 @@ class RuntimeSettingsModelTests(unittest.TestCase):
         self.assertEqual(snapshot.values.queue_max_wait_seconds, 86_400)
         self.assertEqual(snapshot.values.queue_retry_after_seconds, 3_600)
         self.assertEqual(snapshot.values.media_retention_days, 3_650)
-        self.assertEqual(snapshot.values.media_url_ttl_seconds, 60)
-        self.assertEqual(snapshot.values.media_min_free_ratio, Decimal("0.99"))
         self.assertEqual(snapshot.values.media_min_free_bytes, 1_048_576)
         self.assertEqual(snapshot.saved_keys, frozenset(EXPECTED_KEYS))
 
@@ -213,30 +193,7 @@ class RuntimeSettingsModelTests(unittest.TestCase):
                     with self.assertRaises(RuntimeSettingsError):
                         decode_runtime_settings({spec.key: raw})
 
-    def test_ratio_rejects_wrong_types_and_nonfinite(self) -> None:
-        for raw in (
-            "true",
-            "false",
-            '"0.5"',
-            "null",
-            "[]",
-            "{}",
-            "NaN",
-            "Infinity",
-            "-Infinity",
-            "0.001",
-            "1",
-            "1.0",
-            "0.10.1",
-        ):
-            with self.subTest(raw=raw):
-                with self.assertRaises(RuntimeSettingsError):
-                    decode_runtime_settings({"media.min_free_ratio": raw})
-        for raw, expected in (("0.01", Decimal("0.01")), ("0.99", Decimal("0.99"))):
-            snapshot = decode_runtime_settings({"media.min_free_ratio": raw})
-            self.assertEqual(snapshot.values.media_min_free_ratio, expected)
-
-    def test_ui_parser_accepts_only_strict_ascii_decimals(self) -> None:
+    def test_ui_parser_accepts_only_strict_ascii_integers(self) -> None:
         values = parse_form_settings(
             form_payload(
                 queue_max_concurrency="4",
@@ -244,14 +201,12 @@ class RuntimeSettingsModelTests(unittest.TestCase):
                 queue_max_wait_seconds="86400",
                 queue_retry_after_seconds="1",
                 media_retention_days="3650",
-                media_url_ttl_seconds="60",
-                media_min_free_ratio="0.10",
                 media_min_free_bytes="1048576",
             )
         )
         self.assertEqual(values.queue_max_concurrency, 4)
         self.assertEqual(values.queue_capacity, 10)
-        self.assertEqual(values.media_min_free_ratio, Decimal("0.10"))
+        self.assertEqual(values.media_min_free_bytes, 1_048_576)
 
     def test_ui_parser_rejects_whitespace_sign_exponent_and_symbols(self) -> None:
         bad_values = (
@@ -281,33 +236,6 @@ class RuntimeSettingsModelTests(unittest.TestCase):
                     parse_form_settings(form_payload(queue_capacity=raw))
                 self.assertNotIn(raw or "<empty>", str(caught.exception))
 
-    def test_ui_parser_ratio_bounds_and_whitespace(self) -> None:
-        for raw in ("0.01", "0.99", "0.990", "0.5", "00.5"):
-            with self.subTest(raw=raw):
-                self.assertIsInstance(
-                    parse_form_settings(
-                        form_payload(media_min_free_ratio=raw)
-                    ).media_min_free_ratio,
-                    Decimal,
-                )
-        for raw in (
-            "0.001",
-            "1",
-            "1.00",
-            "0",
-            " 0.5",
-            "0.5 ",
-            "+0.5",
-            "-0.5",
-            "5e-1",
-            "0.5.0",
-            "",
-            "1" * 25 + ".0",
-        ):
-            with self.subTest(raw=raw):
-                with self.assertRaises(RuntimeSettingsError):
-                    parse_form_settings(form_payload(media_min_free_ratio=raw))
-
     def test_ui_parser_requires_all_fields_and_rejects_unknown(self) -> None:
         payload = form_payload()
         for name in RUNTIME_FORM_FIELDS:
@@ -329,12 +257,8 @@ class RuntimeSettingsModelTests(unittest.TestCase):
     def test_serialization_is_canonical_json_numbers(self) -> None:
         self.assertEqual(encode_runtime_value("queue.capacity", 10), "10")
         self.assertEqual(
-            encode_runtime_value("media.min_free_ratio", Decimal("0.50")),
-            "0.5",
-        )
-        self.assertEqual(
-            encode_runtime_value("media.min_free_ratio", Decimal("0.10")),
-            "0.1",
+            encode_runtime_value("media.min_free_bytes", 1_048_576),
+            "1048576",
         )
         with self.assertRaises(RuntimeSettingsError):
             encode_runtime_value("queue.capacity", True)
@@ -382,14 +306,14 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.assertEqual(self.service.resolve(), snapshot.values)
         self.assertFalse(self.conn.in_transaction)
 
-    def test_update_writes_exactly_fixed_eight_rows(self) -> None:
+    def test_update_writes_exactly_fixed_six_rows(self) -> None:
         values = self.service.update(form_payload(queue_capacity="42"))
         self.assertEqual(values.queue_capacity, 42)
         rows = self._rows()
         self.assertEqual(tuple(sorted(rows)), tuple(sorted(EXPECTED_KEYS)))
-        self.assertEqual(len(rows), 8)
+        self.assertEqual(len(rows), 6)
         self.assertEqual(rows["queue.capacity"], "42")
-        self.assertEqual(rows["media.min_free_ratio"], "0.1")
+        self.assertEqual(rows["media.min_free_bytes"], "1073741824")
         self.assertEqual(self._audit_count(), 0)
         self.assertFalse(self.conn.in_transaction)
         timestamps = {
@@ -403,7 +327,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.service.update(form_payload(queue_capacity="7"))
         self.service.update(form_payload(queue_capacity="8"))
         self.assertEqual(self._rows()["queue.capacity"], "8")
-        self.assertEqual(len(self._rows()), 8)
+        self.assertEqual(len(self._rows()), 6)
         self.assertFalse(self.conn.in_transaction)
 
     def test_invalid_input_writes_nothing_and_keeps_previous_rows(self) -> None:
@@ -416,7 +340,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
                 self.assertEqual(self._rows(), before)
         # 缺字段与未知字段同样在开启事务前失败。
         payload = form_payload()
-        del payload["media_min_free_ratio"]
+        del payload["media_min_free_bytes"]
         with self.assertRaises(RuntimeSettingsError):
             self.service.update(payload)
         self.assertEqual(self._rows(), before)
@@ -441,7 +365,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
     def test_nested_update_uses_savepoint_and_outer_rollback_wins(self) -> None:
         self.conn.execute("BEGIN")
         self.service.update(form_payload(queue_capacity="3"))
-        self.assertEqual(len(self._rows()), 8)
+        self.assertEqual(len(self._rows()), 6)
         self.conn.execute("ROLLBACK")
         self.assertEqual(self._rows(), {})
         self.assertFalse(self.conn.in_transaction)
@@ -456,7 +380,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.assertIn("COMMIT", upper)
         self.assertNotIn("ROLLBACK", upper)
         self.assertEqual(
-            sum(1 for text in upper if text.startswith("INSERT INTO SETTINGS")), 8
+            sum(1 for text in upper if text.startswith("INSERT INTO SETTINGS")), 6
         )
 
     def test_invalid_saved_rows_fail_closed_for_every_key(self) -> None:

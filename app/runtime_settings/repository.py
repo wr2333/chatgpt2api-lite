@@ -27,8 +27,6 @@ WHERE key IN (
     'queue.max_wait_seconds',
     'queue.retry_after_seconds',
     'media.retention_days',
-    'media.url_ttl_seconds',
-    'media.min_free_ratio',
     'media.min_free_bytes'
 )
 """

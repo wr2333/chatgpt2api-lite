@@ -73,7 +73,6 @@ ALLOWED_ROUTES = {
     ("/api/image-tasks/{task_id}", frozenset({"GET", "HEAD"})),
     ("/api/image-tasks/generations", frozenset({"POST"})),
     ("/api/image-tasks/edits", frozenset({"POST"})),
-    ("/api/image-tasks/{task_id}/resume-poll", frozenset({"POST"})),
     ("/media/images/{image_id}", frozenset({"GET", "HEAD"})),
     ("/static", frozenset()),
 }
@@ -196,7 +195,7 @@ class AppSkeletonTests(unittest.TestCase):
         paths = self.settings.paths
         for directory in paths.required_dirs():
             self.assertTrue(directory.is_dir(), msg=str(directory))
-        for key_name in ("field-encryption.key", "media-signing.key"):
+        for key_name in ("field-encryption.key",):
             key_path = paths.secrets_dir / key_name
             self.assertTrue(key_path.is_file())
             self.assertEqual(len(key_path.read_bytes()), 32)
@@ -209,13 +208,13 @@ class AppSkeletonTests(unittest.TestCase):
             pass
         first = {
             name: (self.settings.paths.secrets_dir / name).read_bytes()
-            for name in ("field-encryption.key", "media-signing.key")
+            for name in ("field-encryption.key",)
         }
         with TestClient(self.app):
             pass
         second = {
             name: (self.settings.paths.secrets_dir / name).read_bytes()
-            for name in ("field-encryption.key", "media-signing.key")
+            for name in ("field-encryption.key",)
         }
         self.assertEqual(first, second)
         self.assertEqual(self.app.state.bootstrap.applied_migrations, ())

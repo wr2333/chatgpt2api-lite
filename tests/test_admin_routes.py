@@ -28,8 +28,6 @@ RUNTIME_FIELDS = (
     "queue_max_wait_seconds",
     "queue_retry_after_seconds",
     "media_retention_days",
-    "media_url_ttl_seconds",
-    "media_min_free_ratio",
     "media_min_free_bytes",
 )
 EXPECTED_ROUTES = {
@@ -127,7 +125,6 @@ NO_SLIDING_FUNCTIONS = (
     "logout",
     "password_submit",
     "image_content",
-    "_image_content_download",
     "_content_not_found",
 )
 AUTH_CALLS = {
@@ -577,21 +574,22 @@ class AdminImageStaticTests(unittest.TestCase):
         self.assertEqual(len(EXPECTED_ROUTES), 50)
         self.assertIn('IMAGES_PATH = "/admin/images"', self.source)
 
-    def test_content_route_accepts_only_one_fixed_query(self) -> None:
+    def test_content_route_accepts_no_query_and_is_session_only(self) -> None:
         body = function_source("image_content")
-        self.assertIn("request.query_params.multi_items()", body)
-        self.assertIn('query_items[0][0] != "download"', body)
-        self.assertIn("len(query_items) != 1", body)
-        # 分支函数：令牌分支不接受会话；预览分支不接受任何 query/公开签名路由
-        download = function_source("_image_content_download")
-        self.assertIn("tokens.consume(raw_token, image_id)", download)
-        self.assertNotIn("SESSION_COOKIE", download)
-        self.assertNotIn("signing", download)
+        self.assertIn("request.query_params", body)
+        self.assertIn("_content_not_found()", body)
+        self.assertNotIn("multi_items", body)
+        self.assertNotIn("download", body)
+        # 已无令牌分支：预览分支只接受会话 cookie。
         preview = function_source("_image_content_preview")
         self.assertIn("admin.authenticate(token)", preview)
         self.assertIn("media.open_active_image(image_id)", preview)
-        self.assertNotIn("download", preview)
+        self.assertNotIn("query_params", preview)
+        self.assertNotIn("tokens.", preview)
         self.assertNotIn("verify_media_path", preview)
+        self.assertNotIn("_image_content_download", self.source)
+        self.assertNotIn("DownloadTokenService", self.source)
+        self.assertNotIn("download_content_url", self.source)
 
     def test_content_404_is_generic_and_headers_are_fixed(self) -> None:
         helper = function_source("_content_not_found")
@@ -606,17 +604,20 @@ class AdminImageStaticTests(unittest.TestCase):
         file_helper = function_source("_file_response")
         self.assertIn("FileResponse(target, media_type=media_type", file_helper)
         self.assertIn("Referrer-Policy", file_helper)
-        download = function_source("_image_content_download")
+        download = function_source("download_image")
         self.assertIn("filename=filename", download)
         self.assertIn("EXTENSIONS[record.format]", download)
 
-    def test_download_issues_token_once_in_location(self) -> None:
+    def test_download_returns_attachment_without_tokens(self) -> None:
         body = function_source("download_image")
         self.assertIn("admin.authenticate_csrf(token, csrf)", body)
-        self.assertIn("tokens.issue(image_id)", body)
-        self.assertIn("download_content_url(image_id, raw_token)", body)
-        self.assertEqual(body.count("_redirect(location)"), 1)
+        self.assertIn("media.open_active_image(image_id)", body)
+        self.assertIn("filename=filename", body)
         self.assertIn("auth.must_change", body)
+        # 不再签发一次性令牌，也不再重定向到 /content?download=…。
+        self.assertNotIn("tokens.issue", body)
+        self.assertNotIn("download_content_url", body)
+        self.assertNotIn("_redirect(location)", body)
         # 明文令牌绝不进 HTML/模板/日志
         for template in (self.listing, self.confirm, self.batch):
             self.assertNotIn("download=", template)
@@ -768,7 +769,6 @@ class AdminImageStaticTests(unittest.TestCase):
             "images_page",
             "image_content",
             "_image_content_preview",
-            "_image_content_download",
             "download_image",
             "delete_image",
             "batch_delete_images",
@@ -985,7 +985,6 @@ class AdminTemplateRenderTests(unittest.TestCase):
         for spec in RUNTIME_SETTING_SPECS:
             self.assertIn(f'name="{spec.form_name}"', html)
         self.assertIn('value="42"', html)
-        self.assertIn('value="0.1"', html)
         self.assertIn('value="1073741824"', html)
         self.assertIn("已保存", html)
         self.assertIn("默认", html)
@@ -1534,8 +1533,6 @@ class AdminHttpFlowTests(unittest.TestCase):
             "queue_max_wait_seconds": "300",
             "queue_retry_after_seconds": "5",
             "media_retention_days": "30",
-            "media_url_ttl_seconds": "600",
-            "media_min_free_ratio": "0.10",
             "media_min_free_bytes": "1073741824",
             "csrf": csrf,
         }
@@ -1563,14 +1560,14 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertEqual(changed.status_code, 303)
         self.assertEqual(self._login(NEW_PASSWORD).status_code, 303)
 
-        # 设置页渲染 8 个默认值输入 + CSRF。
+        # 设置页渲染 7 个默认值输入 + CSRF。
         settings_page = self.client.get("/admin/settings")
         self.assertEqual(settings_page.status_code, 200)
         self.assertIn('name="csrf"', settings_page.text)
         for name in RUNTIME_FIELDS:
             self.assertIn(f'name="{name}"', settings_page.text)
         self.assertIn('value="1"', settings_page.text)
-        self.assertIn('value="0.1"', settings_page.text)
+        self.assertIn('value="1073741824"', settings_page.text)
         csrf = self._csrf(settings_page)
 
         # CSRF 失败固定 403，不写入。
@@ -2204,7 +2201,7 @@ class AdminImageHttpTests(unittest.TestCase):
             with self.subTest(path=bad):
                 self.assertEqual(self.client.get(bad).status_code, 404)
 
-    def test_download_token_is_one_time_and_attachment(self) -> None:
+    def test_download_returns_attachment_directly(self) -> None:
         image_id = "2" * 32
         self._seed(image_id)
         csrf = self._sign_in()
@@ -2212,46 +2209,46 @@ class AdminImageHttpTests(unittest.TestCase):
             f"/admin/images/{image_id}/download", data={}
         )
         self.assertEqual(missing_csrf.status_code, 403)
-        issued = self.client.post(
+        downloaded = self.client.post(
             f"/admin/images/{image_id}/download", data={"csrf": csrf}
         )
-        self.assertEqual(issued.status_code, 303)
-        location = issued.headers["location"]
-        prefix = f"/admin/images/{image_id}/content?download="
-        self.assertTrue(location.startswith(prefix), msg=location)
-        raw = location[len(prefix):]
-        self.assertRegex(raw, r"\A[A-Za-z0-9_-]{32,128}\Z")
-        self.assertNotIn(raw, issued.text)
-        rows = self._token_rows()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0][1], image_id)
-        self.assertNotEqual(rows[0][0], raw)
-        self.assertEqual(len(rows[0][0]), 64)
-        self.assertIsNone(rows[0][2])
-        downloaded = self.client.get(location)
+        # 不再签发一次性令牌：直接 200 返回附件，无 303/Location。
         self.assertEqual(downloaded.status_code, 200)
+        self.assertNotIn("location", downloaded.headers)
         self.assertEqual(downloaded.content, self.PNG)
         disposition = downloaded.headers["content-disposition"]
         self.assertIn("attachment", disposition)
         self.assertIn(f"{image_id}.png", disposition)
+        self.assertEqual(downloaded.headers["cache-control"], "no-store")
+        self.assertEqual(downloaded.headers["x-content-type-options"], "nosniff")
         self.assertEqual(downloaded.headers["referrer-policy"], "no-referrer")
-        # 第二次使用同一令牌：统一 404
-        self.assertEqual(self.client.get(location).status_code, 404)
+        self.assertEqual(self._token_rows(), [])
 
-    def test_token_path_does_not_accept_session_and_vice_versa(self) -> None:
+    def test_content_query_never_substitutes_session_preview(self) -> None:
         image_id = "3" * 32
         self._seed(image_id)
         csrf = self._sign_in()
-        issued = self.client.post(
-            f"/admin/images/{image_id}/download", data={"csrf": csrf}
-        )
-        location = issued.headers["location"]
+        self.assertTrue(csrf)
+        # 携带任何 query 的预览一律 404，带会话也一样。
+        for query in ("?download=bad", "?download=" + "a" * 43, "?x=1"):
+            with self.subTest(query=query):
+                self.assertEqual(
+                    self.client.get(
+                        f"/admin/images/{image_id}/content{query}"
+                    ).status_code,
+                    404,
+                )
+        # 无会话时无 query 的预览仍为 404（不泄露图片存在性）。
         self.client.cookies.clear()
-        self.assertEqual(self.client.get(location).status_code, 200)
-        # 无会话的预览路径仍是 404（令牌不代偿会话预览）
         self.assertEqual(
             self.client.get(f"/admin/images/{image_id}/content").status_code, 404
         )
+        # 无会话时下载入口仍要求登录（303 登录页）。
+        anonymous = self.client.post(
+            f"/admin/images/{image_id}/download", data={"csrf": "0" * 64}
+        )
+        self.assertEqual(anonymous.status_code, 303)
+        self.assertEqual(anonymous.headers["location"], "/admin/login")
 
     def test_single_delete_is_two_step_and_soft_deletes(self) -> None:
         image_id = "4" * 32

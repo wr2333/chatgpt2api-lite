@@ -1,4 +1,4 @@
-"""本地暂存：随机 ID、0600、生命周期、TTL、越界/符号链接防护、无真实路径。"""
+"""本地暂存：随机 ID、0600、生命周期、越界/符号链接防护、无真实路径。"""
 
 from __future__ import annotations
 
@@ -13,8 +13,6 @@ import unittest
 from pathlib import Path
 
 from app.imports import (
-    DEFAULT_STAGING_TTL_SECONDS,
-    MAX_STAGING_TOTAL_BYTES,
     ImportFailure,
     ImportLimits,
     LocalImportStaging,
@@ -34,11 +32,7 @@ class StagingLifecycleTests(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.staging = LocalImportStaging(self.tmp)
 
-    def test_default_ttl_and_imports_directory(self) -> None:
-        self.assertEqual(
-            self.staging.ttl_seconds, DEFAULT_STAGING_TTL_SECONDS
-        )
-        self.assertEqual(DEFAULT_STAGING_TTL_SECONDS, 3600)
+    def test_imports_directory_is_created(self) -> None:
         self.assertTrue((self.tmp / "imports").is_dir())
 
     def test_stage_bytes_read_remove(self) -> None:
@@ -132,70 +126,35 @@ class StagingLimitTests(unittest.TestCase):
         self.assertEqual(_files(self.tmp / "imports"), [])
 
 
-class StagingCapacityTests(unittest.TestCase):
-    """imports 暂存目录总容量（硬上限 32 MiB，只允许调小）。"""
+class StagingSimplifiedTests(unittest.TestCase):
+    """简化后：无总容量上限，读取不按 TTL 过期。"""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
         self.staging = LocalImportStaging(
-            self.tmp,
-            limits=ImportLimits(max_bytes=8),
-            max_total_bytes=16,
+            self.tmp, limits=ImportLimits(max_bytes=8)
         )
 
-    def test_default_total_cap_is_32_mib(self) -> None:
-        self.assertEqual(MAX_STAGING_TOTAL_BYTES, 32 * 1024 * 1024)
-        default = LocalImportStaging(self.tmp)
-        self.assertEqual(default.max_total_bytes, MAX_STAGING_TOTAL_BYTES)
-        self.assertIn(str(MAX_STAGING_TOTAL_BYTES), repr(default))
+    def test_stage_has_no_total_capacity_limit(self) -> None:
+        staged = [self.staging.stage(b"12345678") for _ in range(4)]
+        self.assertEqual(len(_files(self.tmp / "imports")), 4)
+        for item in staged:
+            self.assertEqual(self.staging.read(item), b"12345678")
 
-    def test_total_capacity_rejected_and_no_partial_left(self) -> None:
-        first = self.staging.stage(b"12345678")
-        self.staging.stage(b"12345678")
-        with self.assertRaises(ImportFailure) as ctx:
-            self.staging.stage(b"12345678")
-        self.assertEqual(ctx.exception.code, "staging_full")
+    def test_stream_has_no_total_capacity_limit(self) -> None:
+        self.staging.stage(io.BytesIO(b"12345678"))
+        staged = self.staging.stage(io.BytesIO(b"12345678"))
         self.assertEqual(len(_files(self.tmp / "imports")), 2)
-        self.assertEqual(self.staging.read(first), b"12345678")
+        self.assertEqual(self.staging.read(staged), b"12345678")
 
-    def test_stream_total_capacity_rejected_and_partial_removed(self) -> None:
-        staging = LocalImportStaging(
-            self.tmp,
-            limits=ImportLimits(max_bytes=16),
-            max_total_bytes=16,
-        )
-        staging.stage(b"12345678")
-        with self.assertRaises(ImportFailure) as ctx:
-            staging.stage(io.BytesIO(b"123456789"))
-        self.assertEqual(ctx.exception.code, "staging_full")
-        self.assertEqual(len(_files(self.tmp / "imports")), 1)
-
-    def test_expired_files_purged_before_stage_frees_capacity(self) -> None:
-        old = self.staging.stage(b"12345678")
-        self.staging.stage(b"12345678")
-        stamp = time.time() - self.staging.ttl_seconds - 10
-        os.utime(self.tmp / "imports" / old.opaque_id, (stamp, stamp))
-        fresh = self.staging.stage(b"12345678")
-        self.assertFalse(self.staging.exists(old))
-        self.assertTrue(self.staging.exists(fresh))
-        self.assertEqual(len(_files(self.tmp / "imports")), 2)
-
-    def test_total_cap_cannot_be_raised(self) -> None:
-        for value in (0, MAX_STAGING_TOTAL_BYTES + 1, True, 1.5):
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    LocalImportStaging(self.tmp, max_total_bytes=value)  # type: ignore[arg-type]
-
-    def test_read_after_ttl_deletes_and_reports_not_found(self) -> None:
+    def test_read_does_not_expire_by_file_age(self) -> None:
         staged = self.staging.stage(b"12345678")
-        stamp = time.time() - self.staging.ttl_seconds - 10
+        stamp = time.time() - 30 * 24 * 3600
         os.utime(self.tmp / "imports" / staged.opaque_id, (stamp, stamp))
-        with self.assertRaises(ImportFailure) as ctx:
-            self.staging.read(staged)
-        self.assertEqual(ctx.exception.code, "staged_not_found")
-        self.assertEqual(_files(self.tmp / "imports"), [])
+        self.assertEqual(self.staging.read(staged), b"12345678")
+        self.assertTrue(self.staging.exists(staged))
 
 
 class StagingInterruptTests(unittest.TestCase):
@@ -283,27 +242,27 @@ class StagingSafetyTests(unittest.TestCase):
         self.assertFalse(self.staging.remove(fake_id))
         self.assertTrue((self.tmp / "imports" / fake_id).is_dir())
 
-    def test_ttl_purge_only_old_files(self) -> None:
-        old = self.staging.stage(b"old")
-        fresh = self.staging.stage(b"fresh")
+    def test_purge_removes_all_staged_files(self) -> None:
+        first = self.staging.stage(b"old")
+        second = self.staging.stage(b"fresh")
         imports = self.tmp / "imports"
-        old_time = time.time() - self.staging.ttl_seconds - 10
-        os.utime(imports / old.opaque_id, (old_time, old_time))
+        old_time = time.time() - 30 * 24 * 3600
+        os.utime(imports / first.opaque_id, (old_time, old_time))
 
         removed = self.staging.purge()
-        self.assertEqual(removed, 1)
-        self.assertFalse(self.staging.exists(old))
-        self.assertTrue(self.staging.exists(fresh))
+        self.assertEqual(removed, 2)
+        self.assertFalse(self.staging.exists(first))
+        self.assertFalse(self.staging.exists(second))
+        self.assertEqual(_files(imports), [])
 
     def test_purge_ignores_unknown_names_and_never_follows_links(self) -> None:
         imports = self.tmp / "imports"
         keep = imports / "not-an-opaque-id"
         keep.write_bytes(b"keep")
-        old_time = time.time() - self.staging.ttl_seconds - 10
-        os.utime(keep, (old_time, old_time))
+        self.staging.stage(b"staged")
 
         removed = self.staging.purge()
-        self.assertEqual(removed, 0)
+        self.assertEqual(removed, 1)
         self.assertEqual(keep.read_bytes(), b"keep")
 
     @unittest.skipUnless(
@@ -321,21 +280,6 @@ class StagingSafetyTests(unittest.TestCase):
         self.assertEqual(self.staging.purge(), 0)
         self.assertTrue((self.tmp / "imports" / fake_id).is_symlink())
         self.assertEqual(outside.read_bytes(), b"SENSITIVE-OUTSIDE")
-
-    def test_purge_accepts_explicit_now(self) -> None:
-        staged = self.staging.stage(b"fake")
-        imports = self.tmp / "imports"
-        base = 10_000.0
-        os.utime(imports / staged.opaque_id, (base, base))
-        self.assertEqual(self.staging.purge(now=base + 10), 0)
-        self.assertEqual(self.staging.purge(now=base + 3601), 1)
-        self.assertFalse(self.staging.exists(staged))
-
-    def test_invalid_ttl_rejected(self) -> None:
-        for value in (0, 3601, True, 1.5):
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    LocalImportStaging(self.tmp, ttl_seconds=value)
 
 
 if __name__ == "__main__":

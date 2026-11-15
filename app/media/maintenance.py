@@ -1,8 +1,7 @@
-"""媒体定期清理线程：到期清理 + 崩溃遗留清理 + 磁盘水位腾空间。
+"""媒体定期清理线程：只清理到期图片。
 
 * 间隔来自 ``MEDIA_CLEANUP_INTERVAL_MINUTES``（0 = 关闭；生产默认 30 分钟）；
-* 只删除**已到期**记录或（空间低于运行时阈值时）最旧的活跃、非永久图片；
-  永久图片永不自动删除；
+* 只删除**已到期**记录；永久图片永不自动删除；
 * 线程内自开 SQLite 连接，``stop`` 后最多等待当前轮结束；不记录文件名/路径。
 """
 
@@ -12,7 +11,6 @@ import threading
 
 from app.config import Paths, Settings
 from app.db import connect
-from app.media import storage
 from app.media.service import MediaService
 
 __all__ = ["MediaCleanupScheduler"]
@@ -63,12 +61,5 @@ class MediaCleanupScheduler:
                 base_url=self._settings.base_url,
             )
             service.purge_expired()
-            service.cleanup_orphans()
-            runtime = service.settings()
-            free, total = storage.disk_usage_snapshot(self._paths.media_dir)
-            ratio_target = int(float(runtime.media_min_free_ratio) * total)
-            target = max(int(runtime.media_min_free_bytes), ratio_target)
-            if free < target:
-                service.delete_to_target(target)
         finally:
             conn.close()
