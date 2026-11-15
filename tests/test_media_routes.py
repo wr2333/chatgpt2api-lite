@@ -100,8 +100,10 @@ class MediaRouteStaticTests(unittest.TestCase):
         verify_at = self.routes_source.index("verify_media_path")
         connect_at = self.routes_source.index("conn = connect(")
         self.assertLess(verify_at, connect_at)
-        # 先验签失败即返回，不进入数据库/文件路径分支
-        self.assertIn("except MediaSignatureError", self.routes_source)
+        # 带 query 时先验签失败即返回；无 query 时按随机 ID 直接读取。
+        self.assertIn("except (MediaSignatureError, ValueError)", self.routes_source)
+        self.assertIn("if request.url.query:", self.routes_source)
+        self.assertIn("require_image_id(", self.routes_source)
 
     def test_responses_are_no_store_and_nosniff(self) -> None:
         self.assertIn("no-store", self.routes_source)
@@ -118,7 +120,7 @@ class MediaRouteStaticTests(unittest.TestCase):
 
     def test_main_includes_exact_three_routers_and_static(self) -> None:
         includes = re.findall(r"include_router\((\w+)\)", self.main_source)
-        self.assertEqual(includes, ["admin_router", "api_router", "media_router"])
+        self.assertEqual(includes, ["admin_router", "api_router", "tasks_router", "media_router"])
         self.assertIn("from app.media.routes import router as media_router", self.main_source)
         self.assertEqual(self.main_source.count(".mount("), 1)
         self.assertIn('application.mount("/static", StaticFiles', self.main_source)
@@ -150,7 +152,7 @@ class MediaHttpTests(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
-        key_patcher = mock.patch.object(
+        key_patcher = mock.patch(
             "app.media.routes.key_files.load_media_signing_key",
             return_value=HTTP_KEY,
         )
@@ -209,7 +211,6 @@ class MediaHttpTests(unittest.TestCase):
             parts = urlsplit(path)
             exp = int(parts.query.split("&")[0].split("=")[1])
             bad = (
-                f"/media/images/{image_id}",
                 f"/media/images/{image_id}?exp={exp}",
                 f"/media/images/{image_id}?sig=abc",
                 f"/media/images/{image_id}?exp={exp}&sig=" + "A" * 43,
@@ -225,6 +226,13 @@ class MediaHttpTests(unittest.TestCase):
                     self.assertEqual(
                         response.headers["x-content-type-options"], "nosniff"
                     )
+
+    def test_unsigned_id_serves_active_image(self) -> None:
+        with TestClient(self.app) as client:
+            image_id = self._seed()
+            response = client.get(f"/media/images/{image_id}")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["content-type"], "image/png")
 
     def test_expired_signature_returns_404(self) -> None:
         with TestClient(self.app) as client:

@@ -884,6 +884,7 @@ class AdminImageListingTests(MediaServiceTestBase):
                     "expires_at",
                     "deleted_at",
                     "state",
+                    "tags",
                 },
             )
             self.assertNotIn(item.id, repr(item))

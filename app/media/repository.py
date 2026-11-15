@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from app.media.admin import (
@@ -83,7 +84,7 @@ WHERE id = ? AND deleted_at IS NULL
 _SELECT_PATHS = "SELECT path FROM images"
 
 # 管理面只读列表列：绝不包含 account_id/path/sha256。
-_ADMIN_LIST_COLUMNS = "id, format, bytes, created_at, expires_at, deleted_at"
+_ADMIN_LIST_COLUMNS = "id, format, bytes, created_at, expires_at, deleted_at, tags"
 _ADMIN_SELECT = f"SELECT {_ADMIN_LIST_COLUMNS} FROM images"
 _ADMIN_SUMMARY = _ADMIN_SELECT + " WHERE id = ?"
 
@@ -195,11 +196,20 @@ def _admin_row_to_item(
             "created_at",
             "expires_at",
             "deleted_at",
+            "tags",
         )}
     else:
         values = dict(
             zip(
-                ("id", "format", "bytes", "created_at", "expires_at", "deleted_at"),
+                (
+                    "id",
+                    "format",
+                    "bytes",
+                    "created_at",
+                    "expires_at",
+                    "deleted_at",
+                    "tags",
+                ),
                 tuple(row),  # type: ignore[arg-type]
             )
         )
@@ -217,15 +227,31 @@ def _admin_row_to_item(
             deleted_at=None if deleted_at is None else str(deleted_at),
             now=now,
         ),
+        tags=_parse_tags(values.get("tags")),
     )
+
+
+def _parse_tags(text: object) -> tuple[str, ...]:
+    if not isinstance(text, str) or not text:
+        return ()
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return ()
+    if not isinstance(value, list):
+        return ()
+    return tuple(item for item in value if isinstance(item, str))
 
 
 def _admin_where(
     state: ImageState | str | None,
     fmt: str | None,
     now: str,
+    created_from: str | None = None,
+    created_to: str | None = None,
+    tag: str | None = None,
 ) -> tuple[str, list[object]]:
-    """固定列名 + 参数绑定的状态/格式筛选（值只来自白名单）。"""
+    """固定列名 + 参数绑定的状态/格式/日期/标签筛选（值只来自白名单）。"""
     resolved = ImageState.ACTIVE if state is None else ImageState.parse(state)
     if resolved is ImageState.ACTIVE:
         clauses = ["deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"]
@@ -239,6 +265,17 @@ def _admin_where(
     if fmt is not None:
         clauses.append("format = ?")
         params.append(require_format(fmt))
+    if created_from is not None:
+        clauses.append("created_at >= ?")
+        params.append(created_from)
+    if created_to is not None:
+        clauses.append("created_at <= ?")
+        params.append(created_to)
+    if tag is not None:
+        clauses.append(
+            "EXISTS (SELECT 1 FROM json_each(images.tags) WHERE json_each.value = ?)"
+        )
+        params.append(tag)
     return " WHERE " + " AND ".join(clauses), params
 
 
@@ -248,8 +285,13 @@ def count_admin_images(
     state: ImageState | str | None = None,
     format: str | None = None,
     now: str,
+    created_from: str | None = None,
+    created_to: str | None = None,
+    tag: str | None = None,
 ) -> int:
-    where, params = _admin_where(state, format, now)
+    where, params = _admin_where(
+        state, format, now, created_from=created_from, created_to=created_to, tag=tag
+    )
     row = conn.execute(f"SELECT COUNT(*) FROM images{where}", params).fetchone()
     return 0 if row is None else int(row[0])
 
@@ -262,13 +304,18 @@ def list_admin_images(
     now: str,
     limit: int,
     offset: int,
+    created_from: str | None = None,
+    created_to: str | None = None,
+    tag: str | None = None,
 ) -> tuple[AdminImageListItem, ...]:
     """只读安全列表：``created_at DESC, id DESC`` 稳定序。"""
     if type(limit) is not int or limit < 1:
         raise ValueError("limit 必须是正整数")
     if type(offset) is not int or offset < 0:
         raise ValueError("offset 必须是非负整数")
-    where, params = _admin_where(state, format, now)
+    where, params = _admin_where(
+        state, format, now, created_from=created_from, created_to=created_to, tag=tag
+    )
     rows = conn.execute(
         f"{_ADMIN_SELECT}{where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
         [*params, limit, offset],

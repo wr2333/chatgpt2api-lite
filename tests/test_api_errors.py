@@ -32,6 +32,17 @@ class ErrorCodeTableTests(unittest.TestCase):
                     "queue_full",
                     "not_implemented",
                     "upstream_not_configured",
+                    "upstream_error",
+                    "upstream_timeout",
+                    "upstream_bad_request",
+                    "upstream_auth_failed",
+                    "no_available_account",
+                    "no_image_generated",
+                    "content_policy_violation",
+                    "insufficient_quota",
+                    "media_storage_full",
+                    "media_storage_failed",
+                    "task_not_found",
                     "internal_error",
                     "payload_too_large",
                 }
@@ -58,6 +69,17 @@ class ErrorCodeTableTests(unittest.TestCase):
             "queue_full": 429,
             "not_implemented": 501,
             "upstream_not_configured": 503,
+            "upstream_error": 502,
+            "upstream_timeout": 504,
+            "upstream_bad_request": 400,
+            "upstream_auth_failed": 502,
+            "no_available_account": 503,
+            "no_image_generated": 502,
+            "content_policy_violation": 400,
+            "insufficient_quota": 429,
+            "media_storage_full": 507,
+            "media_storage_failed": 500,
+            "task_not_found": 404,
             "internal_error": 500,
             "payload_too_large": 413,
         }
@@ -86,22 +108,42 @@ class ErrorCodeTableTests(unittest.TestCase):
             "model_not_found",
             "response_format_unsupported",
             "queue_full",
+            "upstream_bad_request",
+            "content_policy_violation",
+            "insufficient_quota",
+            "task_not_found",
         ):
             with self.subTest(code=code):
                 self.assertEqual(
                     errors.error_spec(code).error_type, "invalid_request_error"
                 )
-        for code in ("not_implemented", "upstream_not_configured", "internal_error"):
+        for code in (
+            "not_implemented",
+            "upstream_not_configured",
+            "upstream_error",
+            "upstream_timeout",
+            "upstream_auth_failed",
+            "no_available_account",
+            "no_image_generated",
+            "media_storage_full",
+            "media_storage_failed",
+            "internal_error",
+        ):
             with self.subTest(code=code):
                 self.assertEqual(errors.error_spec(code).error_type, "server_error")
 
-    def test_only_queue_full_carries_retry_after(self) -> None:
-        self.assertEqual(errors.RETRY_AFTER_CODES, frozenset({"queue_full"}))
+    def test_only_backpressure_codes_carry_retry_after(self) -> None:
+        self.assertEqual(
+            errors.RETRY_AFTER_CODES, frozenset({"queue_full", "insufficient_quota"})
+        )
         self.assertEqual(errors.DEFAULT_RETRY_AFTER_SECONDS, 1)
         self.assertEqual(errors.MIN_RETRY_AFTER_SECONDS, 1)
         self.assertEqual(errors.MAX_RETRY_AFTER_SECONDS, 3600)
         self.assertEqual(errors.retry_after_seconds("queue_full"), 1)
-        for code in errors.ERROR_CODES - {"queue_full"}:
+        self.assertEqual(
+            errors.retry_after_seconds("insufficient_quota", retry_after=30), 30
+        )
+        for code in errors.ERROR_CODES - {"queue_full", "insufficient_quota"}:
             with self.subTest(code=code):
                 self.assertIsNone(errors.retry_after_seconds(code))
 
@@ -132,7 +174,7 @@ class ErrorCodeTableTests(unittest.TestCase):
                     self.assertNotIn(token, text)
 
     def test_retry_after_override_is_ignored_for_other_codes(self) -> None:
-        for code in errors.ERROR_CODES - {"queue_full"}:
+        for code in errors.ERROR_CODES - {"queue_full", "insufficient_quota"}:
             with self.subTest(code=code):
                 self.assertIsNone(
                     errors.error_spec(code, retry_after=5).retry_after

@@ -1,8 +1,8 @@
 """Phase 4C/4E/5C + 账号导入入口 管理面 HTTP 接线（唯一允许的管理路由集合）。
 
 边界：
-* 只注册任务白名单中的 23 个 GET/POST 与 ``/static`` 挂载（Phase 5C 新增
-  ``/admin/images`` 图片库 5 条、账号导入入口 4 条）；
+* 只注册任务白名单中的 24 个 GET/POST 与 ``/static`` 挂载（Phase 5C 新增
+  ``/admin/images`` 图片库 5 条、账号导入入口 4 条、账号真实刷新 1 条）；
 * 每个请求在同一同步调用栈内打开 SQLite 连接、构造 ``FieldCipher`` /
   ``AdminService`` / ``ApiKeyService`` / ``AccountService``，并在 ``finally``
   关闭；不把连接、密钥或 token 放入 ``app.state``；
@@ -39,24 +39,35 @@
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
 from fastapi.templating import Jinja2Templates
 
 from app.accounts.models import (
+    AccountCandidate,
     AccountError,
     AccountNotFound,
     AccountStatus,
     AdminAccountPage,
+    DuplicateAccount,
     InvalidTransition,
     SourceType,
     ValidationError,
+    require_local_id,
 )
 from app.accounts.service import AccountService
 from app.admin.models import (
@@ -77,6 +88,11 @@ from app.api_keys.models import (
 from app.api_keys.service import ApiKeyService
 from app.config import Paths
 from app.db import connect
+from app.imports.remote import (
+    RemoteImportError,
+    fetch_cpa_candidates,
+    fetch_sub2api_candidates,
+)
 from app.imports import (
     DEFAULT_LIMITS,
     ImportCommitResult,
@@ -88,6 +104,7 @@ from app.imports import (
     ParseMode,
 )
 from app.media.admin import ImageState, require_batch_ids
+from app.logs import LOG_ENDPOINTS, LOG_ENDPOINT_FILTERS, list_calls
 from app.media.downloads import DownloadTokenService, download_content_url
 from app.media.models import (
     EXTENSIONS,
@@ -107,6 +124,25 @@ from app.runtime_settings.models import (
 )
 from app.runtime_settings.service import RuntimeSettingsService
 from app.security.aead import FieldCipher
+from app.upstream.errors import UpstreamError
+from app.upstream.admin import refresh_account
+from app.upstream.password_login import PasswordLoginError, login_with_password
+from app.remote_sources import (
+    SOURCE_CACHE,
+    SOURCE_IMPORT_JOB,
+    RemoteSourceError,
+    add_source,
+    delete_source,
+    fetch_items,
+    get_source,
+    list_sources,
+)
+from app.upstream.oauth_login import (
+    OAuthLoginError,
+    OAuthLoginSessions,
+    id_token_email,
+)
+from app.upstream.maintenance import REFRESH_JOB
 
 __all__ = [
     "PRELOGIN_COOKIE",
@@ -1143,6 +1179,325 @@ def disable_account(
     return _status_change(request, account_id, csrf, target=AccountStatus.DISABLED)
 
 
+def _selected_ids(selected: list[str]) -> tuple[str, ...]:
+    """批量操作选择集：1..100 个去重后的本地 ID（畸形固定 400）。"""
+    items = tuple(dict.fromkeys(item for item in selected if item))
+    if not 1 <= len(items) <= 100:
+        raise ValidationError("选择集必须是 1..100 个账号")
+    for item in items:
+        require_local_id(item)
+    return items
+
+
+@router.get("/admin/accounts/{account_id}/credentials")
+def account_credentials_page(request: Request, account_id: str) -> Response:
+    """凭据/代理编辑页：只显示掩码 ID、掩码邮箱与当前代理，不回显 token。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate(token)
+            except AdminSessionInvalid:
+                response = _redirect("/admin/login")
+                _clear_session(response)
+                return response
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                item = accounts.get_account_summary(account_id)
+            except ValidationError:
+                return _fixed(400, "请求无效")
+            except AccountError:
+                return _fixed(404, "未找到")
+            if item is None:
+                return _fixed(404, "未找到")
+            return _slide_session(
+                _html(
+                    request,
+                    "admin_account_edit.html",
+                    {
+                        "csrf_token": auth.csrf_token,
+                        "account": item,
+                        "status_labels": STATUS_LABELS,
+                        "source_labels": SOURCE_LABELS,
+                    },
+                ),
+                token,
+            )
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+
+
+@router.post("/admin/accounts/{account_id}/credentials")
+def update_account_credentials(
+    request: Request,
+    account_id: str,
+    access_token: str = Form(""),
+    refresh_token: str = Form(""),
+    id_token: str = Form(""),
+    email: str = Form(""),
+    password: str = Form(""),
+    proxy: str = Form(""),
+    clear_proxy: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """替换凭据/邮箱/代理；空字段表示保持原值。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                accounts.update_credentials(
+                    account_id,
+                    access_token=access_token or None,
+                    refresh_token=refresh_token or None,
+                    id_token=id_token or None,
+                    email=email or None,
+                    password=password or None,
+                    proxy=None if clear_proxy else (proxy or None),
+                )
+            except AccountNotFound:
+                return _fixed(404, "未找到")
+            except (ValidationError, DuplicateAccount):
+                return _fixed(400, "请求无效")
+            except AccountError:
+                return _fixed(500, "服务器错误")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+
+
+def _batch_status(
+    request: Request, selected: list[str], csrf: str, *, target: AccountStatus
+) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                ids = _selected_ids(selected)
+            except ValidationError:
+                return _fixed(400, "请求无效")
+            for account_id in ids:
+                try:
+                    if target is AccountStatus.ACTIVE:
+                        accounts.enable(account_id)
+                    else:
+                        accounts.disable(account_id)
+                except (AccountNotFound, ValidationError, InvalidTransition):
+                    continue
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+
+
+@router.post("/admin/accounts/batch-enable")
+def batch_enable_accounts(
+    request: Request,
+    selected: list[str] = Form([]),
+    csrf: str = Form(""),
+) -> Response:
+    return _batch_status(request, selected, csrf, target=AccountStatus.ACTIVE)
+
+
+@router.post("/admin/accounts/batch-disable")
+def batch_disable_accounts(
+    request: Request,
+    selected: list[str] = Form([]),
+    csrf: str = Form(""),
+) -> Response:
+    return _batch_status(request, selected, csrf, target=AccountStatus.DISABLED)
+
+
+@router.post("/admin/accounts/refresh")
+def start_refresh_accounts(
+    request: Request,
+    selected: list[str] = Form([]),
+    all_accounts: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """批量刷新：启动后台任务，页面轮询进度。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None:
+        return _fixed(500, "服务器错误")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                ids = (
+                    accounts.list_ids(limit=1000, only_enabled=True)
+                    if all_accounts
+                    else _selected_ids(selected)
+                )
+            except ValidationError:
+                return _fixed(400, "请求无效")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    REFRESH_JOB.start(settings.paths, settings, ids)
+    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+
+
+@router.get("/admin/accounts/refresh/progress")
+def refresh_progress(request: Request) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                admin.authenticate(token)
+            except AdminSessionInvalid:
+                return _fixed(403, "请求被拒绝")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    response = JSONResponse(REFRESH_JOB.snapshot())
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@router.post("/admin/accounts/export")
+def export_accounts(
+    request: Request,
+    selected: list[str] = Form([]),
+    all_accounts: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """导出账号（含凭据明文）为 JSON 下载；仅管理员 + CSRF。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                ids = (
+                    accounts.list_ids(limit=1000, only_enabled=True)
+                    if all_accounts
+                    else _selected_ids(selected)
+                )
+            except ValidationError:
+                return _fixed(400, "请求无效")
+            items: list[dict[str, object]] = []
+            for account_id in ids:
+                view = accounts.get_account(account_id)
+                if view is None:
+                    continue
+                try:
+                    secrets_map = accounts.read_temporary_credentials(
+                        account_id,
+                        fields=("access_token", "refresh_token", "id_token", "email"),
+                    )
+                except AccountError:
+                    continue
+                items.append(
+                    {
+                        "id": view.id,
+                        "email": secrets_map.get("email", ""),
+                        "access_token": secrets_map.get("access_token", ""),
+                        "refresh_token": secrets_map.get("refresh_token", ""),
+                        "id_token": secrets_map.get("id_token", ""),
+                        "plan_type": view.plan_type,
+                        "proxy": view.proxy,
+                        "status": view.status.value,
+                    }
+                )
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    payload = {
+        "exported_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "accounts": items,
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    response = Response(body, media_type="application/json")
+    filename = (
+        "accounts-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + ".json"
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return _slide_session(response, token)
+
+
+@router.post("/admin/accounts/{account_id}/refresh")
+def refresh_account_view(
+    request: Request,
+    account_id: str,
+    csrf: str = Form(""),
+) -> Response:
+    """真实刷新单个账号的 token/额度（会话 + CSRF + must_change）。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None:
+        return _fixed(500, "服务器错误")
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    try:
+        refresh_account(settings.paths, settings, account_id)
+    except ValidationError:
+        return _fixed(400, "请求无效")
+    except AccountNotFound:
+        return _fixed(404, "未找到")
+    except UpstreamError:
+        return _fixed(502, "刷新失败")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+
+
 @router.post("/admin/accounts/{account_id}/delete")
 def delete_account(
     request: Request,
@@ -1210,6 +1565,11 @@ def _render_images(
     *,
     state_value: str,
     format_value: str,
+    tag_value: str = "",
+    created_from: str = "",
+    created_to: str = "",
+    stats: dict[str, int] | None = None,
+    all_tags: tuple[str, ...] = (),
 ) -> Response:
     return _html(
         request,
@@ -1225,6 +1585,11 @@ def _render_images(
             "has_next": listing.has_next,
             "state_value": state_value,
             "format_value": format_value,
+            "tag_value": tag_value,
+            "created_from": created_from,
+            "created_to": created_to,
+            "stats": stats or {},
+            "all_tags": all_tags,
             "state_labels": IMAGE_STATE_LABELS,
             "format_labels": IMAGE_FORMAT_LABELS,
             "has_selectable_images": any(
@@ -1235,11 +1600,39 @@ def _render_images(
     )
 
 
+def _parse_date_bound(value: str, *, end: bool) -> str | None:
+    text = (value or "").strip()
+    if not text:
+        return None
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text) is None:
+        raise ValidationError("日期格式非法")
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        raise ValidationError("日期非法") from None
+    return text + ("T23:59:59.999999Z" if end else "T00:00:00.000000Z")
+
+
+def _parse_tag_filter(value: str) -> str | None:
+    text = (value or "").strip()
+    if not text:
+        return None
+    from app.media.admin import normalize_tag
+
+    try:
+        return normalize_tag(text)
+    except Exception:
+        raise ValidationError("标签非法") from None
+
+
 @router.get("/admin/images")
 def images_page(
     request: Request,
     state: str = "",
     format: str = "",
+    tag: str = "",
+    created_from: str = "",
+    created_to: str = "",
     page: str = "",
 ) -> Response:
     token = request.cookies.get(SESSION_COOKIE, "")
@@ -1247,6 +1640,9 @@ def images_page(
         return _redirect("/admin/login")
     state_filter: ImageState | None = None
     format_filter: str | None = None
+    tag_filter: str | None = None
+    from_bound: str | None = None
+    to_bound: str | None = None
     try:
         with _media_services(request) as (admin, media, _tokens):
             try:
@@ -1262,11 +1658,21 @@ def images_page(
                     ImageState.ACTIVE if not state else ImageState.parse(state)
                 )
                 format_filter = None if not format else format
+                tag_filter = _parse_tag_filter(tag)
+                from_bound = _parse_date_bound(created_from, end=False)
+                to_bound = _parse_date_bound(created_to, end=True)
+                if from_bound and to_bound and from_bound > to_bound:
+                    raise ValidationError("日期范围非法")
                 listing = media.list_images(
                     page=_parse_page(page),
                     state=state_filter,
                     format=format_filter,
+                    tag=tag_filter,
+                    created_from=from_bound,
+                    created_to=to_bound,
                 )
+                stats = media.stats()
+                all_tags = media.list_tags()
             except ValidationError:
                 # 非法页码固定 400，不回显任何输入
                 return _fixed(400, "请求无效")
@@ -1284,6 +1690,11 @@ def images_page(
             listing,
             state_value=state_filter.value,
             format_value="" if format_filter is None else format_filter,
+            tag_value="" if tag_filter is None else tag_filter,
+            created_from=created_from.strip(),
+            created_to=created_to.strip(),
+            stats=stats,
+            all_tags=all_tags,
         ),
         token,
     )
@@ -1487,3 +1898,929 @@ def batch_delete_images(
     except Exception:
         return _fixed(500, "服务器错误")
     return _slide_session(_redirect(IMAGES_PATH), token)
+
+@router.get("/admin/images/{image_id}/thumbnail")
+def image_thumbnail(request: Request, image_id: str) -> Response:
+    """会话授权下的缩略图预览（320px PNG，不缓存）。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _content_not_found()
+    try:
+        with _media_services(request) as (admin, media, _tokens):
+            try:
+                auth = admin.authenticate(token)
+            except AdminSessionInvalid:
+                return _content_not_found()
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                target = media.ensure_thumbnail(image_id)
+            except MediaStorageError:
+                return _content_not_found()
+    except AdminError:
+        return _content_not_found()
+    except Exception:
+        return _content_not_found()
+    return _file_response(target, "image/png")
+
+
+@router.post("/admin/images/zip")
+def download_images_zip(
+    request: Request,
+    selected: list[str] = Form([]),
+    csrf: str = Form(""),
+) -> Response:
+    """把选中的活跃图片打包为 ZIP 下载（仅管理员 + CSRF）。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _media_services(request) as (admin, media, _tokens):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                payload = media.zip_images(selected)
+            except MediaStorageError as exc:
+                return _media_error_response(exc)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    response = Response(payload, media_type="application/zip")
+    filename = "images-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + ".zip"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return _slide_session(response, token)
+
+
+@router.post("/admin/images/compress")
+def compress_images(request: Request, csrf: str = Form("")) -> Response:
+    """重新压缩 PNG 并回写 bytes/sha256（仅更小时替换）。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _media_services(request) as (admin, media, _tokens):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                media.compress_images()
+            except MediaStorageError as exc:
+                return _media_error_response(exc)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(IMAGES_PATH), token)
+
+
+@router.post("/admin/images/delete-to-target")
+def delete_images_to_target(
+    request: Request,
+    target_mb: str = Form(""),
+    confirm: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """删除最旧的非永久图片直到可用空间达到目标（需要 confirm）。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _media_services(request) as (admin, media, _tokens):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            if confirm != "delete_to_target":
+                return _fixed(400, "请求无效")
+            if not target_mb.isascii() or not target_mb.isdigit():
+                return _fixed(400, "请求无效")
+            target = int(target_mb)
+            if not 1 <= target <= 1_000_000:
+                return _fixed(400, "请求无效")
+            try:
+                media.delete_to_target(target * 1024 * 1024)
+            except MediaStorageError as exc:
+                return _media_error_response(exc)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(IMAGES_PATH), token)
+
+
+@router.post("/admin/images/{image_id}/tags")
+def update_image_tags(
+    request: Request,
+    image_id: str,
+    tag: str = Form(""),
+    action: str = Form("add"),
+    csrf: str = Form(""),
+) -> Response:
+    """给图片添加/移除一个标签（小写、1..32 位、最多 10 个）。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _media_services(request) as (admin, media, _tokens):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            from app.media.admin import normalize_tag
+
+            try:
+                clean_tag = normalize_tag(tag)
+            except MediaStorageError:
+                return _fixed(400, "请求无效")
+            try:
+                item = media.image_summary(image_id)
+            except MediaStorageError as exc:
+                return _media_error_response(exc)
+            if item is None:
+                return _fixed(404, "未找到")
+            current = list(item.tags)
+            if action == "remove":
+                tags = tuple(value for value in current if value != clean_tag)
+            elif action == "add":
+                if clean_tag not in current:
+                    current.append(clean_tag)
+                tags = tuple(current)
+            else:
+                return _fixed(400, "请求无效")
+            try:
+                media.set_tags(image_id, tags)
+            except MediaStorageError as exc:
+                return _media_error_response(exc)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(IMAGES_PATH), token)
+
+@router.get("/admin/logs")
+def logs_page(
+    request: Request,
+    status: str = "",
+    endpoint: str = "",
+    page: str = "",
+) -> Response:
+    """调用日志：只展示元数据（无 prompt/凭据），固定 50/页。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                auth = admin.authenticate(token)
+            except AdminSessionInvalid:
+                response = _redirect("/admin/login")
+                _clear_session(response)
+                return response
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    try:
+        page_number = _parse_page(page)
+    except ValidationError:
+        return _fixed(400, "请求无效")
+    if status and status not in {"success", "error"}:
+        return _fixed(400, "请求无效")
+    if endpoint and endpoint not in LOG_ENDPOINT_FILTERS:
+        return _fixed(400, "请求无效")
+    endpoint_value = LOG_ENDPOINTS.get(endpoint, "") if endpoint else ""
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None:
+        return _fixed(500, "服务器错误")
+    conn = connect(settings.paths.db_path)
+    try:
+        items, total = list_calls(
+            conn,
+            page=page_number,
+            status=status or None,
+            endpoint=endpoint_value or None,
+        )
+    finally:
+        conn.close()
+    total_pages = max(1, (total + 49) // 50)
+    return _slide_session(
+        _html(
+            request,
+            "admin_logs.html",
+            {
+                "csrf_token": auth.csrf_token,
+                "items": items,
+                "page": page_number,
+                "total": total,
+                "total_pages": total_pages,
+                "has_previous": page_number > 1,
+                "has_next": page_number < total_pages,
+                "status_value": status,
+                "endpoint_value": endpoint,
+            },
+        ),
+        token,
+    )
+
+def _login_candidate(
+    settings: object,
+    email: str,
+    password: str,
+    proxy: str,
+):
+    from app.accounts.models import AccountCandidate
+    from app.accounts.models import SourceType
+
+    result = login_with_password(
+        email,
+        password,
+        proxy=(proxy or None) or getattr(settings, "upstream_proxy", None),
+        impersonate=getattr(settings, "upstream_impersonate", "chrome110"),
+        verify_tls=bool(getattr(settings, "upstream_verify_tls", True)),
+    )
+    return AccountCandidate(
+        source_type=SourceType.OAUTH,
+        access_token=result["access_token"],
+        refresh_token=result.get("refresh_token") or None,
+        id_token=result.get("id_token") or None,
+        email=result.get("email") or email,
+        password=password,
+        proxy=proxy or None,
+    )
+
+
+def _login_error_response(exc: PasswordLoginError) -> Response:
+    if exc.code == "invalid_password":
+        return _fixed(400, "邮箱或密码错误")
+    if exc.code == "need_verification_code":
+        return _fixed(400, "账号需要邮箱验证码，无法自动登录")
+    if exc.code == "rate_limited":
+        return _fixed(429, "上游限流，请稍后重试")
+    if exc.code == "unsupported_region":
+        return _fixed(400, "当前出口地区不受支持")
+    return _fixed(502, "登录失败")
+
+
+@router.post("/admin/accounts/password-login")
+def password_login_account(
+    request: Request,
+    email: str = Form(""),
+    password: str = Form(""),
+    proxy: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """邮箱 + 密码新增账号（失败不落库、不回显密码）。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None:
+        return _fixed(500, "服务器错误")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                candidate = _login_candidate(
+                    settings, email.strip(), password, proxy.strip()
+                )
+            except PasswordLoginError as exc:
+                return _login_error_response(exc)
+            except Exception:
+                return _fixed(502, "登录失败")
+            existing = accounts.find_id_by_email(candidate.email) if candidate.email else None
+            try:
+                if existing:
+                    accounts.update_credentials(
+                        existing,
+                        access_token=candidate.access_token,
+                        refresh_token=candidate.refresh_token,
+                        id_token=candidate.id_token,
+                        email=candidate.email,
+                        password=candidate.password,
+                        proxy=candidate.proxy,
+                    )
+                else:
+                    accounts.create_accounts([candidate], actor="admin")
+            except (ValidationError, AccountError):
+                return _fixed(400, "请求无效")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+
+
+@router.post("/admin/accounts/{account_id}/password-login")
+def password_relogin_account(
+    request: Request,
+    account_id: str,
+    csrf: str = Form(""),
+) -> Response:
+    """用已保存的邮箱/密码重新登录并替换 token。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None:
+        return _fixed(500, "服务器错误")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                stored = accounts.read_temporary_credentials(
+                    account_id, fields=("email", "password")
+                )
+            except (AccountNotFound, AccountError):
+                return _fixed(404, "未找到")
+            email = str(stored.get("email") or "").strip()
+            password = str(stored.get("password") or "")
+            if not email or not password:
+                return _fixed(400, "账号未保存邮箱/密码")
+            view = accounts.get_account(account_id)
+            account_proxy = view.proxy if view is not None else ""
+            try:
+                candidate = _login_candidate(
+                    settings, email, password, account_proxy or ""
+                )
+            except PasswordLoginError as exc:
+                return _login_error_response(exc)
+            except Exception:
+                return _fixed(502, "登录失败")
+            try:
+                accounts.update_credentials(
+                    account_id,
+                    access_token=candidate.access_token,
+                    refresh_token=candidate.refresh_token,
+                    id_token=candidate.id_token,
+                    email=candidate.email,
+                )
+            except (ValidationError, AccountError):
+                return _fixed(400, "请求无效")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+
+
+@router.post("/admin/accounts/import/remote")
+def import_accounts_remote(
+    request: Request,
+    source: str = Form(""),
+    base_url: str = Form(""),
+    secret_key: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """从 CPA/Sub2API 管理端一次性拉取并导入（不持久化服务器配置）。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None:
+        return _fixed(500, "服务器错误")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                if source == "cpa":
+                    candidates = fetch_cpa_candidates(
+                        base_url, secret_key, proxy=settings.upstream_proxy
+                    )
+                elif source == "sub2api":
+                    candidates = fetch_sub2api_candidates(
+                        base_url, secret_key, proxy=settings.upstream_proxy
+                    )
+                else:
+                    return _fixed(400, "请求无效")
+            except RemoteImportError:
+                return _fixed(400, "请求无效")
+            except Exception:
+                return _fixed(502, "拉取失败")
+            if not candidates:
+                return _slide_session(_redirect(ACCOUNTS_PATH), token)
+            try:
+                bases = accounts.preview_duplicate_bases(candidates)
+                unique = [
+                    candidate
+                    for candidate, basis in zip(candidates, bases)
+                    if basis is None
+                ]
+                if unique:
+                    accounts.create_accounts(unique, actor="admin")
+            except (ValidationError, AccountError):
+                return _fixed(400, "请求无效")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+
+_OAUTH_LOGIN_SESSIONS = OAuthLoginSessions()
+
+
+def _render_browser_import(
+    request: Request,
+    auth: SessionAuth,
+    *,
+    oauth_session: dict[str, str] | None = None,
+    oauth_error: str = "",
+) -> Response:
+    return _html(
+        request,
+        "admin_import_browser.html",
+        {
+            "csrf_token": auth.csrf_token,
+            "oauth_session": oauth_session or {},
+            "oauth_error": oauth_error,
+        },
+    )
+
+
+@router.get("/admin/accounts/import/browser")
+def browser_import_page(request: Request) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                auth = admin.authenticate(token)
+            except AdminSessionInvalid:
+                response = _redirect("/admin/login")
+                _clear_session(response)
+                return response
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_render_browser_import(request, auth), token)
+
+
+@router.post("/admin/accounts/import/browser")
+def browser_import_submit(
+    request: Request,
+    mode: str = Form(""),
+    content: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    """浏览器/文本导入：Token 行、Session JSON、Codex auth、账号 JSON。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            text = str(content or "").strip()
+            if not text:
+                return _fixed(400, "请求无效")
+            if mode == "token":
+                kind = ImportKind.TXT
+                payload = text.encode("utf-8")
+            elif mode == "session":
+                kind = ImportKind.GENERIC_JSON
+                try:
+                    raw = json.loads(text)
+                except (ValueError, RecursionError):
+                    return _fixed(400, "请求无效")
+                if not isinstance(raw, dict):
+                    return _fixed(400, "请求无效")
+                access = str(raw.get("accessToken") or raw.get("access_token") or "").strip()
+                if not access:
+                    return _fixed(400, "请求无效")
+                user = raw.get("user") if isinstance(raw.get("user"), dict) else {}
+                email = str(user.get("email") or raw.get("email") or "").strip()
+                payload = json.dumps(
+                    {"access_token": access, "email": email},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+            elif mode == "codex":
+                kind = ImportKind.CODEX
+                payload = text.encode("utf-8")
+            elif mode == "account":
+                kind = ImportKind.GENERIC_JSON
+                payload = text.encode("utf-8")
+            else:
+                return _fixed(400, "请求无效")
+            paths = _paths(request)
+            staging = LocalImportStaging(paths.media_tmp_dir)
+            service = _import_service(accounts, paths, staging)
+            try:
+                staged = staging.stage(payload)
+                preview, prepared = service.prepare_staged(
+                    staged.opaque_id, kind, ParseMode.AUTO
+                )
+            except ImportFailure:
+                return _fixed(400, "请求无效")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(
+        _render_import(
+            request,
+            auth,
+            kind_value=kind.value,
+            mode_value=ParseMode.AUTO.value,
+            preview=preview,
+            staged_id=str(prepared.staged_id),
+            confirmation_token=preview.confirmation_token,
+        ),
+        token,
+    )
+
+
+@router.post("/admin/accounts/import/oauth/start")
+def oauth_login_start(
+    request: Request,
+    email_hint: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    try:
+        session = _OAUTH_LOGIN_SESSIONS.start(email_hint)
+    except Exception:
+        return _slide_session(
+            _render_browser_import(request, auth, oauth_error="生成授权链接失败"), token
+        )
+    session["email_hint"] = str(email_hint or "").strip()
+    return _slide_session(
+        _render_browser_import(request, auth, oauth_session=session), token
+    )
+
+
+@router.post("/admin/accounts/import/oauth/finish")
+def oauth_login_finish(
+    request: Request,
+    session_id: str = Form(""),
+    email_hint: str = Form(""),
+    callback: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None:
+        return _fixed(500, "服务器错误")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                tokens = _OAUTH_LOGIN_SESSIONS.finish(
+                    session_id,
+                    callback,
+                    proxy=settings.upstream_proxy,
+                    impersonate=settings.upstream_impersonate,
+                    verify_tls=settings.upstream_verify_tls,
+                )
+            except OAuthLoginError as exc:
+                return _slide_session(
+                    _render_browser_import(
+                        request,
+                        auth,
+                        oauth_error={
+                            "session_not_found": "授权会话不存在或已过期",
+                            "session_expired": "授权会话已过期，请重新开始",
+                            "state_mismatch": "回调 state 不匹配",
+                            "callback_invalid": "回调地址/授权码无效",
+                            "callback_required": "请粘贴回调地址或授权码",
+                        }.get(exc.code, "授权码兑换失败"),
+                    ),
+                    token,
+                )
+            email = id_token_email(tokens.get("id_token", "")) or str(
+                email_hint or ""
+            ).strip()
+            try:
+                candidate = AccountCandidate(
+                    source_type=SourceType.OAUTH,
+                    access_token=tokens["access_token"],
+                    refresh_token=tokens.get("refresh_token") or None,
+                    id_token=tokens.get("id_token") or None,
+                    email=email or None,
+                )
+            except Exception:
+                return _fixed(400, "请求无效")
+            existing = accounts.find_id_by_email(candidate.email) if candidate.email else None
+            try:
+                if existing:
+                    accounts.update_credentials(
+                        existing,
+                        access_token=candidate.access_token,
+                        refresh_token=candidate.refresh_token,
+                        id_token=candidate.id_token,
+                        email=candidate.email,
+                    )
+                else:
+                    accounts.create_accounts([candidate], actor="admin")
+            except (ValidationError, AccountError):
+                return _fixed(400, "请求无效")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+
+def _sources_settings(request: Request):
+    settings = getattr(request.app.state, "settings", None)
+    if settings is None:
+        raise AdminError("管理面配置不可用")
+    return settings
+
+
+def _render_sources(
+    request: Request,
+    auth: SessionAuth,
+    *,
+    selected_source: dict | None = None,
+    items: list[dict] | None = None,
+    error: str = "",
+) -> Response:
+    settings = _sources_settings(request)
+    conn = connect(settings.paths.db_path)
+    try:
+        sources = list_sources(conn)
+    finally:
+        conn.close()
+    return _html(
+        request,
+        "admin_sources.html",
+        {
+            "csrf_token": auth.csrf_token,
+            "sources": sources,
+            "selected_source": selected_source or {},
+            "items": items or [],
+            "error": error,
+        },
+    )
+
+
+@router.get("/admin/sources")
+def sources_page(request: Request) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                auth = admin.authenticate(token)
+            except AdminSessionInvalid:
+                response = _redirect("/admin/login")
+                _clear_session(response)
+                return response
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    source_id = request.query_params.get("source_id", "").strip()
+    selected = None
+    items: list[dict] = []
+    if source_id:
+        settings = _sources_settings(request)
+        conn = connect(settings.paths.db_path)
+        try:
+            selected = get_source(conn, source_id)
+        finally:
+            conn.close()
+        if selected is not None:
+            items = SOURCE_CACHE.get(source_id)
+    return _slide_session(
+        _render_sources(request, auth, selected_source=selected, items=items), token
+    )
+
+
+@router.post("/admin/sources")
+def create_source(
+    request: Request,
+    kind: str = Form(""),
+    name: str = Form(""),
+    base_url: str = Form(""),
+    secret_key: str = Form(""),
+    group_id: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    settings = _sources_settings(request)
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            conn = connect(settings.paths.db_path)
+            try:
+                add_source(
+                    conn,
+                    _open_cipher(settings.paths),
+                    kind=kind,
+                    name=name,
+                    base_url=base_url,
+                    secret_key=secret_key,
+                    group_id=group_id,
+                )
+            except RemoteSourceError:
+                return _fixed(400, "请求无效")
+            finally:
+                conn.close()
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect("/admin/sources"), token)
+
+
+@router.post("/admin/sources/{source_id}/delete")
+def delete_source_view(
+    request: Request,
+    source_id: str,
+    confirm: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    settings = _sources_settings(request)
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            if confirm != "delete":
+                return _fixed(400, "请求无效")
+            conn = connect(settings.paths.db_path)
+            try:
+                if not delete_source(conn, source_id):
+                    return _fixed(404, "未找到")
+            finally:
+                conn.close()
+            SOURCE_CACHE.clear(source_id)
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect("/admin/sources"), token)
+
+
+@router.post("/admin/sources/{source_id}/fetch")
+def fetch_source_items(
+    request: Request,
+    source_id: str,
+    csrf: str = Form(""),
+) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    settings = _sources_settings(request)
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            conn = connect(settings.paths.db_path)
+            try:
+                fetch_items(
+                    conn,
+                    _open_cipher(settings.paths),
+                    source_id,
+                    proxy=settings.upstream_proxy,
+                )
+            except RemoteSourceError:
+                return _slide_session(
+                    _redirect(f"/admin/sources?source_id={source_id}"), token
+                )
+            finally:
+                conn.close()
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(
+        _redirect(f"/admin/sources?source_id={source_id}"), token
+    )
+
+
+@router.post("/admin/sources/{source_id}/import")
+def import_source_items(
+    request: Request,
+    source_id: str,
+    selected: list[str] = Form([]),
+    csrf: str = Form(""),
+) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    settings = _sources_settings(request)
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            conn = connect(settings.paths.db_path)
+            try:
+                if get_source(conn, source_id) is None:
+                    return _fixed(404, "未找到")
+            finally:
+                conn.close()
+            SOURCE_IMPORT_JOB.start(
+                settings.paths, settings, source_id, list(selected)
+            )
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(
+        _redirect(f"/admin/sources?source_id={source_id}"), token
+    )
+
+
+@router.get("/admin/sources/progress")
+def source_import_progress(request: Request) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                admin.authenticate(token)
+            except AdminSessionInvalid:
+                return _fixed(403, "请求被拒绝")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    response = JSONResponse(SOURCE_IMPORT_JOB.snapshot())
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response

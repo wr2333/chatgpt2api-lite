@@ -15,7 +15,7 @@ FORBIDDEN_IMPORT = re.compile(
     r"^\s*(?:from|import)\s+"
     r"(fastapi|starlette|httpx|requests|urllib|urllib3|aiohttp|http|socket|ssl|"
     r"flask|litestar|werkzeug|uvicorn|curl_cffi|asyncio|threading|concurrent|"
-    r"multiprocessing|PIL|cv2|numpy)\b",
+    r"multiprocessing|cv2|numpy)\b",
     re.MULTILINE,
 )
 
@@ -57,8 +57,10 @@ class ImagesPackageBoundaryTests(unittest.TestCase):
                 "adapter.py",
                 "catalog.py",
                 "models.py",
+                "mask.py",
                 "queue.py",
                 "signing.py",
+                "tokens.py",
             },
         )
 
@@ -105,10 +107,15 @@ class ImagesPackageBoundaryTests(unittest.TestCase):
                     self.assertNotIn(marker, source.lower())
 
     def test_no_file_or_process_io(self) -> None:
+        import re as _re
+
         for name, source in _sources().items():
             with self.subTest(module=name):
-                for marker in ("open(", "pathlib", "subprocess", "os.system", "shutil"):
+                for marker in ("pathlib", "subprocess", "os.system", "shutil"):
                     self.assertNotIn(marker, source)
+                # mask.py 使用 Pillow 的内存 open；仍禁止内建 open()/路径 I/O。
+                if _re.search(r"(?<!\.)open\(", source):
+                    self.fail(f"{name} 使用了文件 open()")
 
     def test_result_objects_carry_no_b64_or_url_fields(self) -> None:
         # 结果对象只有 bytes 与可选改写提示词，不含任何编码/链接字段。

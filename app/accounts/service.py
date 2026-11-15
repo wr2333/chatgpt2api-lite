@@ -51,11 +51,15 @@ from app.accounts.models import (
     SourceType,
     ValidationError,
     canonical_quota_snapshot,
+    can_transition,
     ensure_transition,
+    mask_email,
     normalize_email,
+    normalize_proxy,
     require_local_id,
     require_secret_text,
     utc_now,
+    validate_error_code,
     validate_utc_timestamp,
 )
 from app.security.aead import AEADError, EncryptedField
@@ -230,6 +234,8 @@ class AccountService:
                     account_id=candidate.account_id,
                     jwt_sub=jwt_sub,
                     email_hash=email_hash,
+                    email_hint=mask_email(candidate.email) if candidate.email else None,
+                    proxy=candidate.proxy,
                     plan_type=candidate.plan_type,
                     quota_snapshot_json=quota_json,
                     quota_reset_at=candidate.quota_reset_at,
@@ -345,6 +351,19 @@ class AccountService:
         return local_ids
 
     # ---------------------------------------------------------------- 读取
+    def find_id_by_email(self, email: object) -> str | None:
+        """按 email 查找本地 ID（只返回 ID，不返回其它列/明文）。"""
+        digest = self._email_hash(normalize_email(email))
+        if digest is None:
+            return None
+        return repository.find_by(self._conn, "email_hash", digest)
+
+    def list_ids(self, *, limit: int = 1000, only_enabled: bool = False) -> tuple[str, ...]:
+        """只读本地账号 ID 列表（批量刷新/导出）；不读凭据、不解密。"""
+        return repository.list_account_ids(
+            self._conn, limit=limit, only_enabled=only_enabled
+        )
+
     def get_account(self, account_id: str) -> AccountView | None:
         return repository.get_account(self._conn, require_local_id(account_id))
 
@@ -428,6 +447,7 @@ class AccountService:
         id_token: str | None = None,
         email: str | None = None,
         password: str | None = None,
+        proxy: str | None = None,
         actor: str = "admin",
         ip: str | None = None,
     ) -> AccountView:
@@ -441,7 +461,8 @@ class AccountService:
             "email": email,
             "password": password,
         }
-        if all(value is None for value in raw.values()):
+        clean_proxy = normalize_proxy(proxy)
+        if all(value is None for value in raw.values()) and proxy is None:
             raise ValidationError("至少需要提供一个凭据字段")
         updates: dict[str, str | None] = {}
         for name, value in raw.items():
@@ -467,6 +488,9 @@ class AccountService:
                     if duplicate is not None and duplicate != local_id:
                         raise DuplicateAccount("email")
                     metadata["email_hash"] = new_hash
+                    metadata["email_hint"] = mask_email(updates["email"])
+                if proxy is not None:
+                    metadata["proxy"] = clean_proxy
 
                 if "access_token" in updates:
                     assert updates["access_token"] is not None
@@ -592,6 +616,8 @@ class AccountService:
             updates["last_refresh_at"] = validate_utc_timestamp(
                 provided["last_refresh_at"], "last_refresh_at"
             )
+        if "plan_type" in provided:
+            updates["plan_type"] = provided["plan_type"]
 
         now = utc_now()
         updates.setdefault("last_refresh_at", now)
@@ -628,6 +654,75 @@ class AccountService:
             status=MANUAL_REFRESH_NOT_IMPLEMENTED,
             requested_at=now,
         )
+
+    # ------------------------------------------------------------ 生成结果记录
+    def record_generation_success(self, account_id: str) -> AccountView | None:
+        """生成成功后清零连续失败计数并累加成功数（不改状态、不写审计）。"""
+        local_id = require_local_id(account_id)
+        now = utc_now()
+        with self._transaction():
+            row = repository.get_account(self._conn, local_id)
+            if row is None:
+                return None
+            repository.update_metadata(
+                self._conn,
+                account_id=local_id,
+                updates={
+                    "consecutive_failures": 0,
+                    "success_count": row.success_count + 1,
+                    "last_used_at": now,
+                    "last_error": None,
+                },
+                updated_at=now,
+            )
+            return repository.get_account(self._conn, local_id)
+
+    def record_generation_failure(
+        self,
+        account_id: str,
+        *,
+        mark_quota_exhausted: bool = False,
+        mark_error: bool = False,
+        error_code: str | None = None,
+    ) -> AccountView | None:
+        """生成失败：累加失败计数，并按需切到 ``quota_exhausted``/``error``。
+
+        状态迁移仍走既有白名单；非法迁移保持原状态（不抛错、不写审计）。
+        """
+        local_id = require_local_id(account_id)
+        now = utc_now()
+        target: AccountStatus | None = None
+        if mark_error:
+            target = AccountStatus.ERROR
+        elif mark_quota_exhausted:
+            target = AccountStatus.QUOTA_EXHAUSTED
+        with self._transaction():
+            row = repository.get_account(self._conn, local_id)
+            if row is None:
+                return None
+            failures = row.consecutive_failures + 1
+            fixed_error = validate_error_code(error_code)
+            if target is not None and target is not row.status and can_transition(row.status, target):
+                repository.update_status(
+                    self._conn,
+                    account_id=local_id,
+                    status=target,
+                    disabled=target is AccountStatus.DISABLED,
+                    updated_at=now,
+                )
+                self._audit(ACCOUNT_STATUS_CHANGE, local_id, "system", None, now)
+            repository.update_metadata(
+                self._conn,
+                account_id=local_id,
+                updates={
+                    "consecutive_failures": failures,
+                    "fail_count": row.fail_count + 1,
+                    "last_used_at": now,
+                    "last_error": fixed_error,
+                },
+                updated_at=now,
+            )
+            return repository.get_account(self._conn, local_id)
 
     # ------------------------------------------------------------ 删除
     def delete(

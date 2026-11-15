@@ -87,9 +87,9 @@ class ImagesMigrationTests(unittest.TestCase):
             rows = conn.execute(
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
         self.assertEqual(second, ())
-        self.assertEqual(state.current_version, 7)
+        self.assertEqual(state.current_version, 12)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -101,6 +101,11 @@ class ImagesMigrationTests(unittest.TestCase):
                 (5, "admin"),
                 (6, "images"),
                 (7, "image_download_tokens"),
+                (8, "account_operations"),
+                (9, "image_tags"),
+                (10, "call_logs"),
+                (11, "image_tasks"),
+                (12, "remote_sources"),
             ],
         )
 
@@ -123,6 +128,7 @@ class ImagesMigrationTests(unittest.TestCase):
                 ("created_at", "TEXT", 1),
                 ("expires_at", "TEXT", 0),
                 ("deleted_at", "TEXT", 0),
+                ("tags", "TEXT", 0),
             ],
         )
 

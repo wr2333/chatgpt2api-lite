@@ -20,6 +20,13 @@
     </div>
   </div>
 
+  <p class="muted">
+    总计 {{ stats.get("total", 0) }} 张 / {{ (stats.get("total_bytes", 0) / 1048576) | round(1) }} MiB；
+    活跃 {{ stats.get("active", 0) }}，过期 {{ stats.get("expired", 0) }}，已删除 {{ stats.get("deleted", 0) }}；
+    磁盘可用 {{ (stats.get("disk_free_bytes", 0) / 1073741824) | round(1) }} GiB /
+    {{ (stats.get("disk_total_bytes", 0) / 1073741824) | round(1) }} GiB。
+  </p>
+
   <form class="form form--inline" method="get" action="/admin/images">
     <label class="label" for="state">状态</label>
     <select class="input" id="state" name="state">
@@ -34,11 +41,35 @@
       <option value="{{ value }}"{% if value == format_value %} selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
+    <label class="label" for="tag">标签</label>
+    <select class="input" id="tag" name="tag">
+      <option value="">全部</option>
+      {% for value in all_tags %}
+      <option value="{{ value }}"{% if value == tag_value %} selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+    <label class="label" for="created_from">起始日期</label>
+    <input class="input" id="created_from" name="created_from" type="date" value="{{ created_from }}">
+    <label class="label" for="created_to">结束日期</label>
+    <input class="input" id="created_to" name="created_to" type="date" value="{{ created_to }}">
     <button class="button" type="submit">筛选</button>
   </form>
 
-  <form id="batch-delete-form" class="form" method="post" action="/admin/images/batch-delete">
+  <form id="batch-delete-form" class="form" method="post" action="/admin/images/batch-delete" data-batch-form>
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  </form>
+  <form id="batch-zip-form" class="form" method="post" action="/admin/images/zip" data-batch-form>
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  </form>
+  <form id="compress-form" class="form" method="post" action="/admin/images/compress">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  </form>
+  <form id="target-form" class="form form--inline" method="post" action="/admin/images/delete-to-target">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="confirm" value="delete_to_target">
+    <label class="label" for="target_mb">目标可用空间（MB）</label>
+    <input class="input" id="target_mb" name="target_mb" type="number" min="1" max="1000000" value="1024">
+    <button class="button button--ghost" type="submit">清理最旧图片</button>
   </form>
 
   <div class="table-wrap">
@@ -46,9 +77,11 @@
       <thead>
         <tr>
           <th>选择</th>
+          <th>缩略图</th>
           <th>图片</th>
           <th>格式</th>
           <th>字节</th>
+          <th>标签</th>
           <th>创建时间</th>
           <th>到期时间</th>
           <th>状态</th>
@@ -60,12 +93,28 @@
         <tr>
           <td>
             {% if image.state.value in ("active", "expired") %}
-            <input type="checkbox" name="selected" value="{{ image.id }}" form="batch-delete-form" aria-label="选择图片">
+            <input class="batch-select image-select" type="checkbox" value="{{ image.id }}" aria-label="选择图片">
             {% endif %}
+          </td>
+          <td>
+            {% if image.state.value == "active" %}
+            <img class="thumb" src="/admin/images/{{ image.id }}/thumbnail" alt="" loading="lazy" width="64" height="64">
+            {% else %}—{% endif %}
           </td>
           <td><code>{{ image.masked_id }}</code></td>
           <td>{{ format_labels.get(image.format, image.format) }}</td>
           <td>{{ image.bytes }}</td>
+          <td>
+            {% for tag in image.tags %}<span class="badge">{{ tag }}</span> {% endfor %}
+            {% if image.state.value in ("active", "expired") %}
+            <form class="form form--inline" method="post" action="/admin/images/{{ image.id }}/tags">
+              <input type="hidden" name="csrf" value="{{ csrf_token }}">
+              <input class="input" name="tag" type="text" maxlength="32" placeholder="标签" aria-label="标签">
+              <button class="button button--ghost" type="submit" name="action" value="add">加</button>
+              <button class="button button--ghost" type="submit" name="action" value="remove">删</button>
+            </form>
+            {% endif %}
+          </td>
           <td>{{ image.created_at }}</td>
           <td>{{ image.expires_at or "永久" }}</td>
           <td>{{ state_labels.get(image.state.value, image.state.value) }}</td>
@@ -93,7 +142,7 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="8" class="muted">暂无图片</td></tr>
+        <tr><td colspan="10" class="muted">暂无图片</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -102,16 +151,18 @@
   {% if has_selectable_images %}
   <div class="actions">
     <button class="button" type="submit" form="batch-delete-form">批量删除</button>
+    <button class="button button--ghost" type="submit" form="batch-zip-form">打包下载选中</button>
+    <button class="button button--ghost" type="submit" form="compress-form">压缩 PNG</button>
   </div>
   {% endif %}
 
   <div class="actions pager">
     <span class="muted">第 {{ page }} / {{ total_pages }} 页，共 {{ total }} 张图片</span>
     {% if has_previous %}
-    <a href="/admin/images?page={{ page - 1 }}&amp;state={{ state_value }}{% if format_value %}&amp;format={{ format_value }}{% endif %}">上一页</a>
+    <a href="/admin/images?page={{ page - 1 }}&amp;state={{ state_value }}{% if format_value %}&amp;format={{ format_value }}{% endif %}{% if tag_value %}&amp;tag={{ tag_value }}{% endif %}{% if created_from %}&amp;created_from={{ created_from }}{% endif %}{% if created_to %}&amp;created_to={{ created_to }}{% endif %}">上一页</a>
     {% endif %}
     {% if has_next %}
-    <a href="/admin/images?page={{ page + 1 }}&amp;state={{ state_value }}{% if format_value %}&amp;format={{ format_value }}{% endif %}">下一页</a>
+    <a href="/admin/images?page={{ page + 1 }}&amp;state={{ state_value }}{% if format_value %}&amp;format={{ format_value }}{% endif %}{% if tag_value %}&amp;tag={{ tag_value }}{% endif %}{% if created_from %}&amp;created_from={{ created_from }}{% endif %}{% if created_to %}&amp;created_to={{ created_to }}{% endif %}">下一页</a>
     {% endif %}
   </div>
 </section>

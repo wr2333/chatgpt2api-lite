@@ -11,7 +11,7 @@ PACKAGE_DIR = ROOT / "app" / "api"
 
 # 精确文件白名单：core 文件不得 import 框架/DB/加密/网络；routes.py 是唯一例外。
 CORE_FILENAMES = frozenset({"__init__.py", "auth.py", "errors.py", "multipart.py"})
-PACKAGE_FILENAMES = CORE_FILENAMES | {"routes.py"}
+PACKAGE_FILENAMES = CORE_FILENAMES | {"routes.py", "image_inputs.py", "tasks.py"}
 
 FORBIDDEN_IMPORT = re.compile(
     r"^\s*(?:from|import)\s+"
@@ -47,13 +47,19 @@ FORBIDDEN_TOKENS = (
 ROUTE_ALLOWED_MODULES = frozenset(
     {
         "__future__",
+        "asyncio",
+        "base64",
         "contextlib",
+        "threading",
         "json",
+        "time",
         "typing",
         "fastapi",
         "fastapi.responses",
+        "fastapi.concurrency",
         "app.api",
         "app.api.auth",
+        "app.api.image_inputs",
         "app.api.errors",
         "app.api.multipart",
         "app.api_keys.service",
@@ -61,14 +67,21 @@ ROUTE_ALLOWED_MODULES = frozenset(
         "app.db",
         "app.images",
         "app.images.catalog",
+        "app.logs",
         "app.images.models",
+        "app.images.tokens",
+        "app.media.models",
         "app.security.aead",
+        "app.upstream.errors",
+        "app.upstream.gateway",
+        "app.upstream.model_catalog",
+        "app.upstream.models",
     }
 )
 
 ROUTE_FORBIDDEN_IMPORT = re.compile(
     r"^\s*(?:from|import)\s+"
-    r"(httpx|requests|urllib|urllib3|aiohttp|socket|ssl|asyncio|threading|"
+    r"(httpx|requests|urllib|urllib3|aiohttp|socket|ssl|"
     r"concurrent|multiprocessing|subprocess)\b",
     re.MULTILINE,
 )

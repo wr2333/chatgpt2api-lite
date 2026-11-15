@@ -15,7 +15,12 @@ import base64
 import binascii
 import json
 
-__all__ = ["MAX_TOKEN_LENGTH", "extract_jwt_sub"]
+__all__ = [
+    "MAX_TOKEN_LENGTH",
+    "extract_jwt_client_id",
+    "extract_jwt_exp",
+    "extract_jwt_sub",
+]
 
 MAX_TOKEN_LENGTH = 8192
 
@@ -28,8 +33,7 @@ def _b64url_decode(segment: str) -> bytes:
     )
 
 
-def extract_jwt_sub(token: object) -> str | None:
-    """返回非空 ``sub``，任何解析异常/缺失/超长都返回 None。"""
+def _payload(token: object) -> dict | None:
     if not isinstance(token, str) or not token:
         return None
     try:
@@ -48,7 +52,13 @@ def extract_jwt_sub(token: object) -> str | None:
         payload = json.loads(raw.decode("utf-8"))
     except (binascii.Error, ValueError, UnicodeDecodeError, RecursionError):
         return None
-    if not isinstance(payload, dict):
+    return payload if isinstance(payload, dict) else None
+
+
+def extract_jwt_sub(token: object) -> str | None:
+    """返回非空 ``sub``，任何解析异常/缺失/超长都返回 None。"""
+    payload = _payload(token)
+    if payload is None:
         return None
     sub = payload.get("sub")
     if not isinstance(sub, str):
@@ -56,3 +66,26 @@ def extract_jwt_sub(token: object) -> str | None:
     if not sub.strip():
         return None
     return sub
+
+
+def extract_jwt_client_id(token: object) -> str:
+    """返回 JWT ``client_id``（用于 refresh token 兑换）；无法解析返回空串。"""
+    payload = _payload(token)
+    if payload is None:
+        return ""
+    value = payload.get("client_id")
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    return text if 0 < len(text) <= 128 else ""
+
+
+def extract_jwt_exp(token: object) -> int:
+    """返回 JWT ``exp``（Unix 秒）；无法解析/非正整数返回 0。"""
+    payload = _payload(token)
+    if payload is None:
+        return 0
+    value = payload.get("exp")
+    if type(value) is not int or value <= 0:
+        return 0
+    return value

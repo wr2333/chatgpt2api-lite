@@ -16,3 +16,103 @@
     }
   });
 })();
+
+// 批量选择：提交批量表单前把勾选的账号 ID 注入为隐藏字段。
+(function () {
+  "use strict";
+
+  var batchForms = document.querySelectorAll("form[data-batch-form]");
+  if (batchForms.length) {
+    batchForms.forEach(function (form) {
+      form.addEventListener("submit", function () {
+        var checked = Array.prototype.map.call(
+          document.querySelectorAll("input.batch-select:checked"),
+          function (input) {
+            return input.value;
+          }
+        );
+        form.querySelectorAll("input[name='selected']").forEach(function (input) {
+          input.remove();
+        });
+        checked.forEach(function (value) {
+          var input = document.createElement("input");
+          input.type = "hidden";
+          input.name = "selected";
+          input.value = value;
+          form.appendChild(input);
+        });
+      });
+    });
+  }
+
+  // 批量刷新进度轮询（只显示计数，不包含账号/凭据）。
+  var progress = document.getElementById("refresh-progress");
+  var progressUrl = progress && progress.getAttribute("data-progress-url");
+  if (progressUrl) {
+    var poll = function () {
+      fetch(progressUrl, {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" }
+      })
+        .then(function (response) {
+          if (!response.ok) {
+            throw new Error("progress");
+          }
+          return response.json();
+        })
+        .then(function (data) {
+          if (data.running) {
+            progress.textContent =
+              "刷新中 " + data.done + "/" + data.total + "（失败 " + data.failed + "）";
+            setTimeout(poll, 2000);
+          } else if (data.done > 0) {
+            progress.textContent =
+              "刷新完成 " + data.done + "/" + data.total + "（失败 " + data.failed + "）";
+          }
+        })
+        .catch(function () {});
+    };
+    poll();
+  }
+})();
+
+// 远端来源导入进度轮询（只显示计数，不含账号/密钥）。
+(function () {
+  "use strict";
+
+  var progress = document.getElementById("source-import-progress");
+  var progressUrl = progress && progress.getAttribute("data-progress-url");
+  if (!progressUrl) {
+    return;
+  }
+  var poll = function () {
+    fetch(progressUrl, {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" }
+    })
+      .then(function (response) {
+        if (!response.ok) {
+          throw new Error("progress");
+        }
+        return response.json();
+      })
+      .then(function (data) {
+        if (data.running) {
+          progress.textContent =
+            "导入中 " + data.done + "/" + data.total + "（失败 " + data.failed + "）";
+          setTimeout(poll, 2000);
+        } else if (data.done > 0) {
+          progress.textContent =
+            "导入完成：新增 " +
+            data.added +
+            "，跳过 " +
+            data.skipped +
+            "，失败 " +
+            data.failed +
+            (data.error ? "（" + data.error + "）" : "");
+        }
+      })
+      .catch(function () {});
+  };
+  poll();
+})();

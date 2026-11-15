@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import urlsplit
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -52,11 +53,14 @@ __all__ = [
     "ensure_transition",
     "is_local_id",
     "mask_local_id",
+    "mask_email",
     "normalize_email",
+    "normalize_proxy",
     "optional_secret_text",
     "require_local_id",
     "require_secret_text",
     "utc_now",
+    "validate_error_code",
     "validate_utc_timestamp",
 ]
 
@@ -247,6 +251,51 @@ def mask_local_id(value: object) -> str:
     )
 
 
+_PROXY_SCHEMES = frozenset({"http", "https", "socks4", "socks5", "socks5h"})
+_ERROR_CODE_RE = re.compile(r"\A[a-z0-9_]{1,64}\Z")
+_EMAIL_HINT_RE = re.compile(
+    r"\A[^@\s]{1,64}\*\*\*@[^@\s]{1,190}\Z"
+)
+
+
+def normalize_proxy(value: object) -> str | None:
+    """校验每账号代理 URL（http/https/socks4/socks5/socks5h）；空值返回 None。"""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValidationError("proxy 必须是字符串或 None")
+    text = value.strip()
+    if not text:
+        return None
+    if len(text.encode("utf-8")) > 512 or any(ch.isspace() for ch in text):
+        raise ValidationError("proxy 非法（长度或空白字符）")
+    parts = urlsplit(text)
+    if parts.scheme.lower() not in _PROXY_SCHEMES or not parts.hostname:
+        raise ValidationError("proxy 必须是 http/https/socks 代理 URL")
+    return text
+
+
+def mask_email(value: object) -> str:
+    """把规范 email 转成展示用掩码（保留首字符与域名）。"""
+    normalized = normalize_email(value)
+    local, _, domain = normalized.partition("@")
+    return f"{local[:1]}***@{domain}"
+
+
+def _validate_email_hint(value: object) -> str:
+    if not isinstance(value, str) or _EMAIL_HINT_RE.fullmatch(value) is None:
+        raise ValidationError("email_hint 必须是掩码邮箱")
+    return value
+
+
+def validate_error_code(value: object) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or _ERROR_CODE_RE.fullmatch(value) is None:
+        raise ValidationError("last_error 必须是固定小写错误码")
+    return value
+
+
 def normalize_email(value: object) -> str:
     """规范化 email：``trim`` + 小写；只做最小结构校验，不猜测修复。"""
     if not isinstance(value, str):
@@ -358,6 +407,7 @@ class AccountCandidate:
     plan_type: str | None = None
     quota_snapshot: Mapping[str, Any] | None = None
     quota_reset_at: str | None = None
+    proxy: str | None = None
     disabled: bool = False
 
     def __post_init__(self) -> None:
@@ -387,6 +437,7 @@ class AccountCandidate:
             "quota_reset_at",
             validate_utc_timestamp(self.quota_reset_at, "quota_reset_at"),
         )
+        object.__setattr__(self, "proxy", normalize_proxy(self.proxy))
         if type(self.disabled) is not bool:
             raise ValidationError("disabled 必须是布尔值")
 
@@ -409,6 +460,12 @@ class AccountView:
     consecutive_failures: int
     created_at: str
     updated_at: str
+    email_hint: str | None = None
+    proxy: str | None = None
+    success_count: int = 0
+    fail_count: int = 0
+    last_used_at: str | None = None
+    last_error: str | None = None
 
 
 _UNSET = object()
@@ -431,6 +488,14 @@ class AdminAccountListItem:
     last_refresh_at: str | None
     created_at: str
     has_quota_snapshot: bool
+    # 从 quota_snapshot 派生的剩余额度（-1 = 未知；None = 无快照）。
+    quota_remaining: int | None = None
+    email_hint: str | None = None
+    proxy: str | None = None
+    success_count: int = 0
+    fail_count: int = 0
+    last_used_at: str | None = None
+    last_error: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", require_local_id(self.id))
@@ -438,6 +503,23 @@ class AdminAccountListItem:
         object.__setattr__(self, "status", AccountStatus.parse(self.status))
         if type(self.has_quota_snapshot) is not bool:
             raise ValidationError("has_quota_snapshot 必须是布尔值")
+        if self.quota_remaining is not None and (
+            type(self.quota_remaining) is not int or self.quota_remaining < -1
+        ):
+            raise ValidationError("quota_remaining 必须是非负整数、-1 或 None")
+        if self.email_hint is not None:
+            _validate_email_hint(self.email_hint)
+        object.__setattr__(self, "proxy", normalize_proxy(self.proxy))
+        for name in ("success_count", "fail_count"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValidationError(f"{name} 必须是非负整数")
+        for name in ("last_used_at", "last_error"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise ValidationError(f"{name} 必须是字符串或 None")
+        validate_error_code(self.last_error)
+        validate_utc_timestamp(self.last_used_at, "last_used_at")
         for name in ("plan_type", "quota_reset_at", "last_refresh_at"):
             value = getattr(self, name)
             if value is not None and not isinstance(value, str):
@@ -448,6 +530,20 @@ class AdminAccountListItem:
     @property
     def masked_id(self) -> str:
         return mask_local_id(self.id)
+
+    @property
+    def proxy_display(self) -> str:
+        """代理展示值：去掉 URL 内的用户名/密码，只保留 scheme://host:port。"""
+        if not self.proxy:
+            return ""
+        parts = urlsplit(self.proxy)
+        host = parts.hostname or ""
+        if not host:
+            return ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = f":{parts.port}" if parts.port is not None else ""
+        return f"{parts.scheme}://{host}{port}"
 
     def __repr__(self) -> str:  # 只保留掩码与状态，避免完整 ID 进入日志/调试输出
         return (
@@ -494,7 +590,7 @@ class AdminAccountPage:
 
 @dataclass(frozen=True, slots=True)
 class RefreshMetadata:
-    """上游刷新结果（Phase 1 只本地应用，不发起网络请求）。
+    """上游刷新结果（本地应用，不发起网络请求）。
 
     未提供的字段用 ``_UNSET`` 区分「保持原值」；显式 ``None`` 表示清空/未知。
     """
@@ -503,6 +599,7 @@ class RefreshMetadata:
     quota_reset_at: Any = _UNSET
     consecutive_failures: Any = _UNSET
     last_refresh_at: Any = _UNSET
+    plan_type: Any = _UNSET
 
     def __post_init__(self) -> None:
         if self.provided() == {}:
@@ -517,6 +614,8 @@ class RefreshMetadata:
                 raise ValidationError("consecutive_failures 必须是非负整数")
         if "last_refresh_at" in self.provided():
             validate_utc_timestamp(self.last_refresh_at, "last_refresh_at")
+        if "plan_type" in self.provided():
+            _optional_label(self.plan_type, "plan_type", MAX_PLAN_TYPE_LENGTH)
 
     def provided(self) -> dict[str, Any]:
         names = (
@@ -524,6 +623,7 @@ class RefreshMetadata:
             "quota_reset_at",
             "consecutive_failures",
             "last_refresh_at",
+            "plan_type",
         )
         return {name: getattr(self, name) for name in names if getattr(self, name) is not _UNSET}
 

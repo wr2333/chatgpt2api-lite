@@ -67,10 +67,10 @@ class ApiKeysMigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
             tables = _table_names(conn)
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7))
-        self.assertEqual(state.current_version, 7)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+        self.assertEqual(state.current_version, 12)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -82,6 +82,11 @@ class ApiKeysMigrationTests(unittest.TestCase):
                 (5, "admin"),
                 (6, "images"),
                 (7, "image_download_tokens"),
+                (8, "account_operations"),
+                (9, "image_tags"),
+                (10, "call_logs"),
+                (11, "image_tasks"),
+                (12, "remote_sources"),
             ],
         )
         self.assertIn(PHASE4_TABLE, tables)
@@ -249,7 +254,7 @@ class ApiKeysMigrationTests(unittest.TestCase):
         before = [tuple(row) for row in conn.execute("SELECT * FROM audit_log ORDER BY id")]
         self.assertEqual(len(before), 2)
 
-        self.assertEqual(migrate.run_migrations(conn), (4, 5, 6, 7))
+        self.assertEqual(migrate.run_migrations(conn), (4, 5, 6, 7, 8, 9, 10, 11, 12))
         after = [tuple(row) for row in conn.execute("SELECT * FROM audit_log ORDER BY id")]
         self.assertEqual(after, before)
         # 旧账号行不受 audit_log 表重建影响
@@ -322,7 +327,7 @@ class ApiKeysMigrationTests(unittest.TestCase):
             ).fetchone()[0],
             3,
         )
-        self.assertEqual(migrate.run_migrations(conn), (4, 5, 6, 7))
+        self.assertEqual(migrate.run_migrations(conn), (4, 5, 6, 7, 8, 9, 10, 11, 12))
         conn.execute(
             "INSERT INTO audit_log (actor, action, target_ref) "
             "VALUES ('admin', 'api_key.create', ?)",

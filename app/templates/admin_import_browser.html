@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}浏览器导入{% endblock %}
+{% block nav %}
+<nav class="topbar__nav">
+  <a href="/admin/settings">设置</a>
+  <a href="/admin/accounts">账号</a>
+  <a href="/admin/accounts/import">上传导入</a>
+</nav>
+{% endblock %}
+{% block content %}
+<section class="card" data-focus-first>
+  <div class="section-head">
+    <h1 class="subheading">浏览器 / 文本导入</h1>
+    <div class="actions">
+      <a href="/admin/accounts">返回账号</a>
+      <a href="/admin/accounts/import">文件上传</a>
+    </div>
+  </div>
+
+  {% if oauth_error %}
+  <p class="muted">{{ oauth_error }}</p>
+  {% endif %}
+
+  <h2 class="subheading">Access Token（每行一个）</h2>
+  <form method="post" action="/admin/accounts/import/browser">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="mode" value="token">
+    <textarea class="input" name="content" rows="5" spellcheck="false" placeholder="eyJhbGciOi..."></textarea>
+    <div class="actions"><button class="button" type="submit">预览并导入</button></div>
+  </form>
+
+  <h2 class="subheading">Session JSON</h2>
+  <p class="muted">粘贴 <code>https://chatgpt.com/api/auth/session</code> 的完整 JSON（读取 accessToken）。</p>
+  <form method="post" action="/admin/accounts/import/browser">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="mode" value="session">
+    <textarea class="input" name="content" rows="5" spellcheck="false" placeholder='{"accessToken":"...","user":{"email":"..."}}'></textarea>
+    <div class="actions"><button class="button" type="submit">预览并导入</button></div>
+  </form>
+
+  <h2 class="subheading">Codex auth.json</h2>
+  <form method="post" action="/admin/accounts/import/browser">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="mode" value="codex">
+    <textarea class="input" name="content" rows="5" spellcheck="false" placeholder='{"OPENAI_API_KEY":"...","tokens":{...}}'></textarea>
+    <div class="actions"><button class="button" type="submit">预览并导入</button></div>
+  </form>
+
+  <h2 class="subheading">账号 JSON</h2>
+  <form method="post" action="/admin/accounts/import/browser">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="mode" value="account">
+    <textarea class="input" name="content" rows="5" spellcheck="false" placeholder='{"access_token":"...","refresh_token":"..."}'></textarea>
+    <div class="actions"><button class="button" type="submit">预览并导入</button></div>
+  </form>
+
+  <h2 class="subheading">OAuth 授权登录</h2>
+  {% if oauth_session %}
+  <p><a href="{{ oauth_session.authorize_url }}" target="_blank" rel="noopener noreferrer">打开 ChatGPT 授权页面</a>（{{ oauth_session.expires_in }} 秒内有效）</p>
+  <form method="post" action="/admin/accounts/import/oauth/finish">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="session_id" value="{{ oauth_session.session_id }}">
+    <input type="hidden" name="email_hint" value="{{ oauth_session.email_hint }}">
+    <label class="label" for="callback">回调地址或授权码</label>
+    <textarea class="input" id="callback" name="callback" rows="3" spellcheck="false" placeholder="https://platform.openai.com/auth/callback?code=...&state=..."></textarea>
+    <div class="actions"><button class="button" type="submit">兑换并导入</button></div>
+  </form>
+  {% else %}
+  <form method="post" action="/admin/accounts/import/oauth/start">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label class="label" for="oauth_email">邮箱提示（可选）</label>
+    <input class="input" id="oauth_email" name="email_hint" type="email" autocomplete="off">
+    <div class="actions"><button class="button" type="submit">生成授权链接</button></div>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

@@ -26,6 +26,11 @@ IMPORT_ROUTES = {
     ("post", "/admin/accounts/import"),
     ("post", "/admin/accounts/import/confirm"),
     ("post", "/admin/accounts/import/cancel"),
+    ("post", "/admin/accounts/import/remote"),
+    ("get", "/admin/accounts/import/browser"),
+    ("post", "/admin/accounts/import/browser"),
+    ("post", "/admin/accounts/import/oauth/start"),
+    ("post", "/admin/accounts/import/oauth/finish"),
 }
 ROUTE_DECORATOR_RE = re.compile(r'^@router\.(get|post)\("([^"]+)"\)$', re.MULTILINE)
 
@@ -53,10 +58,12 @@ class ImportRouteStaticTests(unittest.TestCase):
             (method, path) for method, path in actual if path.startswith("/admin/accounts/import")
         }
         self.assertEqual(import_routes, IMPORT_ROUTES)
-        self.assertEqual(len(actual), 23)
+        self.assertEqual(len(actual), 50)
         # 不新增 GET 预览路由，也不接受任意 /import/ 后缀。
         for method, path in actual:
-            if path.startswith("/admin/accounts/import"):
+            if path.startswith("/admin/accounts/import") or path.startswith(
+                "/admin/sources"
+            ):
                 continue
             self.assertNotIn("/import", path)
         self.assertNotIn("/import/{", self.source)

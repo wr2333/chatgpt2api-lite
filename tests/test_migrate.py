@@ -36,10 +36,10 @@ class MigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
 
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7))
-        self.assertEqual(state.current_version, 7)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+        self.assertEqual(state.current_version, 12)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -51,6 +51,11 @@ class MigrationTests(unittest.TestCase):
                 (5, "admin"),
                 (6, "images"),
                 (7, "image_download_tokens"),
+                (8, "account_operations"),
+                (9, "image_tags"),
+                (10, "call_logs"),
+                (11, "image_tasks"),
+                (12, "remote_sources"),
             ],
         )
 
@@ -140,8 +145,8 @@ class MigrationTests(unittest.TestCase):
             migrate.run_migrations(conn)
         with db.open_db(self.db_path, read_only=True) as conn:
             state = migrate.state(conn, read_only=True)
-            self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7))
-            self.assertEqual(state.current_version, 7)
+            self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+            self.assertEqual(state.current_version, 12)
             self.assertTrue(state.up_to_date)
 
     def test_read_only_applied_versions_on_empty_db_raises_without_creating(self) -> None:

@@ -50,8 +50,35 @@ EXPECTED_ROUTES = {
     ("post", "/admin/accounts/import/cancel"),
     ("post", "/admin/accounts/{account_id}/enable"),
     ("post", "/admin/accounts/{account_id}/disable"),
+    ("post", "/admin/accounts/{account_id}/refresh"),
+    ("get", "/admin/accounts/{account_id}/credentials"),
+    ("post", "/admin/accounts/{account_id}/credentials"),
+    ("post", "/admin/accounts/batch-enable"),
+    ("post", "/admin/accounts/batch-disable"),
+    ("post", "/admin/accounts/refresh"),
+    ("get", "/admin/accounts/refresh/progress"),
+    ("post", "/admin/accounts/export"),
     ("post", "/admin/accounts/{account_id}/delete"),
     ("get", "/admin/images"),
+    ("get", "/admin/images/{image_id}/thumbnail"),
+    ("post", "/admin/images/zip"),
+    ("post", "/admin/images/compress"),
+    ("post", "/admin/images/delete-to-target"),
+    ("post", "/admin/images/{image_id}/tags"),
+    ("get", "/admin/logs"),
+    ("post", "/admin/accounts/password-login"),
+    ("post", "/admin/accounts/{account_id}/password-login"),
+    ("post", "/admin/accounts/import/remote"),
+    ("get", "/admin/accounts/import/browser"),
+    ("post", "/admin/accounts/import/browser"),
+    ("post", "/admin/accounts/import/oauth/start"),
+    ("post", "/admin/accounts/import/oauth/finish"),
+    ("get", "/admin/sources"),
+    ("post", "/admin/sources"),
+    ("post", "/admin/sources/{source_id}/delete"),
+    ("post", "/admin/sources/{source_id}/fetch"),
+    ("post", "/admin/sources/{source_id}/import"),
+    ("get", "/admin/sources/progress"),
     ("get", "/admin/images/{image_id}/content"),
     ("post", "/admin/images/{image_id}/download"),
     ("post", "/admin/images/{image_id}/delete"),
@@ -176,10 +203,11 @@ class AdminRouteStaticTests(unittest.TestCase):
     def test_main_only_mounts_static_and_admin_router(self) -> None:
         source = MAIN_SOURCE.read_text(encoding="utf-8")
         self.assertIn("from app.admin.routes import router as admin_router", source)
-        # Phase 4D/5B：main 只 include 管理面、对外 API 与媒体读取三个 router。
-        self.assertEqual(source.count("include_router("), 3)
+        # main 只 include 管理面、对外 API、异步任务与媒体读取四个 router。
+        self.assertEqual(source.count("include_router("), 4)
         self.assertIn("application.include_router(admin_router)", source)
         self.assertIn("application.include_router(api_router)", source)
+        self.assertIn("application.include_router(tasks_router)", source)
         self.assertIn("application.include_router(media_router)", source)
         self.assertIn('application.mount("/static", StaticFiles(', source)
         self.assertEqual(source.count(".mount("), 1)
@@ -197,6 +225,9 @@ class AdminRouteStaticTests(unittest.TestCase):
         for path in files:
             source = path.read_text(encoding="utf-8")
             for forbidden in FORBIDDEN_IN_UI:
+                if forbidden == "/chat" and path.name == "admin_import_browser.html":
+                    # 该页仅提示 chatgpt.com 的 session 地址，不注册本项目 /chat 路由。
+                    continue
                 with self.subTest(file=path.name, forbidden=forbidden):
                     self.assertNotIn(forbidden, source)
 
@@ -249,7 +280,7 @@ class AdminRouteStaticTests(unittest.TestCase):
         # 强制改密的三个跳转（设置页/创建/吊销）也按认证成功滑动。
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         self.assertEqual(
-            source.count('_slide_session(_redirect("/admin/password"), token)'), 16
+            source.count('_slide_session(_redirect("/admin/password"), token)'), 40
         )
 
     def test_sliding_never_replaces_clearing_or_error_responses(self) -> None:
@@ -349,7 +380,6 @@ class AdminRouteStaticTests(unittest.TestCase):
             "access_token",
             "refresh_token",
             "id_token",
-            "password",
             "|safe",
             "<script",
             "onclick=",
@@ -361,6 +391,9 @@ class AdminRouteStaticTests(unittest.TestCase):
                     self.assertNotIn(item, source)
             self.assertIn('name="csrf"', source)
             self.assertIn("masked_id", source)
+        # 密码输入框不得预填任何值（只允许空输入）
+        self.assertNotIn('name="password" value=', listing)
+        self.assertNotIn('name="secret_key" value=', listing)
         # 表单 action 可以使用本地 ID 执行已批准操作，但页面只展示掩码
         self.assertIn("/admin/accounts/{{ account.id }}/enable", listing)
         self.assertIn("/admin/accounts/{{ account.id }}/disable", listing)
@@ -455,15 +488,15 @@ class AdminRouteStaticTests(unittest.TestCase):
             for _method, path in EXPECTED_ROUTES
             if path.startswith("/admin/accounts/{account_id}/")
         }
-        self.assertEqual(suffixes, {"enable", "disable", "delete"})
+        self.assertEqual(suffixes, {"enable", "disable", "refresh", "credentials", "password-login", "delete"})
         listing = (TEMPLATES / "admin_accounts.html").read_text(encoding="utf-8")
         confirm = (TEMPLATES / "admin_account_delete.html").read_text(encoding="utf-8")
         used = set(
             re.findall(
-                r"/admin/accounts/\{\{ account\.id \}\}/([a-z]+)", listing + confirm
+                r"/admin/accounts/\{\{ account\.id \}\}/([a-z-]+)", listing + confirm
             )
         )
-        self.assertEqual(used, {"enable", "disable", "delete"})
+        self.assertEqual(used, {"enable", "disable", "refresh", "credentials", "password-login", "delete"})
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         for forbidden in ("unexpected", "restore", "/{account_id}/{action}"):
             self.assertNotIn(forbidden, source + listing + confirm)
@@ -491,12 +524,14 @@ class AdminRouteStaticTests(unittest.TestCase):
             "localStorage",
             "sessionStorage",
             "document.cookie",
-            "fetch(",
             "XMLHttpRequest",
             "csrf",
             "token",
         ):
             self.assertNotIn(forbidden, source)
+        # 只允许同源进度轮询：URL 来自服务端渲染的 data 属性。
+        self.assertIn('fetch(progressUrl', source)
+        self.assertIn('credentials: "same-origin"', source)
 
     def test_package_data_includes_templates_and_static(self) -> None:
         source = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -532,9 +567,14 @@ class AdminImageStaticTests(unittest.TestCase):
                 ("post", "/admin/images/{image_id}/download"),
                 ("post", "/admin/images/{image_id}/delete"),
                 ("post", "/admin/images/batch-delete"),
+            ("get", "/admin/images/{image_id}/thumbnail"),
+            ("post", "/admin/images/zip"),
+            ("post", "/admin/images/compress"),
+            ("post", "/admin/images/delete-to-target"),
+            ("post", "/admin/images/{image_id}/tags"),
             },
         )
-        self.assertEqual(len(EXPECTED_ROUTES), 23)
+        self.assertEqual(len(EXPECTED_ROUTES), 50)
         self.assertIn('IMAGES_PATH = "/admin/images"', self.source)
 
     def test_content_route_accepts_only_one_fixed_query(self) -> None:
@@ -670,12 +710,12 @@ class AdminImageStaticTests(unittest.TestCase):
 
         # deleted：既不进 active 也不进 expired 分支，因此无任何操作
         self.assertEqual(self.listing.count('{% elif image.state.value'), 1)
-        self.assertNotIn('"deleted"', self.listing)
+        self.assertNotIn('image.state.value == "deleted"', self.listing)
 
     def test_listing_checkbox_is_state_gated(self) -> None:
         """只给 active/expired 渲染批量勾选框；deleted 行不可选中。"""
         # 模板中仅一处可见勾选框，且只包在 active/expired 条件里
-        self.assertEqual(self.listing.count('name="selected"'), 1)
+        self.assertEqual(self.listing.count('batch-select image-select'), 1)
         self.assertEqual(self.listing.count('type="checkbox"'), 1)
         self.assertIn(
             '{% if image.state.value in ("active", "expired") %}', self.listing
@@ -685,17 +725,17 @@ class AdminImageStaticTests(unittest.TestCase):
         )
         select_end = self.listing.index("{% endif %}", select_start)
         select_block = self.listing[select_start:select_end]
-        self.assertIn('form="batch-delete-form"', select_block)
+        self.assertIn('class="batch-select image-select"', select_block)
         self.assertIn('value="{{ image.id }}"', select_block)
         # 该条件块必须位于行内（先于操作列），且不是 deleted 的反向判断
         self.assertLess(
             select_start, self.listing.index('{% if image.state.value == "active" %}')
         )
         self.assertNotIn('"deleted"', select_block)
-        # batch 表单本身仍合法：固定 action + csrf，勾选框以 form 属性归属
+        # batch 表单本身仍合法：固定 action + csrf；勾选值由静态 JS 注入。
         self.assertIn('id="batch-delete-form"', self.listing)
         self.assertIn('action="/admin/images/batch-delete"', self.listing)
-        self.assertIn('form="batch-delete-form"', self.listing)
+        self.assertIn('data-batch-form', self.listing)
         self.assertEqual(self.batch.count('name="selected"'), 1)
 
     def test_batch_submit_button_is_gated_by_has_selectable_images(self) -> None:
@@ -855,7 +895,10 @@ class AdminTemplateRenderTests(unittest.TestCase):
         self.assertNotIn("下一页", html)
         self.assertNotIn("&lt;", html)
         for match in re.finditer("a" * 32, html):
-            self.assertTrue(html[: match.start()].endswith("/admin/accounts/"))
+            prefix = html[: match.start()]
+            self.assertTrue(
+                prefix.endswith("/admin/accounts/") or prefix.endswith('value="')
+            )
         # 空列表分支
         empty = self._render(
             "admin_accounts.html",
@@ -913,7 +956,10 @@ class AdminTemplateRenderTests(unittest.TestCase):
         self.assertIn('name="csrf"', html)
         self.assertIn("/admin/accounts/" + "a" * 32 + "/delete", html)
         for match in re.finditer("a" * 32, html):
-            self.assertTrue(html[: match.start()].endswith("/admin/accounts/"))
+            prefix = html[: match.start()]
+            self.assertTrue(
+                prefix.endswith("/admin/accounts/") or prefix.endswith('value="')
+            )
 
     def test_settings_template_renders_runtime_inputs(self) -> None:
         from app.runtime_settings.models import (
@@ -991,6 +1037,11 @@ class AdminTemplateRenderTests(unittest.TestCase):
             has_next=False,
             state_value="",
             format_value="",
+            tag_value="",
+            created_from="",
+            created_to="",
+            stats={},
+            all_tags=(),
             state_labels={
                 "active": "可用",
                 "expired": "已过期",
@@ -1006,7 +1057,8 @@ class AdminTemplateRenderTests(unittest.TestCase):
         self.assertIn('name="csrf"', html)
         self.assertEqual(html.count('type="checkbox"'), 2)
         # 2 个勾选框 + 1 个批量删除按钮都通过 form 属性归属 batch 表单
-        self.assertEqual(html.count('form="batch-delete-form"'), 3)
+        self.assertEqual(html.count('form="batch-delete-form"'), 1)
+        self.assertEqual(html.count('batch-select image-select'), 2)
         self.assertIn('type="submit" form="batch-delete-form"', html)
 
         rows = {}
@@ -1077,6 +1129,11 @@ class AdminTemplateRenderTests(unittest.TestCase):
             has_next=False,
             state_value="",
             format_value="",
+            tag_value="",
+            created_from="",
+            created_to="",
+            stats={},
+            all_tags=(),
             state_labels={
                 "active": "可用",
                 "expired": "已过期",
@@ -1213,9 +1270,9 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertNotIn(token, response.text)
 
     def _assert_no_session_cookie(self, response) -> None:
-        self.assertEqual(
-            self._session_cookie_headers(response), [], msg=str(response.headers)
-        )
+        # 只允许“清除”会话 cookie（Max-Age=0），绝不允许重发滑动 cookie。
+        for header in self._session_cookie_headers(response):
+            self.assertIn("Max-Age=0", header, msg=str(response.headers))
 
     def test_sliding_session_cookie_on_authenticated_paths(self) -> None:
         # 未认证请求：跳转登录页，不重发会话 cookie。
@@ -1250,7 +1307,9 @@ class AdminHttpFlowTests(unittest.TestCase):
             },
         )
         self.assertEqual(changed.status_code, 303)
-        self._assert_no_session_cookie(changed)
+        cleared = self._session_cookie_headers(changed)
+        self.assertEqual(len(cleared), 1)
+        self.assertIn("Max-Age=0", cleared[0])
         self.assertIsNone(self.client.cookies.get(SESSION_COOKIE))
 
         # 重新登录后设置页 GET：重发。
@@ -1634,9 +1693,10 @@ class AdminHttpFlowTests(unittest.TestCase):
         occurrences = [match.start() for match in re.finditer(local_id, text)]
         self.assertTrue(occurrences, msg="表单 action 应包含本地 ID 以执行已批准操作")
         for index in occurrences:
+            prefix = text[:index]
             self.assertTrue(
-                text[:index].endswith("/admin/accounts/"),
-                msg="完整本地 ID 只允许出现在 action 路径中",
+                prefix.endswith("/admin/accounts/") or prefix.endswith('value="'),
+                msg="完整本地 ID 只允许出现在 action 路径或复选框值中",
             )
 
     def test_accounts_page_requires_authentication(self) -> None:
@@ -2201,7 +2261,7 @@ class AdminImageHttpTests(unittest.TestCase):
             f"/admin/images/{image_id}/delete", data={"csrf": csrf}
         )
         self.assertEqual(first.status_code, 200)
-        self.assertIn("111111", first.text)
+        self.assertIn("444444", first.text)
         self.assertIn("删除后不可恢复", first.text)
         self.assertTrue(self._file(image_id).is_file())
         self.assertIsNone(self._deleted_at(image_id))
@@ -2223,7 +2283,7 @@ class AdminImageHttpTests(unittest.TestCase):
         self._seed(first_id)
         self._seed(second_id)
         csrf = self._sign_in()
-        payload = [("csrf", csrf), ("selected", first_id), ("selected", second_id)]
+        payload = {"csrf": csrf, "selected": [first_id, second_id]}
         preview = self.client.post("/admin/images/batch-delete", data=payload)
         self.assertEqual(preview.status_code, 200)
         self.assertIn("555555...555555", preview.text)
@@ -2233,7 +2293,7 @@ class AdminImageHttpTests(unittest.TestCase):
         self.assertTrue(self._file(second_id).is_file())
         confirmed = self.client.post(
             "/admin/images/batch-delete",
-            data=[*payload, ("confirm", "delete")],
+            data={**payload, "confirm": "delete"},
         )
         self.assertEqual(confirmed.status_code, 303)
         self.assertFalse(self._file(first_id).exists())
@@ -2245,23 +2305,18 @@ class AdminImageHttpTests(unittest.TestCase):
         self._seed(third_id)
         missing = self.client.post(
             "/admin/images/batch-delete",
-            data=[
-                ("csrf", csrf),
-                ("selected", third_id),
-                ("selected", "f" * 32),
-                ("confirm", "delete"),
-            ],
+            data={
+                "csrf": csrf,
+                "selected": [third_id, "f" * 32],
+                "confirm": "delete",
+            },
         )
         self.assertEqual(missing.status_code, 404)
         self.assertTrue(self._file(third_id).is_file())
         self.assertIsNone(self._deleted_at(third_id))
         malformed = self.client.post(
             "/admin/images/batch-delete",
-            data=[
-                ("csrf", csrf),
-                ("selected", "bad"),
-                ("confirm", "delete"),
-            ],
+            data={"csrf": csrf, "selected": ["bad"], "confirm": "delete"},
         )
         self.assertEqual(malformed.status_code, 400)
 

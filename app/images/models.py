@@ -185,10 +185,9 @@ def validate_n(value: object) -> int:
 
 
 def validate_stream(value: object) -> bool:
+    """``stream`` 只接受真正的 bool；true 表示 SSE 流式返回。"""
     if type(value) is not bool:
         raise ImageContractError(INVALID_REQUEST)
-    if value:
-        raise ImageContractError(STREAM_UNSUPPORTED)
     return value
 
 
@@ -276,6 +275,7 @@ class EditRequest:
     mask: ImageInput | None = field(default=None, repr=False)
     n: int = 1
     size: str | None = None
+    quality: str | None = None
     response_format: str | None = None
     stream: bool = False
 
@@ -286,6 +286,7 @@ class EditRequest:
         object.__setattr__(self, "stream", validate_stream(self.stream))
         object.__setattr__(self, "response_format", validate_response_format(self.response_format))
         object.__setattr__(self, "size", validate_size(self.size))
+        object.__setattr__(self, "quality", validate_quality(self.quality))
         object.__setattr__(self, "images", _validate_images(self.images))
         object.__setattr__(self, "mask", _validate_mask(self.mask))
 
@@ -344,6 +345,7 @@ def build_edit_request(
     mask: object = None,
     n: object = 1,
     size: object = None,
+    quality: object = None,
     response_format: object = None,
     stream: object = False,
 ) -> EditRequest:
@@ -354,6 +356,7 @@ def build_edit_request(
         mask=mask,  # type: ignore[arg-type]
         n=n,  # type: ignore[arg-type]
         size=size,  # type: ignore[arg-type]
+        quality=quality,  # type: ignore[arg-type]
         response_format=response_format,  # type: ignore[arg-type]
         stream=stream,  # type: ignore[arg-type]
     )

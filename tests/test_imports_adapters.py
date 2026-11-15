@@ -20,7 +20,7 @@ from app.imports.adapters import parse_import
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "app" / "imports"
 FORBIDDEN_IMPORT = re.compile(
     r"^\s*(?:from|import)\s+"
-    r"(fastapi|starlette|httpx|requests|urllib|urllib3|aiohttp|http|socket|ssl|"
+    r"(fastapi|starlette|httpx|requests|urllib(?!\.parse)|urllib3|aiohttp|http|socket|ssl|"
     r"flask|litestar|werkzeug|uvicorn)\b",
     re.MULTILINE,
 )
@@ -635,6 +635,7 @@ class PackageBoundaryTests(unittest.TestCase):
                 "adapters.py",
                 "staging.py",
                 "service.py",
+                "remote.py",
             },
         )
         for name, source in sources.items():

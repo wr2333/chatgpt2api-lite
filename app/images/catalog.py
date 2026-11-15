@@ -34,6 +34,7 @@ from app.images.models import (
     validate_model_id,
     validate_n,
     validate_prompt,
+    validate_quality,
     validate_response_format,
     validate_size,
     # 与 GenerationRequest/EditRequest 共用同一套 images/mask 规则（含
@@ -61,6 +62,8 @@ class ModelEntry:
     default_response_format: str
     max_n: int = 1
     supports_edit: bool = False
+    # 上游按自然语言提示解释尺寸：允许任意 ``WxH``（仍受 validate_size 限长）。
+    allow_any_size: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", validate_model_id(self.id))
@@ -78,13 +81,17 @@ class ModelEntry:
         object.__setattr__(self, "max_n", validate_n(self.max_n))
         if type(self.supports_edit) is not bool:
             raise ImageContractError(INVALID_REQUEST)
+        if type(self.allow_any_size) is not bool:
+            raise ImageContractError(INVALID_REQUEST)
         default_format = validate_response_format(self.default_response_format)
         if default_format is None:
             raise ImageContractError(RESPONSE_FORMAT_UNSUPPORTED)
         object.__setattr__(self, "default_response_format", default_format)
 
     def allows_size(self, size: str | None) -> bool:
-        return size is None or size in self.allowed_sizes
+        if size is None or self.allow_any_size:
+            return True
+        return size in self.allowed_sizes
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +103,8 @@ class ResolvedGeneration:
     n: int
     size: str | None
     response_format: str
+    quality: str | None = None
+    stream: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.entry, ModelEntry):
@@ -108,6 +117,9 @@ class ResolvedGeneration:
         if not self.entry.allows_size(size):
             raise ImageContractError(SIZE_UNSUPPORTED)
         object.__setattr__(self, "size", size)
+        object.__setattr__(self, "quality", validate_quality(self.quality))
+        if type(self.stream) is not bool:
+            raise ImageContractError(INVALID_REQUEST)
         response_format = validate_response_format(self.response_format)
         if response_format is None:
             raise ImageContractError(RESPONSE_FORMAT_UNSUPPORTED)
@@ -124,6 +136,8 @@ class ResolvedEdit:
     response_format: str
     n: int = 1
     size: str | None = None
+    quality: str | None = None
+    stream: bool = False
     mask: ImageInput | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
@@ -141,6 +155,9 @@ class ResolvedEdit:
         if not self.entry.allows_size(size):
             raise ImageContractError(SIZE_UNSUPPORTED)
         object.__setattr__(self, "size", size)
+        object.__setattr__(self, "quality", validate_quality(self.quality))
+        if type(self.stream) is not bool:
+            raise ImageContractError(INVALID_REQUEST)
         response_format = validate_response_format(self.response_format)
         if response_format is None:
             raise ImageContractError(RESPONSE_FORMAT_UNSUPPORTED)
@@ -195,6 +212,8 @@ class ModelCatalog:
             prompt=request.prompt,
             n=request.n,
             size=request.size,
+            quality=request.quality,
+            stream=request.stream,
             response_format=(
                 entry.default_response_format
                 if request.response_format is None
@@ -219,6 +238,8 @@ class ModelCatalog:
             ),
             n=request.n,
             size=request.size,
+            quality=request.quality,
+            stream=request.stream,
             mask=request.mask,
         )
 

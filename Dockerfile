@@ -43,7 +43,6 @@ RUN chmod 0755 /usr/local/bin/entrypoint.sh
 EXPOSE 8080
 
 # 容器以 root 启动只为初始化卷目录与权限，入口脚本随即 setpriv 降权到 APP_UID:APP_GID。
-# 单 worker + proxy-headers，但不信任任意来源的 X-Forwarded-*：
-# Phase 0 不配置可信代理白名单；Phase 4 将按 Caddy 固定网络收紧可信代理后再显式配置。
+# 单 worker + proxy-headers，但不信任任意来源的 X-Forwarded-*。
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--proxy-headers"]

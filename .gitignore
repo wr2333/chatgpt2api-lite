@@ -13,6 +13,8 @@ env/
 # Runtime data & secrets
 data/
 secrets/
+.smoke-data/
+smoke-data/
 
 # Local key material / certificates / DB copies
 *.pem

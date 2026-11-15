@@ -10,7 +10,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent.parent / "app" / "accounts"
 
 FORBIDDEN_IMPORT = re.compile(
     r"^\s*(?:from|import)\s+"
-    r"(fastapi|starlette|httpx|requests|urllib|urllib3|aiohttp|http|socket|ssl|"
+    r"(fastapi|starlette|httpx|requests|urllib(?!\.parse)|urllib3|aiohttp|http|socket|ssl|"
     r"flask|litestar|werkzeug|uvicorn)\b",
     re.MULTILINE,
 )

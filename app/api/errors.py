@@ -23,11 +23,13 @@ from typing import Final
 
 __all__ = [
     "AUTHENTICATION_FAILED",
+    "CONTENT_POLICY_VIOLATION",
     "DEFAULT_RETRY_AFTER_SECONDS",
     "EDIT_UNSUPPORTED",
     "ERROR_CODES",
     "IMAGE_CONTRACT_ERROR_CODES",
     "IMAGE_RESULT_ERROR_CODES",
+    "INSUFFICIENT_QUOTA",
     "INTERNAL_ERROR",
     "INVALID_IMAGE",
     "INVALID_MASK",
@@ -37,10 +39,14 @@ __all__ = [
     "INVALID_QUALITY",
     "INVALID_REQUEST",
     "INVALID_SIZE",
+    "MEDIA_STORAGE_FAILED",
+    "MEDIA_STORAGE_FULL",
     "MODEL_NOT_FOUND",
     "MAX_RETRY_AFTER_SECONDS",
     "MIN_RETRY_AFTER_SECONDS",
     "N_EXCEEDS_MODEL_LIMIT",
+    "NO_AVAILABLE_ACCOUNT",
+    "NO_IMAGE_GENERATED",
     "NOT_IMPLEMENTED",
     "OpenAIErrorBody",
     "PAYLOAD_TOO_LARGE",
@@ -49,7 +55,12 @@ __all__ = [
     "RETRY_AFTER_CODES",
     "SIZE_UNSUPPORTED",
     "STREAM_UNSUPPORTED",
+    "TASK_NOT_FOUND",
+    "UPSTREAM_AUTH_FAILED",
+    "UPSTREAM_BAD_REQUEST",
+    "UPSTREAM_ERROR",
     "UPSTREAM_NOT_CONFIGURED",
+    "UPSTREAM_TIMEOUT",
     "ErrorSpec",
     "error_body",
     "error_spec",
@@ -65,6 +76,19 @@ QUEUE_FULL: Final = "queue_full"
 NOT_IMPLEMENTED: Final = "not_implemented"
 UPSTREAM_NOT_CONFIGURED: Final = "upstream_not_configured"
 INTERNAL_ERROR: Final = "internal_error"
+# 真实上游调用失败（网络/状态码/未产出结果）。
+UPSTREAM_ERROR: Final = "upstream_error"
+UPSTREAM_TIMEOUT: Final = "upstream_timeout"
+UPSTREAM_BAD_REQUEST: Final = "upstream_bad_request"
+UPSTREAM_AUTH_FAILED: Final = "upstream_auth_failed"
+NO_AVAILABLE_ACCOUNT: Final = "no_available_account"
+NO_IMAGE_GENERATED: Final = "no_image_generated"
+CONTENT_POLICY_VIOLATION: Final = "content_policy_violation"
+INSUFFICIENT_QUOTA: Final = "insufficient_quota"
+# 媒体落盘失败（磁盘水位/写入/DB），不属于上游错误。
+MEDIA_STORAGE_FULL: Final = "media_storage_full"
+MEDIA_STORAGE_FAILED: Final = "media_storage_failed"
+TASK_NOT_FOUND: Final = "task_not_found"
 # 传输层 413：请求体超过 ``MAX_BODY_BYTES``；不携带实际长度。
 PAYLOAD_TOO_LARGE: Final = "payload_too_large"
 
@@ -103,6 +127,17 @@ ERROR_CODES: Final = frozenset(
         QUEUE_FULL,
         NOT_IMPLEMENTED,
         UPSTREAM_NOT_CONFIGURED,
+        UPSTREAM_ERROR,
+        UPSTREAM_TIMEOUT,
+        UPSTREAM_BAD_REQUEST,
+        UPSTREAM_AUTH_FAILED,
+        NO_AVAILABLE_ACCOUNT,
+        NO_IMAGE_GENERATED,
+        CONTENT_POLICY_VIOLATION,
+        INSUFFICIENT_QUOTA,
+        MEDIA_STORAGE_FULL,
+        MEDIA_STORAGE_FAILED,
+        TASK_NOT_FOUND,
         INTERNAL_ERROR,
         PAYLOAD_TOO_LARGE,
     }
@@ -137,7 +172,7 @@ MIN_RETRY_AFTER_SECONDS: Final = 1
 MAX_RETRY_AFTER_SECONDS: Final = 3_600
 # 未传/非法 override 时的固定默认值：不按请求动态计算，避免泄露队列内部状态。
 DEFAULT_RETRY_AFTER_SECONDS: Final = MIN_RETRY_AFTER_SECONDS
-RETRY_AFTER_CODES: Final = frozenset({QUEUE_FULL})
+RETRY_AFTER_CODES: Final = frozenset({QUEUE_FULL, INSUFFICIENT_QUOTA})
 
 _TYPE_AUTHENTICATION: Final = "authentication_error"
 _TYPE_INVALID: Final = "invalid_request_error"
@@ -171,6 +206,21 @@ _CANONICAL: Final[dict[str, tuple[int, str, str]]] = {
     QUEUE_FULL: (429, _TYPE_INVALID, "Queue is full."),
     NOT_IMPLEMENTED: (501, _TYPE_SERVER, "Not implemented."),
     UPSTREAM_NOT_CONFIGURED: (503, _TYPE_SERVER, "Upstream is not configured."),
+    UPSTREAM_ERROR: (502, _TYPE_SERVER, "Upstream request failed."),
+    UPSTREAM_TIMEOUT: (504, _TYPE_SERVER, "Upstream request timed out."),
+    UPSTREAM_BAD_REQUEST: (400, _TYPE_INVALID, "Upstream rejected the request."),
+    UPSTREAM_AUTH_FAILED: (502, _TYPE_SERVER, "Upstream account is unavailable."),
+    NO_AVAILABLE_ACCOUNT: (503, _TYPE_SERVER, "No available upstream account."),
+    NO_IMAGE_GENERATED: (502, _TYPE_SERVER, "No image was generated."),
+    CONTENT_POLICY_VIOLATION: (
+        400,
+        _TYPE_INVALID,
+        "The request was rejected by the upstream content policy.",
+    ),
+    INSUFFICIENT_QUOTA: (429, _TYPE_INVALID, "Insufficient image quota."),
+    MEDIA_STORAGE_FULL: (507, _TYPE_SERVER, "Media storage is full."),
+    MEDIA_STORAGE_FAILED: (500, _TYPE_SERVER, "Failed to store the generated image."),
+    TASK_NOT_FOUND: (404, _TYPE_INVALID, "Task not found."),
     INTERNAL_ERROR: (500, _TYPE_SERVER, "Internal error."),
     PAYLOAD_TOO_LARGE: (413, _TYPE_INVALID, "Request body is too large."),
 }

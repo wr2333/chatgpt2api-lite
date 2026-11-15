@@ -28,6 +28,7 @@ from app.accounts.models import (
     SourceType,
     ValidationError,
     normalize_email,
+    normalize_proxy,
 )
 from app.imports.extractor import decode_text, extract_json
 from app.imports.models import (
@@ -51,6 +52,7 @@ from app.imports.models import (
     WARNING_JWT_SUB_IGNORED,
     WARNING_PASSWORD_INVALID,
     WARNING_PLAN_TYPE_INVALID,
+    WARNING_PROXY_INVALID,
     WARNING_REFRESH_TOKEN_INVALID,
     WARNING_STATUS_IGNORED,
 )
@@ -79,6 +81,7 @@ _FIELD_ALIASES: Final[dict[str, tuple[str, ...]]] = {
     "email": ("email",),
     "password": ("password",),
     "plan_type": ("plan_type",),
+    "proxy": ("proxy", "proxy_url", "proxyUrl"),
     "disabled": ("disabled",),
 }
 
@@ -334,6 +337,14 @@ def _normalize_record(
             raw_plan, WARNING_PLAN_TYPE_INVALID, warnings, MAX_PLAN_TYPE_LENGTH
         )
 
+    proxy = None
+    found, raw_proxy = _resolve(credentials, root, extra, "proxy")
+    if found:
+        try:
+            proxy = normalize_proxy(raw_proxy)
+        except ValidationError:
+            warnings.add(WARNING_PROXY_INVALID)
+
     disabled = False
     found, raw_disabled = _resolve(credentials, root, extra, "disabled")
     if found:
@@ -380,6 +391,7 @@ def _normalize_record(
             password=password,
             account_id=account_id,
             plan_type=plan_type,
+            proxy=proxy,
             disabled=disabled,
         )
     except (ValidationError, ValueError):

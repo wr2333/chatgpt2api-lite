@@ -705,6 +705,13 @@ class AdminAccountListTests(unittest.TestCase):
         "last_refresh_at",
         "created_at",
         "has_quota_snapshot",
+        "quota_remaining",
+        "email_hint",
+        "proxy",
+        "success_count",
+        "fail_count",
+        "last_used_at",
+        "last_error",
     }
 
     def setUp(self) -> None:

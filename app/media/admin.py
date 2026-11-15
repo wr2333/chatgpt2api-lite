@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import Enum
 
@@ -27,6 +28,9 @@ from app.media.models import (
 __all__ = [
     "ADMIN_IMAGE_PAGE_SIZE",
     "AdminImageListItem",
+    "MAX_TAGS",
+    "normalize_tag",
+    "normalize_tags",
     "AdminImagePage",
     "ImageState",
     "MAX_BATCH_IMAGES",
@@ -81,6 +85,40 @@ def mask_image_id(value: object) -> str:
     )
 
 
+_TAG_RE = re.compile(r"\A[a-z0-9_-]{1,32}\Z")
+MAX_TAGS = 10
+
+
+def normalize_tag(value: object) -> str:
+    """规范化标签：小写 + 1..32 位 ``[a-z0-9_-]``。"""
+    if not isinstance(value, str):
+        raise media_error(INVALID_INPUT)
+    tag = value.strip().lower()
+    if _TAG_RE.fullmatch(tag) is None:
+        raise media_error(INVALID_INPUT)
+    return tag
+
+
+def normalize_tags(value: object) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        items: object = (value,)
+    else:
+        try:
+            items = tuple(value)  # type: ignore[arg-type]
+        except TypeError:
+            raise media_error(INVALID_INPUT) from None
+    tags: list[str] = []
+    for item in items:
+        tag = normalize_tag(item)
+        if tag not in tags:
+            tags.append(tag)
+    if len(tags) > MAX_TAGS:
+        raise media_error(INVALID_INPUT)
+    return tuple(tags)
+
+
 @dataclass(frozen=True, slots=True)
 class AdminImageListItem:
     """一条只读安全列表项（页面只展示掩码 ID 与公开元数据）。"""
@@ -92,6 +130,7 @@ class AdminImageListItem:
     expires_at: str | None
     deleted_at: str | None
     state: ImageState
+    tags: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", require_image_id(self.id))
@@ -105,6 +144,7 @@ class AdminImageListItem:
             if value is not None and (not isinstance(value, str) or not value):
                 raise media_error(INVALID_INPUT)
         object.__setattr__(self, "state", ImageState.parse(self.state))
+        object.__setattr__(self, "tags", normalize_tags(self.tags))
 
     @property
     def masked_id(self) -> str:

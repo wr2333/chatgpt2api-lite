@@ -55,7 +55,7 @@ class ReadinessTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM app_meta").fetchone()[0], 0)
             versions = [row[0] for row in conn.execute("SELECT version FROM schema_migrations")]
-        self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
 
     def test_readiness_creates_no_probe_files(self) -> None:
         bootstrap_for_tests(self.paths)
@@ -109,7 +109,7 @@ class ReadinessTests(unittest.TestCase):
         mismatch_dir.mkdir()
         (mismatch_dir / "0003_future.sql").write_text("SELECT 1;", encoding="utf-8")
         with mock.patch.object(readiness.migrate, "MIGRATIONS_DIR", mismatch_dir):
-            with mock.patch.object(readiness.migrate, "latest_version", return_value=8):
+            with mock.patch.object(readiness.migrate, "latest_version", return_value=13):
                 check = readiness.check_migrations(self.paths)
         self.assertFalse(check.ok)
         self.assertIn("需运行迁移", check.detail)

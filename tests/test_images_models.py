@@ -89,16 +89,16 @@ class GenerationRequestTests(unittest.TestCase):
                     models.build_generation_request(prompt="p", model="m", n=value)
                 self.assertEqual(caught.exception.code, "invalid_n")
 
-    def test_stream_true_is_rejected(self) -> None:
-        with self.assertRaises(models.ImageContractError) as caught:
-            models.build_generation_request(prompt="p", model="m", stream=True)
-        self.assertEqual(caught.exception.code, "stream_unsupported")
-        with self.assertRaises(models.ImageContractError) as caught:
-            models.build_generation_request(prompt="p", model="m", stream="yes")
-        self.assertEqual(caught.exception.code, "invalid_request")
+    def test_stream_accepts_bool_only(self) -> None:
+        self.assertTrue(
+            models.build_generation_request(prompt="p", model="m", stream=True).stream
+        )
         self.assertFalse(
             models.build_generation_request(prompt="p", model="m", stream=False).stream
         )
+        with self.assertRaises(models.ImageContractError) as caught:
+            models.build_generation_request(prompt="p", model="m", stream="yes")
+        self.assertEqual(caught.exception.code, "invalid_request")
 
     def test_response_format_is_restricted(self) -> None:
         for value in ("b64_json", "url"):
@@ -251,12 +251,12 @@ class EditRequestTests(unittest.TestCase):
         )
         self.assertEqual(explicit.response_format, "url")
 
-    def test_edit_rejects_stream_and_bad_n(self) -> None:
-        with self.assertRaises(models.ImageContractError) as caught:
+    def test_edit_accepts_stream_bool_and_rejects_bad_n(self) -> None:
+        self.assertTrue(
             models.build_edit_request(
                 prompt="p", model="m", images=[image()], stream=True
-            )
-        self.assertEqual(caught.exception.code, "stream_unsupported")
+            ).stream
+        )
         with self.assertRaises(models.ImageContractError) as caught:
             models.build_edit_request(prompt="p", model="m", images=[image()], n=True)
         self.assertEqual(caught.exception.code, "invalid_n")

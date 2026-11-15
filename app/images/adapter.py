@@ -5,7 +5,9 @@
 * 本模块没有任何网络/HTTP 客户端 import、没有凭据读取、没有假图片或样例结果；
 * :class:`UpstreamImageAdapter` 只声明 ``generate``/``edit``：入参是**已验证**的
   目录契约、32 位十六进制本地账号 ID 与超时秒数，返回 :class:`ImageResult`；
-* :class:`UnconfiguredImageAdapter` 是唯一的生产占位实现，调用只会抛出固定
+* 真实实现是 :class:`app.upstream.adapter.ChatGPTImageAdapter`（ChatGPT 网页图片
+  链路），由 :class:`app.upstream.gateway.ImageGateway` 负责选号与落盘；
+  :class:`UnconfiguredImageAdapter` 只是未接线/测试用的占位，调用固定抛出
   ``UpstreamNotConfigured``（映射 ``upstream_not_configured``/503）；
 * 测试用 fake 只允许出现在 test 文件里，生产包不输出任何假图。
 """

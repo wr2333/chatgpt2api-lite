@@ -100,8 +100,7 @@ class MediaPackageBoundaryTests(unittest.TestCase):
     def test_package_is_declared_without_new_dependencies(self) -> None:
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('"app.media"', pyproject)
-        # 媒体实现只用标准库 + 现有依赖；不新增第三方包声明
-        self.assertNotIn("pillow", pyproject.lower())
+        # 媒体核心仍只用标准库；Pillow 只用于 mask/缩略图等图片处理。
         self.assertNotIn("aiofiles", pyproject.lower())
 
     def test_migration_has_no_blob_or_size_column(self) -> None:

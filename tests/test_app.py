@@ -33,15 +33,47 @@ ALLOWED_ROUTES = {
     ("/admin/accounts/import/cancel", frozenset({"POST"})),
     ("/admin/accounts/{account_id}/enable", frozenset({"POST"})),
     ("/admin/accounts/{account_id}/disable", frozenset({"POST"})),
+    ("/admin/accounts/{account_id}/refresh", frozenset({"POST"})),
+    ("/admin/accounts/{account_id}/credentials", frozenset({"GET", "HEAD"})),
+    ("/admin/accounts/{account_id}/credentials", frozenset({"POST"})),
+    ("/admin/accounts/batch-enable", frozenset({"POST"})),
+    ("/admin/accounts/batch-disable", frozenset({"POST"})),
+    ("/admin/accounts/refresh", frozenset({"POST"})),
+    ("/admin/accounts/refresh/progress", frozenset({"GET", "HEAD"})),
+    ("/admin/accounts/export", frozenset({"POST"})),
+    ("/admin/accounts/password-login", frozenset({"POST"})),
+    ("/admin/accounts/{account_id}/password-login", frozenset({"POST"})),
+    ("/admin/accounts/import/remote", frozenset({"POST"})),
+    ("/admin/accounts/import/browser", frozenset({"GET", "HEAD"})),
+    ("/admin/accounts/import/browser", frozenset({"POST"})),
+    ("/admin/accounts/import/oauth/start", frozenset({"POST"})),
+    ("/admin/accounts/import/oauth/finish", frozenset({"POST"})),
+    ("/admin/sources", frozenset({"GET", "HEAD"})),
+    ("/admin/sources", frozenset({"POST"})),
+    ("/admin/sources/{source_id}/delete", frozenset({"POST"})),
+    ("/admin/sources/{source_id}/fetch", frozenset({"POST"})),
+    ("/admin/sources/{source_id}/import", frozenset({"POST"})),
+    ("/admin/sources/progress", frozenset({"GET", "HEAD"})),
     ("/admin/accounts/{account_id}/delete", frozenset({"POST"})),
     ("/admin/images", frozenset({"GET", "HEAD"})),
     ("/admin/images/{image_id}/content", frozenset({"GET", "HEAD"})),
     ("/admin/images/{image_id}/download", frozenset({"POST"})),
     ("/admin/images/{image_id}/delete", frozenset({"POST"})),
     ("/admin/images/batch-delete", frozenset({"POST"})),
+    ("/admin/images/{image_id}/thumbnail", frozenset({"GET", "HEAD"})),
+    ("/admin/images/zip", frozenset({"POST"})),
+    ("/admin/images/compress", frozenset({"POST"})),
+    ("/admin/images/delete-to-target", frozenset({"POST"})),
+    ("/admin/images/{image_id}/tags", frozenset({"POST"})),
+    ("/admin/logs", frozenset({"GET", "HEAD"})),
     ("/v1/models", frozenset({"GET", "HEAD"})),
     ("/v1/images/generations", frozenset({"POST"})),
     ("/v1/images/edits", frozenset({"POST"})),
+    ("/api/image-tasks", frozenset({"GET", "HEAD"})),
+    ("/api/image-tasks/{task_id}", frozenset({"GET", "HEAD"})),
+    ("/api/image-tasks/generations", frozenset({"POST"})),
+    ("/api/image-tasks/edits", frozenset({"POST"})),
+    ("/api/image-tasks/{task_id}/resume-poll", frozenset({"POST"})),
     ("/media/images/{image_id}", frozenset({"GET", "HEAD"})),
     ("/static", frozenset()),
 }
@@ -55,7 +87,6 @@ FORBIDDEN_PATHS = (
     "/v1/audio/speech",
     "/v1/images/variations",
     "/media/images/deadbeef",
-    "/admin/accounts/export",
     "/admin/images/export",
     "/admin/media",
     "/admin/import",
@@ -79,6 +110,21 @@ class AppSkeletonTests(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        # 本机 Windows 无法校验 POSIX 密钥权限：显式放宽字段加密器的权限校验。
+        from app.admin import routes as admin_routes
+        from app.api import routes as api_routes
+        from app.security.aead import FieldCipher
+
+        for module in (admin_routes, api_routes):
+            cipher_patcher = mock.patch.object(
+                module,
+                "_open_cipher",
+                lambda paths: FieldCipher.from_secrets_dir(
+                    paths.secrets_dir, allow_non_posix=os.name != "posix"
+                ),
+            )
+            cipher_patcher.start()
+            self.addCleanup(cipher_patcher.stop)
         self.app = create_app(self.settings)
 
     def test_docs_redoc_openapi_disabled(self) -> None:
@@ -96,8 +142,10 @@ class AppSkeletonTests(unittest.TestCase):
             if path is None:
                 continue
             methods = getattr(route, "methods", None)
-            actual.add((path, frozenset(methods or ())))
-        self.assertEqual(actual, ALLOWED_ROUTES)
+            # Starlette 版本差异：GET 路由是否自动带 HEAD 不属于本项目的契约。
+            actual.add((path, frozenset(methods or ()) - {"HEAD"}))
+        expected = {(path, methods - {"HEAD"}) for path, methods in ALLOWED_ROUTES}
+        self.assertEqual(actual, expected)
 
     def test_no_unexpected_business_or_probe_routes(self) -> None:
         with TestClient(self.app, follow_redirects=False) as client:
@@ -154,7 +202,7 @@ class AppSkeletonTests(unittest.TestCase):
             self.assertEqual(len(key_path.read_bytes()), 32)
         self.assertTrue(paths.db_path.is_file())
         self.assertIsNotNone(self.app.state.bootstrap)
-        self.assertEqual(self.app.state.bootstrap.current_version, 7)
+        self.assertEqual(self.app.state.bootstrap.current_version, 12)
 
     def test_bootstrap_is_idempotent_across_restarts(self) -> None:
         with TestClient(self.app):

@@ -127,8 +127,34 @@ class SettingsTests(unittest.TestCase):
         # PUBLIC_BASE_URL 只来自环境变量；Settings 不含 host/forwarded 之类字段
         names = {f.name for f in dataclasses.fields(Settings)}
         self.assertEqual(
-            names, {"base_url", "max_body_bytes", "result_max_bytes", "app_uid", "app_gid", "paths"}
+            names,
+            {
+                "base_url",
+                "max_body_bytes",
+                "result_max_bytes",
+                "app_uid",
+                "app_gid",
+                "paths",
+                "upstream_proxy",
+                "upstream_impersonate",
+                "upstream_model",
+                "upstream_timeout_seconds",
+                "upstream_poll_timeout_seconds",
+                "upstream_max_attempts",
+                "upstream_remove_conversation",
+                "upstream_verify_tls",
+                "upstream_client_version",
+                "upstream_client_build_number",
+                "upstream_oauth_client_id",
+                "refresh_account_interval_minutes",
+                "refresh_account_batch",
+                "refresh_token_keepalive_days",
+                "image_account_concurrency",
+                "media_cleanup_interval_minutes",
+            },
         )
+        self.assertNotIn("host", names)
+        self.assertNotIn("forwarded_for", names)
 
 
 if __name__ == "__main__":

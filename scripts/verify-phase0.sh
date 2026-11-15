@@ -40,7 +40,11 @@ SKELETON_FILES=(
     app/templates/admin_settings.html
     app/templates/admin_accounts.html
     app/templates/admin_account_delete.html
+    app/templates/admin_account_edit.html
+    app/templates/admin_logs.html
     app/templates/admin_import.html
+    app/templates/admin_import_browser.html
+    app/templates/admin_sources.html
     app/templates/admin_images.html
     app/templates/admin_image_delete.html
     app/templates/admin_image_batch_delete.html
@@ -122,19 +126,21 @@ has 'redoc_url=None' app/main.py "redoc_url 关闭"
 has 'openapi_url=None' app/main.py "openapi_url 关闭"
 has '^from app\.admin\.routes import router as admin_router$' app/main.py "main 只导入 admin router"
 has '^from app\.api\.routes import router as api_router$' app/main.py "main 只导入 api router"
+has '^from app\.api\.tasks import router as tasks_router$' app/main.py "main 导入异步任务 router"
 has '^from app\.media\.routes import router as media_router$' app/main.py "main 只导入 media router（签名媒体读取）"
 has '^[[:space:]]*application\.include_router\(admin_router\)[[:space:]]*$' app/main.py "main include admin_router"
 has '^[[:space:]]*application\.include_router\(api_router\)[[:space:]]*$' app/main.py "main include api_router"
+has '^[[:space:]]*application\.include_router\(tasks_router\)[[:space:]]*$' app/main.py "main include tasks_router"
 has '^[[:space:]]*application\.include_router\(media_router\)[[:space:]]*$' app/main.py "main include media_router"
 has '^[[:space:]]*application\.mount\("/static", StaticFiles\(directory=str\(STATIC_DIR\)\), name="static"\)[[:space:]]*$' app/main.py "main 只挂载 /static 静态资源"
 include_lines="$(grep -E 'include_router\(' app/main.py)"
-if [ "$(printf '%s\n' "$include_lines" | grep -c .)" -eq 3 ] \
+if [ "$(printf '%s\n' "$include_lines" | grep -c .)" -eq 4 ] \
     && printf '%s\n' "$include_lines" | grep -Eq '^[[:space:]]*application\.include_router\(admin_router\)[[:space:]]*$' \
     && printf '%s\n' "$include_lines" | grep -Eq '^[[:space:]]*application\.include_router\(api_router\)[[:space:]]*$' \
     && printf '%s\n' "$include_lines" | grep -Eq '^[[:space:]]*application\.include_router\(media_router\)[[:space:]]*$'; then
-    pass "include_router 仅 admin_router + api_router + media_router（无其他 router）"
+    pass "include_router 仅 admin + api + tasks + media（无其他 router）"
 else
-    bad "include_router 不是精确的 admin_router + api_router + media_router"
+    bad "include_router 不是精确的 admin + api + tasks + media"
 fi
 mount_lines="$(grep -E '\.mount\(' app/main.py)"
 if [ "$(printf '%s\n' "$mount_lines" | grep -c .)" -eq 1 ] \
@@ -183,12 +189,39 @@ ADMIN_EXPECTED_ROUTES=(
     'post /admin/accounts/import/cancel'
     'post /admin/accounts/{account_id}/enable'
     'post /admin/accounts/{account_id}/disable'
+    'post /admin/accounts/{account_id}/refresh'
+    'get /admin/accounts/{account_id}/credentials'
+    'post /admin/accounts/{account_id}/credentials'
+    'post /admin/accounts/batch-enable'
+    'post /admin/accounts/batch-disable'
+    'post /admin/accounts/refresh'
+    'get /admin/accounts/refresh/progress'
+    'post /admin/accounts/export'
     'post /admin/accounts/{account_id}/delete'
     'get /admin/images'
     'get /admin/images/{image_id}/content'
     'post /admin/images/{image_id}/download'
     'post /admin/images/{image_id}/delete'
     'post /admin/images/batch-delete'
+    'get /admin/images/{image_id}/thumbnail'
+    'post /admin/images/zip'
+    'post /admin/images/compress'
+    'post /admin/images/delete-to-target'
+    'post /admin/images/{image_id}/tags'
+    'get /admin/logs'
+    'post /admin/accounts/password-login'
+    'post /admin/accounts/{account_id}/password-login'
+    'post /admin/accounts/import/remote'
+    'get /admin/accounts/import/browser'
+    'post /admin/accounts/import/browser'
+    'post /admin/accounts/import/oauth/start'
+    'post /admin/accounts/import/oauth/finish'
+    'get /admin/sources'
+    'post /admin/sources'
+    'post /admin/sources/{source_id}/delete'
+    'post /admin/sources/{source_id}/fetch'
+    'post /admin/sources/{source_id}/import'
+    'get /admin/sources/progress'
 )
 admin_decorators="$(grep -E '@router\.[a-z]+\(' app/admin/routes.py)"
 # 每条装饰器必须是单行 @router.<method>("<path>")，带额外参数/多行都会被计数与集合比对拒绝。
@@ -205,9 +238,9 @@ fi
 admin_expected_sorted="$(printf '%s\n' "${ADMIN_EXPECTED_ROUTES[@]}" | sort)"
 admin_actual_sorted="$(printf '%s\n' "$admin_routes_normalized" | grep . | sort)"
 if [ "$admin_actual_sorted" = "$admin_expected_sorted" ]; then
-    pass "admin router 路径/方法集合精确等于 23 条白名单（无缺漏/无额外）"
+    pass "admin router 路径/方法集合精确等于 50 条白名单（无缺漏/无额外）"
 else
-    bad "admin router 路径/方法集合与 23 条白名单不一致"
+    bad "admin router 路径/方法集合与 50 条白名单不一致"
     printf '%s\n' "$admin_actual_sorted" | sed 's/^/      actual: /'
 fi
 for route in "${ADMIN_EXPECTED_ROUTES[@]}"; do
@@ -267,11 +300,16 @@ printf '\n== 账号页（Phase 4E）静态约束 ==\n'
 has 'AccountService\(' app/admin/routes.py "admin router 构造 AccountService"
 has 'DELETE_CONFIRM_VALUE' app/admin/routes.py "admin router 含固定删除确认值"
 has 'get_account_summary' app/admin/routes.py "删除确认页只读安全单项视图"
-hasnt 'read_temporary_credentials|accountFile' app/admin/routes.py "admin router 不读临时凭据/样本目录"
+hasnt 'accountFile' app/admin/routes.py "admin router 不引用凭据样本目录"
+has 'Content-Disposition' app/admin/routes.py "导出账号只作为附件下载"
+has 'read_temporary_credentials' app/admin/routes.py "导出按单账号临时解密（不落日志/不回显）"
 hasnt 'account_secrets|decrypt_text' app/admin/routes.py "admin router 不访问密文表/不解密"
 hasnt 'account\.quota_snapshot|quota_snapshot_json' app/templates/admin_accounts.html "账号列表模板不渲染 quota JSON"
-hasnt 'jwt_sub|email_hash|account_id|access_token|refresh_token|id_token|password' \
-    app/templates/admin_accounts.html "账号列表模板不含 account_id/jwt_sub/email_hash/token/secret"
+hasnt 'jwt_sub|email_hash|account_id|access_token|refresh_token|id_token' \
+    app/templates/admin_accounts.html "账号列表模板不含 account_id/jwt_sub/email_hash/token"
+hasnt 'name="access_token" value=|name="refresh_token" value=|name="id_token" value=' \
+    app/templates/admin_accounts.html "账号列表模板不预填任何 token"
+has 'type="password"' app/templates/admin_accounts.html "密码输入框为空（不预填）"
 has 'masked_id' app/templates/admin_accounts.html "账号列表只展示 masked_id"
 has 'name="csrf"' app/templates/admin_accounts.html "账号列表表单含 CSRF"
 hasnt '\|safe|onclick=|javascript:|<script' app/templates/admin_accounts.html \
@@ -307,10 +345,11 @@ has 'href="/admin/accounts/import"' app/templates/admin_accounts.html "账号页
 
 printf '\n== api router 源级精确白名单（app/api/routes.py）==\n'
 # 直接扫描对外 API 路由源码：不依赖测试文件名/测试名。
-hasnt '/media|/healthz|/health|/chat|/responses|/anthropic|/oauth|text/event-stream|EventSource|SSE' app/api/routes.py \
-    "api router 源码不含 media/health/chat/responses/anthropic/oauth/SSE 等路径字面量"
-hasnt 'WebSocket|websocket|StreamingResponse|EventSourceResponse' app/api/routes.py \
-    "api router 源码不含 SSE/WebSocket 流式响应"
+hasnt '/media|/healthz|/health|/chat|/responses|/anthropic|/oauth|EventSource' app/api/routes.py \
+    "api router 源码不含 media/health/chat/responses/anthropic/oauth 等路径字面量"
+has 'text/event-stream' app/api/routes.py "api 支持图片 SSE 流式响应"
+hasnt 'WebSocket|websocket|EventSourceResponse' app/api/routes.py \
+    "api router 源码不含 WebSocket/EventSource 响应"
 hasnt 'app\.images\.adapter|UnconfiguredImageAdapter|UpstreamImageAdapter' app/api/routes.py \
     "api router 不 import/调用上游 adapter（只返回固定 503）"
 hasnt 'accountFile|AccountService|read_temporary_credentials' app/api/routes.py \
@@ -365,7 +404,48 @@ fi
 has 'Cache-Control' app/api/routes.py "api 成功/错误响应含 Cache-Control 常量"
 has 'X-Content-Type-Options' app/api/routes.py "api 响应含 X-Content-Type-Options 常量"
 has 'error_spec\(|error_body\(' app/api/routes.py "api 错误体只来自固定错误规格"
-has 'UPSTREAM_NOT_CONFIGURED' app/api/routes.py "api 合法请求固定 503 upstream_not_configured"
+has 'run_in_threadpool\(' app/api/routes.py "api 合法请求在线程池执行（不阻塞事件循环）"
+has 'ImageGateway\(' app/api/routes.py "api 把生成交给上游编排层"
+has 'IMAGE_CATALOG.resolve_generation\(' app/api/routes.py "生成请求按目录解析模型能力"
+has 'IMAGE_CATALOG.resolve_edit\(' app/api/routes.py "编辑请求按目录解析模型能力"
+has '_gateway_error\(' app/api/routes.py "上游/媒体异常折叠固定错误体"
+has 'MediaStorageError' app/api/routes.py "媒体落盘失败映射固定错误"
+
+printf '
+== 上游图片链路（真实 adapter）静态约束 ==
+'
+for f in app/upstream/__init__.py app/upstream/errors.py app/upstream/http.py          app/upstream/pow.py app/upstream/turnstile.py app/upstream/imageinfo.py          app/upstream/client.py app/upstream/accounts.py app/upstream/adapter.py          app/upstream/gateway.py app/upstream/models.py app/upstream/slots.py          app/upstream/admin.py; do
+    exists "$f"
+done
+has 'curl-cffi' pyproject.toml "pyproject 声明 curl-cffi（浏览器 TLS 指纹）"
+has 'app.upstream' pyproject.toml "pyproject 声明 app.upstream 包"
+has 'from curl_cffi import requests' app/upstream/http.py "http 层优先使用 curl_cffi"
+has 'urllib.request' app/upstream/http.py "http 层保留 urllib 兜底"
+has 'chat-requirements/prepare' app/upstream/client.py "client 走 sentinel prepare"
+has 'chat-requirements/finalize' app/upstream/client.py "client 走 sentinel finalize"
+has 'proofofwork' app/upstream/client.py "client 处理 proof-of-work 挑战"
+has '/backend-api/f/conversation' app/upstream/client.py "client 使用图片会话端点"
+has '/backend-api/files' app/upstream/client.py "client 上传引用图"
+has 'poll_image_results' app/upstream/client.py "client 轮询会话文档取图片"
+has 'oauth/token' app/upstream/accounts.py "账号层用 refresh token 换 access token"
+has 'read_temporary_credentials' app/upstream/accounts.py "账号层按单账号解密凭据"
+has 'record_generation_failure' app/upstream/accounts.py "生成失败记录到账号状态机"
+has 'media.store_result' app/upstream/gateway.py "结果只经媒体服务落盘"
+has 'build_public_url' app/upstream/gateway.py "对外只发稳定媒体 URL"
+has 'GATE.acquire' app/upstream/gateway.py "生成受并发闸门约束"
+has 'queue_max_concurrency' app/upstream/gateway.py "并发上限来自运行参数"
+has 'content_policy_violation' app/upstream/errors.py "上游内容策略拒绝固定分类"
+for f in app/upstream/client.py app/upstream/accounts.py app/upstream/adapter.py          app/upstream/http.py app/upstream/gateway.py app/upstream/turnstile.py          app/upstream/pow.py app/upstream/slots.py app/upstream/imageinfo.py          app/upstream/errors.py app/upstream/models.py app/upstream/admin.py; do
+    hasnt 'print\(|import logging|logger\.' "$f" "$f 不打印/不写日志（避免 token 泄漏）"
+    hasnt 'accountFile' "$f" "$f 不引用凭据样本目录"
+done
+hasnt 'print\(' app/upstream/client.py "client 不打印任何内容"
+has 'access_token=\*\*\*' app/upstream/client.py "client repr 不泄漏 token"
+has 'class UpstreamError' app/upstream/errors.py "错误分类为固定 code"
+has 'json_valid' app/accounts/repository.py "列表额度派生列不解析任意 JSON"
+has 'has_quota_snapshot' app/templates/admin_accounts.html "账号列表只渲染派生额度"
+has 'quota_remaining' app/templates/admin_accounts.html "账号列表展示剩余额度"
+has '/refresh' app/templates/admin_accounts.html "账号列表提供真实刷新入口"
 
 printf '\n== 媒体包（Phase 5B）静态约束 ==\n'
 for f in app/migrations/0006_images.sql app/media/__init__.py app/media/models.py \

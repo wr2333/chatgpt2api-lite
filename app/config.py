@@ -113,6 +113,61 @@ def parse_public_base_url(raw: str | None) -> str:
     return f"https://{netloc}{path}"
 
 
+def _bounded_int(
+    environ: Mapping[str, str], name: str, default: int, *, minimum: int, maximum: int
+) -> int:
+    """读取区间内整数（允许 0 的项用 minimum=0）；非法时抛 ConfigError。"""
+    raw = environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    text = raw.strip()
+    if not text.isascii() or not text.isdigit():
+        raise ConfigError(f"{name} 必须是整数")
+    value = int(text)
+    if value < minimum or value > maximum:
+        raise ConfigError(f"{name} 必须在 {minimum}..{maximum} 之间")
+    return value
+
+
+def _flag(environ: Mapping[str, str], name: str, default: bool) -> bool:
+    raw = environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    text = raw.strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    raise ConfigError(f"{name} 必须是 0/1/true/false")
+
+
+def _upstream_text(
+    environ: Mapping[str, str], name: str, default: str, *, max_chars: int
+) -> str:
+    raw = environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    text = raw.strip()
+    if len(text) > max_chars or any(ch.isspace() for ch in text):
+        raise ConfigError(f"{name} 非法（长度或字符不合法）")
+    return text
+
+
+def _upstream_proxy(environ: Mapping[str, str]) -> str | None:
+    raw = environ.get("UPSTREAM_PROXY")
+    if raw is None or raw.strip() == "":
+        return None
+    text = raw.strip()
+    if len(text) > 512:
+        raise ConfigError("UPSTREAM_PROXY 过长")
+    parts = urlsplit(text)
+    if parts.scheme.lower() not in {"http", "https", "socks4", "socks5", "socks5h"}:
+        raise ConfigError("UPSTREAM_PROXY 必须是 http/https/socks 代理 URL")
+    if not parts.hostname:
+        raise ConfigError("UPSTREAM_PROXY 缺少主机名")
+    return text
+
+
 @dataclass(frozen=True, slots=True)
 class Paths:
     """数据卷内的固定目录结构（默认根 ``/data``）。"""
@@ -181,6 +236,24 @@ class Settings:
     app_uid: int
     app_gid: int
     paths: Paths
+    # ---- 上游图片链路（可选；默认值即可工作）----
+    upstream_proxy: str | None = None
+    upstream_impersonate: str = "chrome110"
+    upstream_model: str = "auto"
+    upstream_timeout_seconds: int = 300
+    upstream_poll_timeout_seconds: int = 240
+    upstream_max_attempts: int = 3
+    upstream_remove_conversation: bool = True
+    upstream_verify_tls: bool = True
+    upstream_client_version: str = ""
+    upstream_client_build_number: str = ""
+    upstream_oauth_client_id: str = "app_EMoamEEZ73f0CkXaXp7hrann"
+    # ---- 账号维护 / 并发 / 清理（默认关闭，from_environment 给生产默认值）----
+    refresh_account_interval_minutes: int = 0
+    refresh_account_batch: int = 20
+    refresh_token_keepalive_days: int = 3
+    image_account_concurrency: int = 3
+    media_cleanup_interval_minutes: int = 0
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> "Settings":
@@ -192,6 +265,53 @@ class Settings:
             app_uid=positive_int(env, "APP_UID", DEFAULT_APP_UID),
             app_gid=positive_int(env, "APP_GID", DEFAULT_APP_GID),
             paths=Paths.from_environment(env),
+            upstream_proxy=_upstream_proxy(env),
+            upstream_impersonate=_upstream_text(
+                env, "UPSTREAM_IMPERSONATE", "chrome110", max_chars=64
+            ),
+            upstream_model=_upstream_text(
+                env, "UPSTREAM_MODEL", "auto", max_chars=64
+            ),
+            upstream_timeout_seconds=_bounded_int(
+                env, "UPSTREAM_TIMEOUT_SECONDS", 300, minimum=30, maximum=900
+            ),
+            upstream_poll_timeout_seconds=_bounded_int(
+                env, "UPSTREAM_POLL_TIMEOUT_SECONDS", 240, minimum=30, maximum=900
+            ),
+            upstream_max_attempts=_bounded_int(
+                env, "UPSTREAM_MAX_ATTEMPTS", 3, minimum=1, maximum=10
+            ),
+            upstream_remove_conversation=_flag(
+                env, "UPSTREAM_REMOVE_CONVERSATION", True
+            ),
+            upstream_verify_tls=_flag(env, "UPSTREAM_VERIFY_TLS", True),
+            upstream_client_version=_upstream_text(
+                env, "UPSTREAM_CLIENT_VERSION", "", max_chars=128
+            ),
+            upstream_client_build_number=_upstream_text(
+                env, "UPSTREAM_CLIENT_BUILD_NUMBER", "", max_chars=32
+            ),
+            upstream_oauth_client_id=_upstream_text(
+                env,
+                "UPSTREAM_OAUTH_CLIENT_ID",
+                "app_EMoamEEZ73f0CkXaXp7hrann",
+                max_chars=128,
+            ),
+            refresh_account_interval_minutes=_bounded_int(
+                env, "REFRESH_ACCOUNT_INTERVAL_MINUTES", 5, minimum=0, maximum=1440
+            ),
+            refresh_account_batch=_bounded_int(
+                env, "REFRESH_ACCOUNT_BATCH", 20, minimum=1, maximum=200
+            ),
+            refresh_token_keepalive_days=_bounded_int(
+                env, "REFRESH_TOKEN_KEEPALIVE_DAYS", 3, minimum=1, maximum=30
+            ),
+            image_account_concurrency=_bounded_int(
+                env, "IMAGE_ACCOUNT_CONCURRENCY", 3, minimum=1, maximum=10
+            ),
+            media_cleanup_interval_minutes=_bounded_int(
+                env, "MEDIA_CLEANUP_INTERVAL_MINUTES", 30, minimum=0, maximum=1440
+            ),
         )
 
 

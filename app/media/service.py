@@ -50,6 +50,7 @@ from app.media.models import (
     INVALID_INPUT,
     MAX_URL_TTL_SECONDS,
     NOT_FOUND,
+    WRITE_FAILED,
     MediaStorageError,
     StoredImage,
     detect_format,
@@ -317,6 +318,9 @@ class MediaService:
         page: int = 1,
         state: ImageState | str | None = None,
         format: str | None = None,
+        tag: str | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
         now: datetime | None = None,
     ) -> AdminImagePage:
         """管理面只读安全分页：固定 25/页，状态默认 ``active``。
@@ -331,7 +335,13 @@ class MediaService:
         cutoff = format_utc(_moment(now))
         try:
             total = repository.count_admin_images(
-                self._conn, state=resolved, format=fmt, now=cutoff
+                self._conn,
+                state=resolved,
+                format=fmt,
+                now=cutoff,
+                created_from=created_from,
+                created_to=created_to,
+                tag=tag,
             )
             total_pages = max(
                 1, (total + ADMIN_IMAGE_PAGE_SIZE - 1) // ADMIN_IMAGE_PAGE_SIZE
@@ -345,6 +355,9 @@ class MediaService:
                 now=cutoff,
                 limit=ADMIN_IMAGE_PAGE_SIZE,
                 offset=(page - 1) * ADMIN_IMAGE_PAGE_SIZE,
+                created_from=created_from,
+                created_to=created_to,
+                tag=tag,
             )
         except sqlite3.Error:
             raise media_error(DB_FAILED) from None
@@ -399,6 +412,234 @@ class MediaService:
                 )
             )
         return tuple(items)
+
+    # ---------------------------------------------------------------- 图片库运维
+    def set_tags(
+        self, image_id: str, tags: object, *, now: datetime | None = None
+    ) -> AdminImageListItem:
+        """覆盖设置标签（最多 10 个，自动去重/小写）；不存在或已删除固定 404。"""
+        from app.media.admin import normalize_tags
+        from app.media import library_repository
+
+        clean_id = require_image_id(image_id)
+        normalized = normalize_tags(tags)
+        cutoff = format_utc(_moment(now))
+        try:
+            record = repository.get_image(self._conn, clean_id)
+        except sqlite3.Error:
+            raise media_error(DB_FAILED) from None
+        if record is None or record.deleted_at is not None:
+            raise media_error(NOT_FOUND)
+        try:
+            with _transaction(self._conn):
+                if not library_repository.update_image_tags(
+                    self._conn, image_id=clean_id, tags=normalized
+                ):
+                    raise media_error(NOT_FOUND)
+        except sqlite3.Error:
+            raise media_error(DB_FAILED) from None
+        item = self.image_summary(clean_id, now=now)
+        if item is None:  # pragma: no cover
+            raise media_error(NOT_FOUND)
+        return item
+
+    def list_tags(self) -> tuple[str, ...]:
+        from app.media import library_repository
+
+        try:
+            return library_repository.list_image_tags(self._conn)
+        except sqlite3.Error:
+            raise media_error(DB_FAILED) from None
+
+    def stats(self, *, now: datetime | None = None) -> dict[str, int]:
+        """图片数量/字节与磁盘空间（只读；失败固定 code）。"""
+        from app.media import library_repository
+
+        cutoff = format_utc(_moment(now))
+        try:
+            data = library_repository.image_stats(self._conn, now=cutoff)
+        except sqlite3.Error:
+            raise media_error(DB_FAILED) from None
+        free, total = storage.disk_usage_snapshot(self._media_dir)
+        data["disk_free_bytes"] = int(free)
+        data["disk_total_bytes"] = int(total)
+        return data
+
+    def ensure_thumbnail(self, image_id: str) -> Path:
+        """生成/复用 320px PNG 缩略图（只读原图；失败固定 write_failed）。"""
+        clean_id = require_image_id(image_id)
+        record, target = self.open_active_image(clean_id)
+        thumb = storage.thumbnail_path(self._media_dir, clean_id)
+        try:
+            if thumb.is_file() and thumb.stat().st_mtime >= target.stat().st_mtime:
+                return thumb
+        except OSError:
+            pass
+        try:
+            import io
+
+            from PIL import Image, ImageOps
+
+            with Image.open(target) as image:
+                image = ImageOps.exif_transpose(image)
+                if image.mode not in {"RGB", "RGBA"}:
+                    image = image.convert("RGB")
+                image.thumbnail((320, 320), Image.LANCZOS)
+                buffer = io.BytesIO()
+                image.save(buffer, format="PNG", optimize=True)
+            return storage.write_thumbnail(
+                self._media_dir, clean_id, buffer.getvalue()
+            )
+        except MediaStorageError:
+            raise
+        except Exception:
+            raise media_error(WRITE_FAILED) from None
+
+    def zip_images(self, image_ids: object) -> bytes:
+        """把选中的活跃图片打包为 ZIP（字节）；单次上限 200 MB。"""
+        import io
+        import zipfile
+
+        clean_ids = require_batch_ids(image_ids)
+        buffer = io.BytesIO()
+        added = 0
+        total = 0
+        used_names: set[str] = set()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for image_id in clean_ids:
+                try:
+                    record, target = self.open_active_image(image_id)
+                except MediaStorageError:
+                    continue
+                try:
+                    payload = target.read_bytes()
+                except OSError:
+                    continue
+                total += len(payload)
+                if total > 200 * 1024 * 1024:
+                    raise media_error(INVALID_INPUT)
+                name = f"{image_id}.{EXTENSIONS.get(record.format, 'png')}"
+                if name in used_names:
+                    continue
+                used_names.add(name)
+                archive.writestr(name, payload)
+                added += 1
+        if added == 0:
+            raise media_error(NOT_FOUND)
+        return buffer.getvalue()
+
+    def compress_images(self) -> dict[str, int]:
+        """重新压缩 PNG（Pillow optimize），仅在更小时替换并回写 bytes/sha256。"""
+        import os
+
+        from app.media import library_repository
+
+        rows = self._conn.execute(
+            "SELECT id, path FROM images WHERE deleted_at IS NULL AND format = 'png'"
+        ).fetchall()
+        compressed = 0
+        saved = 0
+        for row in rows:
+            image_id = str(row[0])
+            relative = str(row[1])
+            try:
+                target = storage.resolve_image_path(self._media_dir, relative)
+            except MediaStorageError:
+                continue
+            try:
+                original = target.stat().st_size
+                from io import BytesIO
+
+                from PIL import Image, ImageOps
+
+                with Image.open(target) as image:
+                    image = ImageOps.exif_transpose(image)
+                    buffer = BytesIO()
+                    image.save(buffer, format="PNG", optimize=True)
+                payload = buffer.getvalue()
+                if not payload or len(payload) >= original:
+                    continue
+                temp = target.with_name(target.name + ".tmp-compress")
+                fd = os.open(
+                    temp,
+                    os.O_WRONLY
+                    | os.O_CREAT
+                    | os.O_TRUNC
+                    | getattr(os, "O_BINARY", 0),
+                    storage.FILE_MODE,
+                )
+                try:
+                    os.write(fd, payload)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                os.replace(temp, target)
+            except Exception:
+                try:
+                    target.with_name(target.name + ".tmp-compress").unlink()
+                except OSError:
+                    pass
+                continue
+            try:
+                with _transaction(self._conn):
+                    library_repository.update_image_content(
+                        self._conn,
+                        image_id=image_id,
+                        size_bytes=len(payload),
+                        sha256=sha256_hex(payload),
+                    )
+            except sqlite3.Error:
+                continue
+            compressed += 1
+            saved += original - len(payload)
+            storage.delete_thumbnail(self._media_dir, image_id)
+        return {"compressed": compressed, "saved_bytes": saved}
+
+    def delete_to_target(
+        self, target_free_bytes: int, *, now: datetime | None = None
+    ) -> dict[str, int]:
+        """删除最旧的活跃、非永久图片，直到可用空间达到目标（软删除）。"""
+        from app.media import library_repository
+
+        if type(target_free_bytes) is not int or target_free_bytes <= 0:
+            raise media_error(INVALID_INPUT)
+        cutoff = format_utc(_moment(now))
+        free, _total = storage.disk_usage_snapshot(self._media_dir)
+        removed = 0
+        freed = 0
+        try:
+            candidates = library_repository.list_oldest_active(
+                self._conn, now=cutoff, limit=5000
+            )
+        except sqlite3.Error:
+            raise media_error(DB_FAILED) from None
+        for image_id, relative in candidates:
+            if free >= target_free_bytes:
+                break
+            if removed >= 500:
+                break
+            try:
+                size = storage.resolve_image_path(
+                    self._media_dir, relative
+                ).stat().st_size
+            except (MediaStorageError, OSError):
+                size = 0
+            try:
+                storage.delete_image(self._media_dir, relative)
+            except MediaStorageError:
+                pass
+            try:
+                with _transaction(self._conn):
+                    repository.mark_deleted(
+                        self._conn, image_id, deleted_at=cutoff
+                    )
+            except sqlite3.Error:
+                raise media_error(DB_FAILED) from None
+            storage.delete_thumbnail(self._media_dir, image_id)
+            removed += 1
+            freed += size
+            free += size
+        return {"removed": removed, "freed_bytes": freed, "free_bytes": free}
 
     def batch_delete_results(
         self, image_ids: object, *, now: datetime | None = None
@@ -469,6 +710,15 @@ class MediaService:
         except MediaStorageError:
             raise media_error(NOT_FOUND) from None
         return record, target
+
+    # ---------------------------------------------------------------- 对外 URL
+    def build_public_url(self, image_id: str) -> str:
+        """稳定公开 URL（与参考项目一致）：随机 32hex ID 即能力凭据。
+
+        不依赖签名/到期；``build_signed_url`` 仍保留给需要显式签名的场景。
+        """
+        clean_id = require_image_id(image_id)
+        return f"{self._base_url.rstrip('/')}/media/images/{clean_id}"
 
     # ---------------------------------------------------------------- 签名 URL
     def build_signed_url(

@@ -28,7 +28,7 @@ def _payload(**overrides: object) -> dict:
     payload: dict[str, object] = {
         "format": FORMAT_NAME,
         "format_version": FORMAT_VERSION,
-        "schema_version": 7,
+        "schema_version": 12,
         "created_at": "2026-01-01T00:00:00Z",
         "database": {"path": DB_SNAPSHOT_PATH, "size": 4096, "sha256": "a" * 64},
         "media": [{"path": MEDIA_PATH, "size": 3, "sha256": "b" * 64}],
@@ -49,7 +49,7 @@ class ManifestParseTests(unittest.TestCase):
 
     def test_roundtrip_is_stable(self) -> None:
         manifest = parse_manifest(_dump(_payload()))
-        self.assertEqual(manifest.schema_version, 7)
+        self.assertEqual(manifest.schema_version, 12)
         self.assertEqual(manifest.media_count, 1)
         self.assertEqual(parse_manifest(manifest_to_bytes(manifest)), manifest)
 
@@ -175,7 +175,7 @@ class ManifestParseTests(unittest.TestCase):
         with self.assertRaises(BackupError):
             Manifest(
                 format_version=FORMAT_VERSION,
-                schema_version=7,
+                schema_version=12,
                 created_at="2026-01-01T00:00:00Z",
                 database=FileEntry(path=DB_SNAPSHOT_PATH, size=1, sha256="a" * 64),
                 media=[entry],  # type: ignore[arg-type]

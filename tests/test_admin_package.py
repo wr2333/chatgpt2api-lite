@@ -73,12 +73,39 @@ class AdminPackageBoundaryTests(unittest.TestCase):
                 '@router.post("/admin/accounts/import/cancel")',
                 '@router.post("/admin/accounts/{account_id}/enable")',
                 '@router.post("/admin/accounts/{account_id}/disable")',
+                '@router.get("/admin/accounts/{account_id}/credentials")',
+                '@router.post("/admin/accounts/{account_id}/credentials")',
+                '@router.post("/admin/accounts/batch-enable")',
+                '@router.post("/admin/accounts/batch-disable")',
+                '@router.post("/admin/accounts/refresh")',
+                '@router.get("/admin/accounts/refresh/progress")',
+                '@router.post("/admin/accounts/export")',
+                '@router.post("/admin/accounts/{account_id}/refresh")',
                 '@router.post("/admin/accounts/{account_id}/delete")',
                 '@router.get("/admin/images")',
                 '@router.get("/admin/images/{image_id}/content")',
                 '@router.post("/admin/images/{image_id}/download")',
                 '@router.post("/admin/images/{image_id}/delete")',
                 '@router.post("/admin/images/batch-delete")',
+                '@router.get("/admin/images/{image_id}/thumbnail")',
+                '@router.post("/admin/images/zip")',
+                '@router.post("/admin/images/compress")',
+                '@router.post("/admin/images/delete-to-target")',
+                '@router.post("/admin/images/{image_id}/tags")',
+                '@router.get("/admin/logs")',
+                '@router.post("/admin/accounts/password-login")',
+                '@router.post("/admin/accounts/{account_id}/password-login")',
+                '@router.post("/admin/accounts/import/remote")',
+                '@router.get("/admin/accounts/import/browser")',
+                '@router.post("/admin/accounts/import/browser")',
+                '@router.post("/admin/accounts/import/oauth/start")',
+                '@router.post("/admin/accounts/import/oauth/finish")',
+                '@router.get("/admin/sources")',
+                '@router.post("/admin/sources")',
+                '@router.post("/admin/sources/{source_id}/delete")',
+                '@router.post("/admin/sources/{source_id}/fetch")',
+                '@router.post("/admin/sources/{source_id}/import")',
+                '@router.get("/admin/sources/progress")',
             ],
         )
         for forbidden in (
@@ -138,7 +165,9 @@ class AdminPackageBoundaryTests(unittest.TestCase):
         # Phase 5B：追加且仅追加公开媒体 router。
         self.assertIn("from app.media.routes import router as media_router", source)
         self.assertIn("application.include_router(media_router)", source)
-        self.assertEqual(source.count("include_router("), 3)
+        self.assertIn("from app.api.tasks import router as tasks_router", source)
+        self.assertIn("application.include_router(tasks_router)", source)
+        self.assertEqual(source.count("include_router("), 4)
         self.assertEqual(source.count(".mount("), 1)
         self.assertIsNone(
             re.search(

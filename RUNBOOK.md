@@ -13,6 +13,8 @@
 - 维护命令一律在容器内以 app 用户执行；宿主侧只经由
   `docker compose run --rm --no-deps app ...`（不启动 caddy、不发布端口）或
   `scripts/ops.sh` 固定包装。
+- `app` 需要**出站**访问 `chatgpt.com` 与 `auth.openai.com`（账号额度/令牌刷新）；
+  若目标网络阻断上游，必须在 `.env` 配置 `UPSTREAM_PROXY`（见 §2）。
 
 ## 1. 启动与就绪
 
@@ -193,3 +195,57 @@ python -m unittest tests.test_build_pins
 
 如何查看结果：在 GitHub 仓库的 **Actions** 页选择 `CI` workflow，查看对应 commit / PR 的
 `verify` 与 `multiarch` 两个 job；红色表示失败，点开失败步骤看日志即可（日志不含 secrets）。
+
+## 8. 上游图片链路（账号、代理与冒烟）
+
+真实图片服务依赖“已导入的真实账号 + 可出站的上游网络”：
+
+1. **配置代理（可选但常见）**：上游被网络阻断时在 `.env` 设置
+   `UPSTREAM_PROXY=socks5h://host:port`（或 `http://` / `https://`），然后
+   `docker compose up -d --no-build --force-recreate app` 让环境变量生效。
+   仓库**不**内置代理池、自动轮换或风控规避。
+2. **导入账号**：登录后台 → 「账号」→「导入」，上传 CPA / Sub2API / generic JSON / txt /
+   session / codex 格式文件；页面只显示计数与固定原因标签，不显示凭据、邮箱或新账号 ID。
+3. **验证账号**：账号列表点「刷新」，会真实刷新 access token 并读取生图额度；
+   「额度快照」列显示「剩余 N」/「未知」/「无」。刷新成功即说明 token 与上游网络可用。
+4. **调用 API**：
+
+```sh
+# 后台「设置」页创建 API Key（明文只显示一次）
+curl -sS https://$DOMAIN/v1/models   -H "Authorization: Bearer $API_KEY"
+curl -sS https://$DOMAIN/v1/images/generations   -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json'   -d '{"prompt":"画一只戴墨镜的橘猫","model":"gpt-image-2","n":1,"size":"1024x1024","response_format":"url"}'
+```
+
+返回的 `data[].url` 是短期签名媒体地址（TTL 由「设置 → 运行参数 → URL 有效期」控制，
+默认 600 秒，上限 3600 秒）；需要字节时用 `"response_format":"b64_json"`。
+
+5. **令牌过期与刷新**：账号 access token 临近过期时自动用 refresh token 兑换；
+   若账号状态变为「异常」且生成返回 `upstream_auth_failed`，通常表示 refresh token
+   已被消费/失效（第三方导出工具常见），请重新导出并导入账号，或重新登录获取新 token。
+6. **上游失败语义**：无可用账号 → `503 no_available_account`；额度用尽 →
+   `429 insufficient_quota`（带 `Retry-After`）；上游拒绝内容 → `400 content_policy_violation`；
+   超时 → `504 upstream_timeout`；并发闸门等待超时 → `429 queue_full`。响应体不含上游原文。
+7. **后台维护与账号恢复**：
+   - `REFRESH_ACCOUNT_INTERVAL_MINUTES`（默认 5，0=关闭）定期刷新额度/临期令牌并做 refresh token 保活；
+   - `MEDIA_CLEANUP_INTERVAL_MINUTES`（默认 30，0=关闭）清理到期/遗留媒体，空间低于运行时阈值时删除最旧的非永久图片；
+   - 账号页支持批量刷新/启停、导出（含凭据附件）、凭据编辑、每账号代理；
+   - 密码新增/重登使用 Auth0 + sentinel；遇到 MFA/邮箱验证码会明确失败（不自动取码），需人工处理后再导入。
+8. **远端拉号**：账号页「远端来源」可一次性从 CPA（Bearer secret）或 Sub2API（x-api-key）拉取并导入，不保存服务器地址/密钥，重复账号跳过。
+9. **异步任务与流式**：`POST /api/image-tasks/generations|edits` 返回 202，`GET /api/image-tasks[/{id}]` 查询进度/结果，`POST /api/image-tasks/{id}/resume-poll` 续轮询超时任务；同步端点支持 `stream: true` 的 SSE（`image.generation.chunk`/`result`/`[DONE]`）。
+10. **浏览器/文本导入与 OAuth**：账号页「导入」→「浏览器/文本导入」，支持 Token 行、Session JSON、Codex auth.json、账号 JSON；OAuth 页生成授权链接，浏览器登录后把回调 URL 或 code 粘回兑换。无 MFA 账号可直接成功；MFA 账号会提示人工处理。
+11. **远端来源**：账号页「远端来源」可持久化添加 CPA/Sub2API 服务器（密钥加密保存），拉取文件/账号列表后勾选导入，后台任务带进度；重复账号自动跳过。
+12. **媒体地址**：生成结果返回 `https://$DOMAIN/media/images/<32hex>` 稳定地址（ID 即能力凭据）；旧签名 `exp+sig` 仍兼容。
+13. **手工冒烟（可选，需要真实账号文件）**：在仓库根目录、已安装 `fastapi`/`httpx`/`curl-cffi`
+   的环境里运行：
+
+```sh
+PUBLIC_BASE_URL=https://api.example.test UPSTREAM_PROXY=socks5h://127.0.0.1:10808 python scripts/smoke_upstream.py --account-file /path/to/account.json --data-dir .smoke-data --keep
+```
+
+成功输出 `SMOKE-OK`，并打印媒体字节数、MIME 与账号额度；脚本不打印 token/密码。
+`.smoke-data/` 已在 `.gitignore` 中，验证后可自行删除。
+
+> 已在本机（Windows + 本地 SOCKS5 代理）用真实账号验证生成、编辑、`n=2`、`b64_json`、
+> 额度刷新与签名 URL 下载；**未**在真实 Docker/Debian/Caddy/HTTPS 与 arm64 实机验证。
+> `curl-cffi` 的 manylinux wheel 由 `pyproject.toml` 安装，镜像内不需额外 apt 依赖，
+> 但该结论同样未在真实镜像构建中实测。

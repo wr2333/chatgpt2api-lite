@@ -3,9 +3,10 @@
 边界：
 
 * 只注册 ``GET /media/images/{image_id}``；无列表/上传/删除路由；
-* query 必须**恰好**是 ``exp`` + ``sig``（重复/额外参数一律拒绝）；
-* **先**用媒体签名密钥做规范验签与到期校验（含严格路径语法），**再**查数据库；
-* 签名无效/过期/缺失/已删除/文件缺失/路径不安全/MIME 不符全部统一
+* 无 query 时按随机 32hex 图片 ID 直接读取（ID 即能力凭据，与参考项目一致）；
+* 带 query 时必须是 ``exp`` + ``sig``（重复/额外参数一律拒绝）：先验签并校验到期，
+  再查数据库；两种模式都不接受其它参数；
+* 不存在/过期/已删除/文件缺失/路径不安全/MIME 不符/签名无效全部统一
   ``404``，响应带 ``Cache-Control: no-store`` 与
   ``X-Content-Type-Options: nosniff``；
 * 不校验 API Key、不读取请求 ``Host``/``X-Forwarded-Host`` 推导 URL；
@@ -25,7 +26,7 @@ from fastapi.responses import FileResponse, Response
 
 from app.db import connect
 from app.images.signing import MediaSignatureError, verify_media_path
-from app.media.models import MediaStorageError, mime_for_format
+from app.media.models import MediaStorageError, mime_for_format, require_image_id
 from app.media.service import MediaService
 from app.runtime_settings.models import RuntimeSettingsError
 from app.security import keys as key_files
@@ -51,18 +52,21 @@ def read_media_image(image_id: str, request: Request) -> Response:
     settings = getattr(request.app.state, "settings", None)
     if settings is None:
         return _not_found()
+    media_key = None
     try:
-        media_key = key_files.load_media_signing_key(settings.paths.secrets_dir)
-    except Exception:
+        if request.url.query:
+            media_key = key_files.load_media_signing_key(settings.paths.secrets_dir)
+            # 原始 query 必须恰好是 exp+sig；先验签再判到期，随后才查数据库。
+            clean_id = verify_media_path(
+                media_key,
+                f"/media/images/{image_id}?{request.url.query}",
+                now=int(time.time()),
+            )
+        else:
+            clean_id = require_image_id(image_id)
+    except (MediaSignatureError, ValueError):
         return _not_found()
-    try:
-        # 原始 query 必须恰好是 exp+sig；先验签再判到期，随后才查数据库。
-        clean_id = verify_media_path(
-            media_key,
-            f"/media/images/{image_id}?{request.url.query}",
-            now=int(time.time()),
-        )
-    except MediaSignatureError:
+    except Exception:
         return _not_found()
 
     try:

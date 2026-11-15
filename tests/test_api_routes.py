@@ -51,9 +51,6 @@ FORBIDDEN_PATH_LITERALS = (
     "/responses",
     "/anthropic",
     "/oauth",
-    "text/event-stream",
-    "EventSource",
-    "SSE",
     "WebSocket",
 )
 
@@ -67,14 +64,11 @@ FORBIDDEN_SOURCE_MARKERS = (
     "@router.delete",
     "@router.head",
     "@router.options",
-    "app.images.adapter",
-    "UnconfiguredImageAdapter",
-    "UpstreamImageAdapter",
     "accountFile",
-    "AccountService",
     "read_temporary_credentials",
     "httpx",
     "requests",
+    "curl_cffi",
     "urllib",
     "socket",
     "subprocess",
@@ -84,6 +78,20 @@ FORBIDDEN_SOURCE_MARKERS = (
     "write_text",
     "logging",
     "print(",
+)
+
+REQUIRED_SOURCE_MARKERS = (
+    "from app.upstream.gateway import GenerationOutcome, ImageGateway",
+    "from app.upstream.models import IMAGE_CATALOG",
+    "from app.upstream.errors import UpstreamError, api_error_code",
+    "IMAGE_CATALOG.resolve_generation(",
+    "IMAGE_CATALOG.resolve_edit(",
+    "run_in_threadpool(",
+    "ImageGateway(",
+    "Cache-Control",
+    "X-Content-Type-Options",
+    "api_errors.error_spec(",
+    "api_errors.error_body(",
 )
 
 FORBIDDEN_HTTP_PATHS = (
@@ -201,11 +209,13 @@ class ApiRouteStaticTests(unittest.TestCase):
         source = MAIN_SOURCE.read_text(encoding="utf-8")
         self.assertIn("from app.admin.routes import router as admin_router", source)
         self.assertIn("from app.api.routes import router as api_router", source)
+        self.assertIn("from app.api.tasks import router as tasks_router", source)
         self.assertIn("from app.media.routes import router as media_router", source)
         self.assertIn("application.include_router(admin_router)", source)
         self.assertIn("application.include_router(api_router)", source)
+        self.assertIn("application.include_router(tasks_router)", source)
         self.assertIn("application.include_router(media_router)", source)
-        self.assertEqual(source.count("include_router("), 3)
+        self.assertEqual(source.count("include_router("), 4)
         self.assertEqual(source.count(".mount("), 1)
         self.assertIn('application.mount("/static", StaticFiles(', source)
         self.assertIn("docs_url=None", source)
@@ -218,7 +228,7 @@ class ApiRouteStaticTests(unittest.TestCase):
         self.assertIn('response.headers["X-Content-Type-Options"] = "nosniff"', source)
         self.assertIn("api_errors.error_spec(", source)
         self.assertIn("api_errors.error_body(", source)
-        self.assertIn("api_errors.UPSTREAM_NOT_CONFIGURED", source)
+        self.assertIn("api_errors.MEDIA_STORAGE_FULL", source)
         self.assertIn("api_errors.PAYLOAD_TOO_LARGE", source)
         self.assertIn("authenticate(", source)
         self.assertIn("FieldCipher.from_secrets_dir(", source)
@@ -227,6 +237,12 @@ class ApiRouteStaticTests(unittest.TestCase):
         self.assertIn("finally:", source)
         self.assertIn("conn.close()", source)
         self.assertNotIn("app.state.api", source)
+
+    def test_router_delegates_to_upstream_gateway(self) -> None:
+        source = ROUTES_SOURCE.read_text(encoding="utf-8")
+        for marker in REQUIRED_SOURCE_MARKERS:
+            with self.subTest(marker=marker):
+                self.assertIn(marker, source)
 
     def test_error_catalog_exposes_payload_too_large_413(self) -> None:
         from app.api import errors
@@ -605,11 +621,57 @@ class ApiHttpTests(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        from app.api import routes as api_routes
+
+        self.routes_module = api_routes
+        cipher_patcher = mock.patch.object(
+            api_routes,
+            "_open_cipher",
+            lambda paths: FieldCipher.from_secrets_dir(
+                paths.secrets_dir, allow_non_posix=os.name != "posix"
+            ),
+        )
+        cipher_patcher.start()
+        self.addCleanup(cipher_patcher.stop)
         self.app = create_app(self.settings)
         self.client = TestClient(self.app)
         self.client.__enter__()
         self.addCleanup(self.client.__exit__, None, None, None)
         self.token = self._create_key("test-key")
+
+    def _fake_outcome(self, count: int = 1):
+        from app.media.models import StoredImage
+        from app.upstream.gateway import GenerationOutcome
+
+        images = tuple(
+            StoredImage(
+                id=f"{index:032x}",
+                account_id=None,
+                format="png",
+                bytes=8,
+                sha256="a" * 64,
+                path=f"images/{index:032x}.png",
+                created_at="2026-01-01T00:00:00.000000Z",
+                expires_at=None,
+                deleted_at=None,
+            )
+            for index in range(1, count + 1)
+        )
+        return GenerationOutcome(
+            images=images,
+            payloads=tuple(b"PNGDATA" for _ in images),
+            urls=tuple(
+                f"https://api.example.test/media/images/{item.id}" for item in images
+            ),
+            account_id="f" * 32,
+        )
+
+    def _patch_gateway(self, *, outcome=None, error=None):
+        fake = mock.Mock(return_value=outcome or self._fake_outcome(), side_effect=error)
+        patcher = mock.patch.object(self.routes_module, "_run_gateway", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return fake
 
     def _create_key(self, name: str) -> str:
         conn = connect(self.settings.paths.db_path)
@@ -663,42 +725,150 @@ class ApiHttpTests(unittest.TestCase):
                 self._assert_error(denied, 401, "authentication_failed")
                 self.assertNotIn(fake, denied.text)
 
-    def test_models_returns_empty_openai_list(self) -> None:
+    def test_models_returns_image_catalog(self) -> None:
         response = self.client.get("/v1/models", headers=self._auth_headers())
         self.assertEqual(response.status_code, 200)
         self._assert_secure_headers(response)
-        self.assertEqual(response.json(), {"object": "list", "data": []})
+        body = response.json()
+        self.assertEqual(body["object"], "list")
+        ids = [item["id"] for item in body["data"]]
+        self.assertIn("gpt-image-2", ids)
+        self.assertEqual(ids.count("gpt-image-2"), 1)
 
-    def test_generations_valid_request_is_fixed_503(self) -> None:
+    def test_cors_allows_cross_origin_reads(self) -> None:
+        response = self.client.get(
+            "/v1/models",
+            headers={**self._auth_headers(), "Origin": "https://app.example.test"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("access-control-allow-origin"), "*")
+
+    def test_generations_valid_request_returns_urls(self) -> None:
+        self._patch_gateway(outcome=self._fake_outcome(2))
         response = self._post_json(
             "/v1/images/generations",
             {
                 "prompt": "a cat",
-                "model": "test-model",
+                "model": "gpt-image-2",
                 "n": 2,
                 "size": "1024x1024",
                 "quality": "high",
-                "response_format": "b64_json",
+                "response_format": "url",
                 "stream": False,
                 "unknown_field": {"ignored": True},
             },
         )
-        self._assert_error(response, 503, "upstream_not_configured")
-        self.assertEqual(response.json()["error"]["type"], "server_error")
+        self.assertEqual(response.status_code, 200, msg=response.text)
+        self._assert_secure_headers(response)
+        body = response.json()
+        self.assertEqual(len(body["data"]), 2)
+        for item in body["data"]:
+            self.assertTrue(
+                item["url"].startswith("https://api.example.test/media/images/")
+            )
+            self.assertEqual(set(item), {"url", "revised_prompt"})
+
+    def test_generations_b64_json_returns_base64_payload(self) -> None:
+        self._patch_gateway()
+        response = self._post_json(
+            "/v1/images/generations",
+            {
+                "prompt": "a cat",
+                "model": "gpt-image-2",
+                "response_format": "b64_json",
+            },
+        )
+        self.assertEqual(response.status_code, 200, msg=response.text)
+        self.assertEqual(len(response.json()["data"]), 1)
+        self.assertIn("b64_json", response.json()["data"][0])
+
+    def test_generations_stream_returns_sse_chunks(self) -> None:
+        from app.api import routes as api_routes
+
+        class FakeGateway:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def generate(self, contract, *, progress=None):
+                if progress is not None:
+                    progress("generating")
+                return self._fake_outcome()
+
+            def _fake_outcome(self):
+                return ApiHttpTests._fake_outcome(self)
+
+        fake = FakeGateway()
+        with mock.patch.object(api_routes, "ImageGateway", lambda *a, **k: fake):
+            response = self._post_json(
+                "/v1/images/generations",
+                {
+                    "prompt": "a cat",
+                    "model": "gpt-image-2",
+                    "stream": True,
+                    "response_format": "url",
+                },
+            )
+        self.assertEqual(response.status_code, 200, msg=response.text)
+        self.assertIn("text/event-stream", response.headers.get("content-type", ""))
+        self.assertIn("image.generation.chunk", response.text)
+        self.assertIn("image.generation.result", response.text)
+        self.assertIn("[DONE]", response.text)
+
+    def test_generations_upstream_errors_are_fixed(self) -> None:
+        from app.media.models import DISK_LOW, MediaStorageError
+        from app.upstream.errors import UpstreamContentPolicy, UpstreamError
+
+        cases = (
+            (UpstreamContentPolicy(), 400, "content_policy_violation"),
+            (UpstreamError(), 502, "upstream_error"),
+            (MediaStorageError(DISK_LOW), 507, "media_storage_full"),
+            (MediaStorageError("db_failed"), 500, "media_storage_failed"),
+            (RuntimeError("raw upstream text"), 500, "internal_error"),
+        )
+        for error, status, code in cases:
+            with self.subTest(code=code):
+                fake = mock.Mock(side_effect=error)
+                with mock.patch.object(self.routes_module, "_run_gateway", fake):
+                    response = self._post_json(
+                        "/v1/images/generations",
+                        {"prompt": "a cat", "model": "gpt-image-2"},
+                    )
+                self._assert_error(response, status, code)
+                self.assertNotIn("raw upstream text", response.text)
+
+    def test_insufficient_quota_sets_retry_after(self) -> None:
+        from app.upstream.errors import UpstreamNoQuota
+
+        fake = mock.Mock(side_effect=UpstreamNoQuota(retry_after=42))
+        with mock.patch.object(self.routes_module, "_run_gateway", fake):
+            response = self._post_json(
+                "/v1/images/generations",
+                {"prompt": "a cat", "model": "gpt-image-2"},
+            )
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.headers.get("retry-after"), "42")
+        self.assertEqual(response.json()["error"]["code"], "insufficient_quota")
 
     def test_generations_contract_errors_are_fixed_400(self) -> None:
         cases = (
             ({}, "invalid_prompt"),
             ({"prompt": "a cat"}, "invalid_model"),
-            ({"prompt": "", "model": "m"}, "invalid_prompt"),
+            ({"prompt": "", "model": "gpt-image-2"}, "invalid_prompt"),
             ({"prompt": "a cat", "model": "", "n": 1}, "invalid_model"),
-            ({"prompt": "a cat", "model": "m", "n": 0}, "invalid_n"),
-            ({"prompt": "a cat", "model": "m", "n": 5}, "invalid_n"),
-            ({"prompt": "a cat", "model": "m", "n": True}, "invalid_n"),
-            ({"prompt": "a cat", "model": "m", "stream": True}, "stream_unsupported"),
-            ({"prompt": "a cat", "model": "m", "stream": "yes"}, "invalid_request"),
+            ({"prompt": "a cat", "model": "unknown-model"}, "model_not_found"),
+            ({"prompt": "a cat", "model": "gpt-image-2", "n": 0}, "invalid_n"),
+            ({"prompt": "a cat", "model": "gpt-image-2", "n": 5}, "invalid_n"),
+            ({"prompt": "a cat", "model": "gpt-image-2", "n": True}, "invalid_n"),
             (
-                {"prompt": "a cat", "model": "m", "response_format": "png"},
+                {"prompt": "a cat", "model": "gpt-image-2", "stream": "yes"},
+                "invalid_request",
+            ),
+            (
+                {
+                    "prompt": "a cat",
+                    "model": "gpt-image-2",
+                    "response_format": "png",
+                },
                 "response_format_unsupported",
             ),
         )
@@ -737,10 +907,12 @@ class ApiHttpTests(unittest.TestCase):
         )
         self._assert_error(response, 413, "payload_too_large")
 
-    def test_edits_valid_multipart_is_fixed_503(self) -> None:
+    def test_edits_valid_multipart_returns_urls(self) -> None:
+        self._patch_gateway()
         body = _multipart(
             _part("prompt", data="make it blue".encode()),
-            _part("model", data="test-model".encode()),
+            _part("model", data="gpt-image-2".encode()),
+            _part("response_format", data=b"url"),
             _part("image", data=b"\x89PNG-first", filename="a.png", mime="image/png"),
             _part("image[]", data=b"\x89PNG-second", filename="b.png", mime="image/png"),
         )
@@ -749,14 +921,17 @@ class ApiHttpTests(unittest.TestCase):
             content=body,
             headers={**self._auth_headers(), "Content-Type": _content_type()},
         )
-        self._assert_error(response, 503, "upstream_not_configured")
+        self.assertEqual(response.status_code, 200, msg=response.text)
+        self.assertEqual(len(response.json()["data"]), 1)
+        self.assertIn("url", response.json()["data"][0])
+        self.assertIn("revised_prompt", response.json()["data"][0])
 
     def test_edits_contract_errors_are_fixed_400(self) -> None:
         image = _part("image", data=b"\x89PNG-data", filename="a.png", mime="image/png")
         cases = (
             (
                 _multipart(
-                    _part("model", data=b"m"),
+                    _part("model", data=b"gpt-image-2"),
                     _part("image", data=b"\x89PNG", filename="a.png"),
                 ),
                 "invalid_prompt",
@@ -766,13 +941,21 @@ class ApiHttpTests(unittest.TestCase):
                 "invalid_model",
             ),
             (
-                _multipart(_part("prompt", data=b"x"), _part("model", data=b"m")),
+                _multipart(
+                    _part("prompt", data=b"x"),
+                    _part("model", data=b"unknown-model"),
+                    _part("image", data=b"\x89PNG", filename="a.png"),
+                ),
+                "model_not_found",
+            ),
+            (
+                _multipart(_part("prompt", data=b"x"), _part("model", data=b"gpt-image-2")),
                 "invalid_image",
             ),
             (
                 _multipart(
                     _part("prompt", data=b"x"),
-                    _part("model", data=b"m"),
+                    _part("model", data=b"gpt-image-2"),
                     _part("image", data=b"https://example.test/a.png"),
                 ),
                 "invalid_image",
@@ -780,7 +963,7 @@ class ApiHttpTests(unittest.TestCase):
             (
                 _multipart(
                     _part("prompt", data=b"x"),
-                    _part("model", data=b"m"),
+                    _part("model", data=b"gpt-image-2"),
                     _part("image", data=b"\x89PNG", filename="a.png"),
                     _part("mask", data=b"\x89PNG", filename="m1.png"),
                     _part("mask", data=b"\x89PNG", filename="m2.png"),
@@ -790,16 +973,7 @@ class ApiHttpTests(unittest.TestCase):
             (
                 _multipart(
                     _part("prompt", data=b"x"),
-                    _part("model", data=b"m"),
-                    _part("image", data=b"\x89PNG", filename="a.png"),
-                    _part("stream", data=b"true"),
-                ),
-                "stream_unsupported",
-            ),
-            (
-                _multipart(
-                    _part("prompt", data=b"x"),
-                    _part("model", data=b"m"),
+                    _part("model", data=b"gpt-image-2"),
                     _part("image", data=b"\x89PNG", filename="a.png"),
                     _part("n", data=b"many"),
                 ),
@@ -818,7 +992,7 @@ class ApiHttpTests(unittest.TestCase):
     def test_edits_overlong_n_is_fixed_400(self) -> None:
         body = _multipart(
             _part("prompt", data=b"x"),
-            _part("model", data=b"m"),
+            _part("model", data=b"gpt-image-2"),
             _part("image", data=b"\x89PNG", filename="a.png"),
             _part("n", data=b"9" * 5000),
         )
@@ -833,7 +1007,7 @@ class ApiHttpTests(unittest.TestCase):
     def test_edits_rejects_more_than_sixteen_images(self) -> None:
         body = _multipart(
             _part("prompt", data=b"x"),
-            _part("model", data=b"m"),
+            _part("model", data=b"gpt-image-2"),
             *[
                 _part("image[]", data=b"p", filename=f"{index}.png")
                 for index in range(17)
@@ -846,16 +1020,45 @@ class ApiHttpTests(unittest.TestCase):
         )
         self._assert_error(response, 400, "invalid_image")
 
-    def test_edits_only_accepts_multipart(self) -> None:
+    def test_edits_json_without_images_is_invalid_image(self) -> None:
         response = self._post_json(
-            "/v1/images/edits", {"prompt": "x", "model": "m"}
+            "/v1/images/edits", {"prompt": "x", "model": "gpt-image-2"}
         )
-        self._assert_error(response, 400, "invalid_request")
+        self._assert_error(response, 400, "invalid_image")
+
+    def test_edits_accepts_json_data_url(self) -> None:
+        import base64
+
+        self._patch_gateway()
+        png = bytes([137, 80, 78, 71, 13, 10, 26, 10]) + b"payload"
+        data_url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        response = self._post_json(
+            "/v1/images/edits",
+            {
+                "prompt": "make it blue",
+                "model": "gpt-image-2",
+                "images": [{"image_url": data_url}],
+                "response_format": "b64_json",
+            },
+        )
+        self.assertEqual(response.status_code, 200, msg=response.text)
+        self.assertIn("b64_json", response.json()["data"][0])
+
+    def test_edits_json_rejects_private_image_url(self) -> None:
+        response = self._post_json(
+            "/v1/images/edits",
+            {
+                "prompt": "x",
+                "model": "gpt-image-2",
+                "images": ["http://127.0.0.1/secret.png"],
+            },
+        )
+        self._assert_error(response, 400, "invalid_image")
 
     def test_edits_rejects_oversized_body_with_413(self) -> None:
         body = _multipart(
             _part("prompt", data=b"x"),
-            _part("model", data=b"m"),
+            _part("model", data=b"gpt-image-2"),
             _part("image", data=b"a" * 70_000, filename="a.png"),
         )
         response = self.client.post(

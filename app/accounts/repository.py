@@ -34,6 +34,7 @@ __all__ = [
     "get_account_summary",
     "insert_account",
     "insert_audit",
+    "list_account_ids",
     "list_accounts",
     "read_secret",
     "secret_fields",
@@ -48,18 +49,25 @@ _METADATA_COLUMNS = frozenset(
         "account_id",
         "jwt_sub",
         "email_hash",
+        "email_hint",
+        "proxy",
         "plan_type",
         "quota_snapshot",
         "quota_reset_at",
         "last_refresh_at",
         "consecutive_failures",
+        "success_count",
+        "fail_count",
+        "last_used_at",
+        "last_error",
     }
 )
 
 _COLUMNS = (
-    "id, account_id, jwt_sub, email_hash, source_type, status, disabled, "
-    "plan_type, quota_snapshot, quota_reset_at, last_refresh_at, "
-    "consecutive_failures, created_at, updated_at"
+    "id, account_id, jwt_sub, email_hash, email_hint, proxy, source_type, "
+    "status, disabled, plan_type, quota_snapshot, quota_reset_at, "
+    "last_refresh_at, consecutive_failures, success_count, fail_count, "
+    "last_used_at, last_error, created_at, updated_at"
 )
 
 # 只读列表列：绝不包含 account_id/jwt_sub/email_hash/quota 快照 JSON，
@@ -72,7 +80,18 @@ _LIST_COLUMNS = (
     "quota_reset_at",
     "last_refresh_at",
     "created_at",
+    "email_hint",
+    "proxy",
+    "success_count",
+    "fail_count",
+    "last_used_at",
+    "last_error",
     "CASE WHEN quota_snapshot IS NULL THEN 0 ELSE 1 END AS has_quota_snapshot",
+    (
+        "CASE WHEN quota_snapshot IS NULL OR NOT json_valid(quota_snapshot) THEN NULL "
+        "ELSE CAST(json_extract(quota_snapshot, '$.quota') AS INTEGER) END "
+        "AS quota_remaining"
+    ),
 )
 _LIST_SELECT = ", ".join(_LIST_COLUMNS)
 
@@ -104,6 +123,12 @@ def _row_to_view(row: sqlite3.Row) -> AccountView:
         consecutive_failures=int(row["consecutive_failures"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        email_hint=row["email_hint"],
+        proxy=row["proxy"],
+        success_count=int(row["success_count"]),
+        fail_count=int(row["fail_count"]),
+        last_used_at=row["last_used_at"],
+        last_error=row["last_error"],
     )
 
 
@@ -124,6 +149,15 @@ def _row_to_list_item(row: sqlite3.Row) -> AdminAccountListItem:
         last_refresh_at=row["last_refresh_at"],
         created_at=str(row["created_at"]),
         has_quota_snapshot=bool(row["has_quota_snapshot"]),
+        quota_remaining=(
+            None if row["quota_remaining"] is None else int(row["quota_remaining"])
+        ),
+        email_hint=row["email_hint"],
+        proxy=row["proxy"],
+        success_count=int(row["success_count"]),
+        fail_count=int(row["fail_count"]),
+        last_used_at=row["last_used_at"],
+        last_error=row["last_error"],
     )
 
 
@@ -155,6 +189,20 @@ def count_accounts(
     where, params = _list_where(status, source_type)
     row = conn.execute(f"SELECT COUNT(*) FROM accounts{where}", params).fetchone()
     return 0 if row is None else int(row[0])
+
+
+def list_account_ids(
+    conn: sqlite3.Connection, *, limit: int = 1000, only_enabled: bool = False
+) -> tuple[str, ...]:
+    """只读账号 ID 列表（批量刷新/导出用）；不读凭据、不解密。"""
+    if type(limit) is not int or not 1 <= limit <= 5000:
+        raise ValueError("limit 必须是 1..5000 的整数")
+    where = " WHERE disabled = 0" if only_enabled else ""
+    rows = conn.execute(
+        f"SELECT id FROM accounts{where} ORDER BY created_at DESC, id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return tuple(str(row[0]) for row in rows)
 
 
 def list_accounts(
@@ -229,6 +277,8 @@ def insert_account(
     account_id: str | None = None,
     jwt_sub: str | None = None,
     email_hash: str | None = None,
+    email_hint: str | None = None,
+    proxy: str | None = None,
     plan_type: str | None = None,
     quota_snapshot_json: str | None = None,
     quota_reset_at: str | None = None,
@@ -241,16 +291,18 @@ def insert_account(
     conn.execute(
         """
         INSERT INTO accounts (
-            id, account_id, jwt_sub, email_hash, source_type, status, disabled,
-            plan_type, quota_snapshot, quota_reset_at, last_refresh_at,
-            consecutive_failures, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+            id, account_id, jwt_sub, email_hash, email_hint, proxy, source_type,
+            status, disabled, plan_type, quota_snapshot, quota_reset_at,
+            last_refresh_at, consecutive_failures, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
         """,
         (
             local_id,
             account_id,
             jwt_sub,
             email_hash,
+            email_hint,
+            proxy,
             source_type.value,
             status,
             1 if disabled else 0,

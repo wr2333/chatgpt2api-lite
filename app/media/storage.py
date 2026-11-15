@@ -48,6 +48,11 @@ from app.media.models import (
 
 __all__ = [
     "DIR_MODE",
+    "THUMBNAIL_DIRNAME",
+    "delete_thumbnail",
+    "thumbnail_dir",
+    "thumbnail_path",
+    "write_thumbnail",
     "FILE_MODE",
     "cleanup_artifacts",
     "delete_image",
@@ -62,11 +67,14 @@ __all__ = [
 
 DIR_MODE: Final = 0o750
 FILE_MODE: Final = 0o600
+THUMBNAIL_DIRNAME: Final = "thumbnails"
 
 # 读取用途的打开标志：POSIX 上尽量不跟随符号链接（Windows 无此标志，
 # 由前置 lstat 与 inode 一致性校验兜底）。
+_BINARY_FLAG: Final = getattr(os, "O_BINARY", 0)
 _READ_FLAGS: Final = (
     os.O_RDONLY
+    | _BINARY_FLAG
     | getattr(os, "O_NOFOLLOW", 0)
     | getattr(os, "O_BINARY", 0)
     | getattr(os, "O_CLOEXEC", 0)
@@ -185,7 +193,7 @@ def write_image(
     temp_name = f".tmp-{secrets.token_hex(8)}"
     temp = directory / temp_name
     try:
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY_FLAG, FILE_MODE)
     except OSError:
         raise media_error(WRITE_FAILED) from None
     replaced = False
@@ -382,3 +390,55 @@ def disk_allows(
     if free < min_free_bytes:
         return False
     return not (Decimal(free) / Decimal(total) < min_free_ratio)
+
+def thumbnail_dir(media_dir: str | os.PathLike[str]) -> Path:
+    """``<media>/thumbnails``：安全创建并返回真实目录。"""
+    root = prepare_root(media_dir)
+    directory = root / THUMBNAIL_DIRNAME
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise media_error(WRITE_FAILED) from None
+    _lstat_dir(directory, WRITE_FAILED)
+    return directory
+
+
+def thumbnail_path(media_dir: str | os.PathLike[str], image_id: str) -> Path:
+    from app.media.models import require_image_id
+
+    clean_id = require_image_id(image_id)
+    return thumbnail_dir(media_dir) / f"{clean_id}.png"
+
+
+def write_thumbnail(
+    media_dir: str | os.PathLike[str], image_id: str, data: bytes
+) -> Path:
+    """原子写入缩略图（0600）；失败固定 ``write_failed``。"""
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise media_error(WRITE_FAILED)
+    target = thumbnail_path(media_dir, image_id)
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _BINARY_FLAG, FILE_MODE)
+        try:
+            os.write(fd, bytes(data))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, target)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise media_error(WRITE_FAILED) from None
+    return target
+
+
+def delete_thumbnail(media_dir: str | os.PathLike[str], image_id: str) -> None:
+    try:
+        thumbnail_path(media_dir, image_id).unlink()
+    except FileNotFoundError:
+        return
+    except (OSError, Exception):
+        return
