@@ -264,7 +264,8 @@ sh scripts/ops.sh readiness
 真实图片服务依赖“已导入的真实账号 + 可出站的上游网络”：
 
 1. **配置代理（可选但常见）**：上游被网络阻断时在 `.env` 设置
-   `UPSTREAM_PROXY=socks5h://host:port`（或 `http://` / `https://`），然后
+   `UPSTREAM_PROXY=socks5h://host:port`（或 `http://` / `https://`）；单文件部署时直接取消
+   `deploy/docker-compose.yml` 中 `UPSTREAM_PROXY` 那一行的注释。然后
    `docker compose up -d --no-build --force-recreate app` 让环境变量生效。
    仓库**不**内置代理池、自动轮换或风控规避。
 2. **登录后台**：初始用户名/密码均为 `admin`，首次登录强制修改用户名和密码；初始密码文件位于密钥卷 `/data/secrets/admin-initial-password.txt`。
