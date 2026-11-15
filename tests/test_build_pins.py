@@ -6,16 +6,20 @@
   仍不得 ``COPY`` 整目录或凭据目录。
 * ``compose.yaml`` / ``.env.example``：app 默认 tag 与 Caddy tag 固定、非浮动。
 * ``.dockerignore``：继续排除 ``accountFile/``、``.env``、``tests/`` 等既有边界。
-* ``.github/workflows``：存在**唯一** workflow（``ci.yml``），触发 ``pull_request`` 与
-  ``push`` 到 ``main``，Python 3.12，按 ``pyproject.toml`` 的 ``dev`` extra 安装依赖，
-  运行现有静态门禁 / ``compileall`` / 项目既有 unittest 门禁，权限最小化
-  （``contents: read``），不使用 ``pull_request_target``、不读取 secrets。
-* multiarch：使用官方 QEMU + buildx action，平台矩阵固定 ``linux/amd64,linux/arm64``，
-  构建验证 ``push: false``，**无** registry 登录、``docker push``、发布 secret 或自动发布
-  步骤；构建 tag 使用 commit SHA，不使用 ``latest``。
+* ``.github/workflows``：恰好两个 workflow —— ``ci.yml``（门禁 + amd64 构建检查）与
+  ``publish-image.yml``（构建并推送 GHCR）。
+* ``ci.yml``：触发 ``pull_request`` 与 ``push`` 到 ``main``，Python 3.12，按
+  ``pyproject.toml`` 的 ``dev`` extra 安装依赖，运行现有静态门禁 / ``compileall`` /
+  项目既有 unittest 门禁，权限最小化（``contents: read``），不使用
+  ``pull_request_target``、不读取 secrets；构建检查只用 buildx 构建 ``linux/amd64``
+  （**无** QEMU、**无** registry 登录、``push: false``），tag 使用 commit SHA。
+* ``publish-image.yml``：``push`` 到 ``main`` / tag 与 ``workflow_dispatch`` 触发，
+  ``contents: read`` + ``packages: write``，用 ``GITHUB_TOKEN`` 登录 GHCR，buildx 构建
+  ``linux/amd64`` 并 ``push: true`` 到 ``ghcr.io/<repo>``，构建 tag 来自 metadata 输出
+  （tag / sha），不使用裸 ``latest`` 作为构建 tag。
 
 这些用例只证明仓库文本满足上述契约，**不代表**本机或仓库已真实执行 Docker 构建、
-registry 推送或 arm64 运行验证。
+registry 推送或服务器拉取验证。
 """
 
 from __future__ import annotations
@@ -32,6 +36,8 @@ ENV_EXAMPLE = REPO_ROOT / ".env.example"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 CI_WORKFLOW = WORKFLOW_DIR / "ci.yml"
+PUBLISH_WORKFLOW = WORKFLOW_DIR / "publish-image.yml"
+EXPECTED_WORKFLOWS = ["ci.yml", "publish-image.yml"]
 
 # 明确版本 tag：主版本号 + 至少一个点分数字段（如 3.12-slim-bookworm / 2.8.4-alpine）。
 PINNED_TAG = re.compile(r"^[A-Za-z0-9._/-]+:\d+(?:\.\d+)+(?:[-_.][A-Za-z0-9][A-Za-z0-9._-]*)?$")
@@ -126,12 +132,17 @@ class ComposePinTests(_TextAssertions):
 
 
 class WorkflowPresenceTests(unittest.TestCase):
-    def test_exactly_one_workflow(self) -> None:
+    def test_exactly_two_workflows(self) -> None:
         self.assertTrue(WORKFLOW_DIR.is_dir(), "缺少 .github/workflows/")
         files = sorted(
             path.name for path in WORKFLOW_DIR.iterdir() if path.suffix in {".yml", ".yaml"}
         )
-        self.assertEqual(files, ["ci.yml"], "只允许一个清晰命名的 workflow")
+        self.assertEqual(files, EXPECTED_WORKFLOWS, "只允许 ci.yml + publish-image.yml 两个 workflow")
+
+    def test_both_workflow_files_exist(self) -> None:
+        for path in (CI_WORKFLOW, PUBLISH_WORKFLOW):
+            with self.subTest(path=path.name):
+                self.assertTrue(path.is_file(), f"缺少 {path.name}")
 
 
 class CiWorkflowContractTests(_TextAssertions):
@@ -185,31 +196,33 @@ class CiWorkflowContractTests(_TextAssertions):
                 self.assertRegex(ref, r"^v\d+$", "action 必须固定到稳定 major 版本")
 
 
-class MultiarchBuildContractTests(_TextAssertions):
+class Amd64BuildContractTests(_TextAssertions):
+    """CI 的 ``build`` job 只是 amd64 构建检查：无 QEMU、无登录、不推送。"""
+
     def setUp(self) -> None:
         self.text = _read(CI_WORKFLOW)
 
-    def test_uses_official_qemu_and_buildx(self) -> None:
-        for action in (
-            "uses: docker/setup-qemu-action@v3",
-            "uses: docker/setup-buildx-action@v3",
-            "uses: docker/build-push-action@v6",
-        ):
-            self.assertIn(action, self.text)
+    def test_uses_buildx_without_qemu(self) -> None:
+        self.assertIn("uses: docker/setup-buildx-action@v3", self.text)
+        self.assertIn("uses: docker/build-push-action@v6", self.text)
+        self.assertNotIn("setup-qemu-action", self.text, "amd64 本机构建不需要 QEMU")
+        self.assertNotIn("qemu", self.text.lower())
 
-    def test_platform_matrix_is_explicit(self) -> None:
-        self.assertMatches(self.text, r"^          platforms: linux/amd64,linux/arm64$")
+    def test_platform_is_amd64_only(self) -> None:
+        self.assertMatches(self.text, r"^          platforms: linux/amd64$")
+        self.assertNotMatches(self.text, r"^          platforms: .*arm64")
 
     def test_build_does_not_push(self) -> None:
         self.assertMatches(self.text, r"^          push: false$")
         self.assertNotIn("push: true", self.text)
 
-    def test_no_registry_login_or_push_step(self) -> None:
+    def test_no_registry_login_or_secrets(self) -> None:
         for forbidden in (
             "docker/login-action",
             "docker push",
             "username:",
             "registry:",
+            "${{ secrets",
             "publish",
             "push: true",
         ):
@@ -223,6 +236,66 @@ class MultiarchBuildContractTests(_TextAssertions):
     def test_build_uses_repo_dockerfile(self) -> None:
         self.assertIn("context: .", self.text)
         self.assertIn("file: ./Dockerfile", self.text)
+
+
+class PublishWorkflowContractTests(_TextAssertions):
+    """``publish-image.yml``：只在 main/tag 构建并推送 GHCR 的 amd64 镜像。"""
+
+    def setUp(self) -> None:
+        self.text = _read(PUBLISH_WORKFLOW)
+
+    def test_triggers_main_tags_and_manual_dispatch(self) -> None:
+        self.assertMatches(self.text, r"^on:\s*$")
+        self.assertMatches(
+            self.text,
+            r"^  push:\s*$\n^    branches: \[main\]\s*$\n^    tags: \[\"v\*\"\]\s*$",
+        )
+        self.assertMatches(self.text, r"^  workflow_dispatch:\s*$")
+        self.assertNotIn("pull_request", self.text)
+        self.assertNotIn("pull_request_target", self.text)
+
+    def test_permissions_allow_packages_write(self) -> None:
+        self.assertMatches(self.text, r"^permissions:\s*$\n^  contents: read\s*$")
+        self.assertMatches(self.text, r"^  packages: write\s*$")
+        self.assertNotIn("permissions: write-all", self.text)
+
+    def test_logs_into_ghcr_with_github_token(self) -> None:
+        self.assertIn("uses: docker/login-action@v3", self.text)
+        self.assertMatches(self.text, r"^          registry: ghcr\.io$")
+        self.assertIn("secrets.GITHUB_TOKEN", self.text)
+
+    def test_pushes_amd64_image_to_ghcr(self) -> None:
+        self.assertIn("uses: docker/build-push-action@v6", self.text)
+        self.assertMatches(self.text, r"^          platforms: linux/amd64$")
+        self.assertNotMatches(self.text, r"^          platforms: .*arm64")
+        self.assertMatches(self.text, r"^          push: true$")
+        self.assertIn("images: ghcr.io/${{ github.repository }}", self.text)
+        self.assertIn("context: .", self.text)
+        self.assertIn("file: ./Dockerfile", self.text)
+
+    def test_build_tag_is_metadata_output_not_bare_latest(self) -> None:
+        # 构建 tag 必须来自 metadata（tag / sha），不能把裸 latest 当构建 tag。
+        self.assertIn("docker/metadata-action@v5", self.text)
+        self.assertIn("tags: ${{ steps.meta.outputs.tags }}", self.text)
+        self.assertIn("type=sha", self.text)
+        self.assertNotMatches(self.text, r"^          tags:\s*\S*:latest\s*$")
+        for line in self.text.splitlines():
+            if "value=latest" in line:
+                with self.subTest(line=line.strip()):
+                    self.assertIn(
+                        "enable=", line, "latest 必须受 enable 条件约束，不能无条件下发"
+                    )
+
+    def test_actions_use_stable_major_refs(self) -> None:
+        refs = [
+            match.group(2)
+            for match in (ACTION_REF.match(line) for line in self.text.splitlines())
+            if match
+        ]
+        self.assertTrue(refs, "publish workflow 未使用任何 action")
+        for ref in refs:
+            with self.subTest(ref=ref):
+                self.assertRegex(ref, r"^v\d+$", "action 必须固定到稳定 major 版本")
 
 
 if __name__ == "__main__":  # pragma: no cover

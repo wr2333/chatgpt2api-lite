@@ -835,13 +835,14 @@ fi
 has '^x-logging: &default-logging$' compose.yaml "x-logging 锚点为唯一轮转定义"
 
 printf '\n== CI 与构建静态约束 ==\n'
-# 唯一 workflow：只允许 .github/workflows/ci.yml，禁止第二套并行静态脚本/流水线。
+# 恰好两个 workflow：ci.yml（门禁 + amd64 构建检查）与 publish-image.yml（构建并推送 GHCR）。
 exists .github/workflows/ci.yml
+exists .github/workflows/publish-image.yml
 workflow_count="$(ls -1 .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null | grep -c .)"
-if [ "$workflow_count" -eq 1 ]; then
-    pass "workflow 唯一（.github/workflows 只有 1 个文件）"
+if [ "$workflow_count" -eq 2 ]; then
+    pass "workflow 恰为两个（ci.yml + publish-image.yml）"
 else
-    bad ".github/workflows 下 workflow 数量为 $workflow_count（应为 1）"
+    bad ".github/workflows 下 workflow 数量为 $workflow_count（应为 2）"
 fi
 
 # 固定版本：基础镜像必须带明确 version tag，任何位置都不得出现 latest。
@@ -872,20 +873,40 @@ hasnt 'pull_request_target' .github/workflows/ci.yml "CI 不使用 pull_request_
 hasnt 'secrets\.|\$\{\{ *secrets' .github/workflows/ci.yml "CI 不读取 secrets"
 hasnt 'password' .github/workflows/ci.yml "CI 不含口令类字段"
 
-# multiarch：QEMU + buildx + 双平台，push: false，无 login/push/发布步骤。
-has 'docker/setup-qemu-action@v3' .github/workflows/ci.yml "CI 使用官方 QEMU action"
+# CI 构建检查：只用 buildx 构建 linux/amd64，push: false，无 QEMU、无 login/push/发布步骤。
 has 'docker/setup-buildx-action@v3' .github/workflows/ci.yml "CI 使用官方 buildx action"
 has 'docker/build-push-action@v6' .github/workflows/ci.yml "CI 使用官方构建 action"
-has 'platforms: linux/amd64,linux/arm64' .github/workflows/ci.yml \
-    "CI 平台矩阵为 linux/amd64 + linux/arm64"
+has '^          platforms: linux/amd64$' .github/workflows/ci.yml "CI 只构建 linux/amd64"
 has '^          push: false$' .github/workflows/ci.yml "构建验证必须 push: false"
+hasnt 'setup-qemu-action|qemu' .github/workflows/ci.yml "CI 不使用 QEMU（amd64 本机构建）"
+hasnt 'linux/arm64' .github/workflows/ci.yml "CI 不再构建 arm64"
 hasnt 'push: true|docker push|docker/login-action|username:|registry:|publish' .github/workflows/ci.yml \
     "CI 无 registry 登录/push/发布步骤"
 
-# RUNBOOK 必须说明 CI 只是门禁 + 非发布构建，不等于真实发布。
+# Publish workflow：main/tag/dispatch 触发，为 GHCR 构建并推送 amd64 镜像。
+has '^  workflow_dispatch:$' .github/workflows/publish-image.yml "publish 支持手动触发"
+has '^    branches: \[main\]$' .github/workflows/publish-image.yml "publish 在 push main 触发"
+has '^permissions:$' .github/workflows/publish-image.yml "publish 声明显式 permissions"
+has '^  contents: read$' .github/workflows/publish-image.yml "publish 只读仓库内容"
+has '^  packages: write$' .github/workflows/publish-image.yml "publish 可推送 packages"
+has 'docker/login-action@v3' .github/workflows/publish-image.yml "publish 登录镜像仓库"
+has '^          registry: ghcr\.io$' .github/workflows/publish-image.yml "publish 登录 GHCR"
+has 'secrets\.GITHUB_TOKEN' .github/workflows/publish-image.yml "publish 用 GITHUB_TOKEN 登录"
+has 'ghcr\.io/\$\{\{ github\.repository \}\}' .github/workflows/publish-image.yml \
+    "publish 镜像地址为 ghcr.io/<repo>"
+has 'docker/build-push-action@v6' .github/workflows/publish-image.yml "publish 使用官方构建 action"
+has '^          platforms: linux/amd64$' .github/workflows/publish-image.yml "publish 只构建 linux/amd64"
+has '^          push: true$' .github/workflows/publish-image.yml "publish 必须 push: true"
+has 'metadata-action@v5' .github/workflows/publish-image.yml "publish 用 metadata 生成 tag"
+has 'tags: \$\{\{ steps\.meta\.outputs\.tags \}\}' .github/workflows/publish-image.yml \
+    "publish 构建 tag 来自 metadata 输出（非裸 latest）"
+
+# RUNBOOK 必须说明 CI 只是门禁 + 非发布构建，真实镜像由 GitHub 构建并推到 GHCR。
 has 'workflow' RUNBOOK.md "RUNBOOK 说明 CI 查看方式"
-has '非发布' RUNBOOK.md "RUNBOOK 明确构建验证非发布"
-has 'multiarch' RUNBOOK.md "RUNBOOK 说明 multiarch 构建验证"
+has '非发布' RUNBOOK.md "RUNBOOK 明确构建检查非发布"
+has 'GHCR' RUNBOOK.md "RUNBOOK 说明 GHCR 预构建镜像"
+has 'docker pull ghcr\.io/' RUNBOOK.md "RUNBOOK 记录服务器 pull 预构建镜像"
+has 'docker tag' RUNBOOK.md "RUNBOOK 说明 tag 到本地固定镜像名"
 
 printf '\n== 运维文档与包装脚本（RUNBOOK / ops.sh）==\n'
 # RUNBOOK：固定容器内调用、维护态前置、命令/退出码/快照限制。

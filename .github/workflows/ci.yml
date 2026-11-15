@@ -1,4 +1,4 @@
-# chatgpt2api-lite 持续集成：静态门禁 + 单元测试 + 非发布 multiarch 构建检查。
+# chatgpt2api-lite 持续集成：静态门禁 + 单元测试 + 非发布 amd64 构建检查。
 # 边界：只读仓库内容，不登录任何镜像仓库、不推送镜像、不读取 secrets，
 #       只有 pull_request / push 两种事件，也不包含任何真实发布步骤。
 name: CI
@@ -35,22 +35,19 @@ jobs:
         run: python -m unittest discover -s tests -t .
 
   build:
-    name: multiarch 构建检查（不发布）
+    name: amd64 构建检查（不发布）
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
-      - name: 启用 QEMU（跨架构模拟）
-        uses: docker/setup-qemu-action@v3
       - name: 启用 buildx
         uses: docker/setup-buildx-action@v3
-      - name: 构建 linux/amd64 与 linux/arm64（仅验证，不 push）
+      - name: 构建 linux/amd64（仅验证，不 push）
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
-          # 固定平台矩阵：只验证这两种架构可构建
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           # 只构建、不发布：无 registry 登录、无 push
           push: false
           # 固定非浮动标签：commit SHA

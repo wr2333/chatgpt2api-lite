@@ -172,29 +172,56 @@ python -m unittest tests.test_build_pins
 本文件与 `scripts/ops.sh` 的安全关键字、固定 shebang 与可执行位。不联网、不执行 Docker、
 不读 `.env`、不读凭据样本目录。
 
-## 7. CI 与构建验证（**不等于真实发布**）
+## 7. CI 与镜像发布（GitHub Actions）
 
-仓库只有一个 workflow：`.github/workflows/ci.yml`，触发条件为 `pull_request` 与 `push` 到
-`main`，权限最小化（`contents: read`），不读取 secrets，不使用 `pull_request_target`。
-它只做两件事：
+仓库有两个 workflow，都在 `.github/workflows/` 下：
 
-1. **门禁**：Python 3.12 + `pip install -e ".[dev]"` → `bash scripts/verify-phase0.sh` →
-   `python -m compileall -q app tests` → `python -m unittest discover -s tests -t .`。
-   任一步失败即 CI 失败，不做 `continue-on-error`，也不吞错误。
-2. **非发布 multiarch 构建验证**：QEMU + buildx 以 `platforms: linux/amd64,linux/arm64`
-   构建 `Dockerfile`，`push: false`，构建 tag 为 `chatgpt2api-lite-app:sha-<commit>`（固定
-   commit SHA，不用浮动 tag）。workflow **没有** registry 登录、`docker push`、发布 secret
-   或自动发布步骤。
+1. **`ci.yml` —— 门禁 + amd64 构建检查（非发布）**：`pull_request` 与 `push` 到 `main`
+   触发，权限只有 `contents: read`，不读 secrets，不使用 `pull_request_target`。
+   - `verify`：Python 3.12 + `pip install -e ".[dev]"` → `bash scripts/verify-phase0.sh` →
+     `python -m compileall -q app tests` → `python -m unittest discover -s tests -t .`。
+     任一步失败即 CI 失败，没有 `continue-on-error`，也不吞错误。
+   - `build`：buildx 构建 `platforms: linux/amd64` 的 `Dockerfile`，`push: false`，tag 为
+     `chatgpt2api-lite-app:sha-<commit>`。**没有** QEMU、**没有** registry 登录、不推镜像，
+     所以它只证明 amd64 能编出来，不产出可分发的镜像。
+2. **`publish-image.yml` —— 构建并推送预构建镜像到 GHCR**：`push` 到 `main`、打 `v*`
+   tag、或手动 `workflow_dispatch` 触发；权限 `contents: read` + `packages: write`；
+   用 `GITHUB_TOKEN` 登录 `ghcr.io`；buildx 构建 `platforms: linux/amd64` 并 `push: true`，
+   镜像为 `ghcr.io/<owner>/<repo>`；tag 由 metadata 生成（分支 / `v*` tag / commit SHA，
+   默认分支额外打一个 `latest`）。仓库只做 amd64：服务器若是 arm64，需自行改
+   `platforms` 或改用本地构建。
+
+### 7.1 服务器直接用 GHCR 预构建镜像（无需源码构建工具）
+
+公开包可直接 pull；私有包先 `docker login ghcr.io`（用户名 = GitHub 账号，
+密码 = 具备 `read:packages` 权限的 PAT）：
+
+```sh
+docker login ghcr.io         # 仅私有包需要；公开包可跳过
+
+# 1) 拉取目标镜像（用 SHA 或 v* 版本，禁止浮动 tag）
+docker pull ghcr.io/<owner>/chatgpt2api-lite:sha-<commit>
+
+# 2) 重新打成本地固定镜像名：Compose 只认 chatgpt2api-lite-app:<APP_IMAGE_TAG>
+docker tag ghcr.io/<owner>/chatgpt2api-lite:sha-<commit> chatgpt2api-lite-app:<APP_IMAGE_TAG>
+
+# 3) 同一个 tag 写进 .env，再 --no-build 启动（禁止隐式 build）
+docker compose config | grep 'image:'      # 确认 .env 的 APP_IMAGE_TAG 与上一行一致
+docker compose up -d --no-build app
+sh scripts/ops.sh readiness
+```
+
+升级与回滚顺序仍是 §4.1 / §4.2：`APP_IMAGE_TAG` 只写在 `.env`，启动一律 `--no-build`；
+换镜像前照旧先 `backup-create`。
 
 边界说明（务必如实理解）：
 
-- CI 只做门禁与**非发布**构建验证，**不等于**真实发布，也不产出可分发的镜像或制品。
-- 本机与仓库**未实测** Docker 构建、registry 登录/推送与真实 arm64 运行；arm64 通过 QEMU
-  模拟编译，不构成架构运行时验证。
-- 本机不执行全量单元测试；全量门禁只在 CI 中运行，本机只按改动范围跑定向测试。
-
-如何查看结果：在 GitHub 仓库的 **Actions** 页选择 `CI` workflow，查看对应 commit / PR 的
-`verify` 与 `multiarch` 两个 job；红色表示失败，点开失败步骤看日志即可（日志不含 secrets）。
+- **Actions 失败不阻塞服务器**：`verify` 变红或 `publish` 推不上去时，可以继续用已发布的
+  旧 GHCR 镜像，或在服务器/本机按 §4.1 用 `docker compose build app` 本地构建。
+- 本机与仓库**未实测** Docker 构建、GHCR 登录/推送与真实服务器拉取；`build` 也只是
+  构建检查，不构成任何运行时或架构验证。
+- 查看结果：GitHub 仓库的 **Actions** 页，`CI` workflow 看 `verify` 与 `build` 两个 job，
+  `Publish image` workflow 看 `publish`；红色表示失败，点开失败步骤看日志（日志不含 secrets）。
 
 ## 8. 上游图片链路（账号、代理与冒烟）
 
