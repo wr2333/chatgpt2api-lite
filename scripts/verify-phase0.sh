@@ -358,13 +358,14 @@ hasnt '\|safe|onclick=|javascript:|<script' app/templates/admin_account_delete.h
 hasnt '<nav' app/templates/admin_accounts.html "账号页不再自带导航"
 hasnt 'href="/admin/settings"' app/templates/admin_accounts.html \
     "账号页不再重复设置入口"
-for nav in "/admin/accounts:账号" "/admin/images:图片" "/admin/logs:日志" \
-           "/admin/sources:来源" "/admin/settings:设置"; do
+for nav in "/admin/accounts:账号" "/admin/images:图片" "/admin/settings:设置"; do
     nav_href="${nav%%:*}"
     nav_label="${nav##*:}"
     has "href=\"$nav_href\"" app/templates/base.html "base 统一导航含入口：$nav_href"
     has ">$nav_label</a>" app/templates/base.html "base 统一导航含文案：$nav_label"
 done
+has 'href="/admin/logs"' app/templates/admin_settings.html "设置页含日志入口"
+has 'href="/admin/sources"' app/templates/admin_accounts.html "账号页含来源入口"
 
 printf '\n== 管理员登录（用户名 + 密码）==\n'
 has 'name="username"' app/templates/login.html "登录页含 username 输入"

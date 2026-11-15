@@ -14,11 +14,9 @@
     <div class="topbar__inner">
       <a class="brand" href="/admin/settings">chatgpt2api-lite</a>
       <nav class="topbar__nav" aria-label="主导航">
-        <a class="topbar__link{% if path.startswith('/admin/accounts') %} is-active{% endif %}" href="/admin/accounts">账号</a>
+        <a class="topbar__link{% if path.startswith('/admin/accounts') or path.startswith('/admin/sources') %} is-active{% endif %}" href="/admin/accounts">账号</a>
         <a class="topbar__link{% if path.startswith('/admin/images') %} is-active{% endif %}" href="/admin/images">图片</a>
-        <a class="topbar__link{% if path.startswith('/admin/logs') %} is-active{% endif %}" href="/admin/logs">日志</a>
-        <a class="topbar__link{% if path.startswith('/admin/sources') %} is-active{% endif %}" href="/admin/sources">来源</a>
-        <a class="topbar__link{% if path.startswith('/admin/settings') %} is-active{% endif %}" href="/admin/settings">设置</a>
+        <a class="topbar__link{% if path.startswith('/admin/settings') or path.startswith('/admin/logs') %} is-active{% endif %}" href="/admin/settings">设置</a>
       </nav>
       <div class="topbar__actions">
         <a class="topbar__action" href="/admin/password">修改密码</a>

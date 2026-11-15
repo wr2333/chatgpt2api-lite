@@ -53,7 +53,7 @@
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
-| 2026-11-15 | v3.5 | 管理面重做：用户名+密码登录、统一顶栏导航（账号/图片/日志/来源/设置）、紧凑顶栏与页面/表单/表格布局、登录/改密独立卡片；设置页删除磁盘最小可用字节（固定 1 GiB）；迁移整理为 0001–0011，无旧版兼容；全量 `Ran 1185 tests, OK (skipped=16)`。 |
+| 2026-11-15 | v3.5 | 管理面重做：用户名+密码登录、统一顶栏导航（账号/图片/设置，日志与来源为页内入口）、紧凑顶栏与页面/表单/表格布局、登录/改密独立卡片；设置页删除磁盘最小可用字节（固定 1 GiB）；迁移整理为 0001–0011，无旧版兼容；全量 `Ran 1185 tests, OK (skipped=16)`。 |
 | 2026-11-15 | v3.4 | 清理已停用 `image_download_tokens`：删除 `0007_image_download_tokens.sql`，新增 `0013_drop_image_download_tokens.sql`（`DROP TABLE IF EXISTS`），`migrate.py` 增加 `RETIRED_VERSIONS={7:...}` 以允许旧库缺文件；fresh DB 迁移序列变为 1–6、8–13；全量 `Ran 1184 tests, OK (skipped=16)`、`verify-phase0.sh` PASS。 |
 | 2026-11-15 | v3.3 | 简洁化：删除一次性下载令牌与签名 URL 兼容、自动删除活跃图腾空间、写图前清理/孤儿扫描、日志写入前保留清理、异步任务 resume-poll/7 天保留、同账号重试、按 prompt 恢复会话、urllib 兜底、sentinel 空 token 兜底、远端硬上限/静默跳过、模型目录缓存、登录失败锁定、磁盘比例水位、导入暂存总量/TTL、媒体 symlink/inode/fsync/孤儿检查、ZIP 200MB 上限；管理面 50 条、任务 4 条；全量 `Ran 1193 tests, OK (skipped=16)`。 |
 | 2026-11-15 | v3.2 | 补齐 OAuth 授权码登录页面、浏览器/文本导入页、CPA/Sub2API 持久化来源（迁移 0012，加密密钥、拉取列表、后台导入）；管理面 50 条路由；全量 `Ran 1285 tests, OK (skipped=17)`、`verify-phase0.sh` PASS。 |

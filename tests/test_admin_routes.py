@@ -442,12 +442,10 @@ class AdminRouteStaticTests(unittest.TestCase):
 
     def test_navigation_contains_only_necessary_links(self) -> None:
         base = (TEMPLATES / "base.html").read_text(encoding="utf-8")
-        # base 是唯一导航：账号/图片/日志/来源/设置。
+        # base 是唯一主导航：账号/图片/设置；日志与来源作为页内入口。
         for href, label in (
             ("/admin/accounts", "账号"),
             ("/admin/images", "图片"),
-            ("/admin/logs", "日志"),
-            ("/admin/sources", "来源"),
             ("/admin/settings", "设置"),
         ):
             with self.subTest(nav=href):
