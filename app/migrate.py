@@ -21,6 +21,7 @@ __all__ = [
     "MigrationError",
     "MigrationState",
     "MIGRATIONS_DIR",
+    "RETIRED_VERSIONS",
     "applied_versions",
     "discover_migrations",
     "latest_version",
@@ -30,6 +31,8 @@ __all__ = [
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 _FILENAME_RE = re.compile(r"^(\d{4,})_([A-Za-z0-9_]+)\.sql$")
+# 已退役的历史版本：旧库的 schema_migrations 仍可能有记录，但文件已删除。
+RETIRED_VERSIONS: dict[int, str] = {7: "image_download_tokens"}
 
 SCHEMA_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -147,7 +150,7 @@ def run_migrations(
     known = {m.version for m in migrations}
     already = applied_versions(conn)
 
-    missing = [v for v in already if v not in known]
+    missing = [v for v in already if v not in known and v not in RETIRED_VERSIONS]
     if missing:
         raise MigrationError("数据库中的迁移版本在文件集合中缺失，拒绝继续")
 

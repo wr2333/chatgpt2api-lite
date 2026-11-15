@@ -48,7 +48,7 @@ SKELETON_FILES=(
     app/templates/admin_images.html
     app/templates/admin_image_delete.html
     app/templates/admin_image_batch_delete.html
-    app/migrations/0007_image_download_tokens.sql
+    app/migrations/0013_drop_image_download_tokens.sql
     app/media/admin.py
     app/static/app.css
     app/static/app.js
@@ -519,10 +519,11 @@ fi
 printf '
 == 图片库（Phase 5C）静态约束 ==
 '
-for f in app/migrations/0007_image_download_tokens.sql app/media/admin.py          app/templates/admin_images.html          app/templates/admin_image_delete.html          app/templates/admin_image_batch_delete.html; do
+for f in app/media/admin.py          app/templates/admin_images.html          app/templates/admin_image_delete.html          app/templates/admin_image_batch_delete.html; do
     exists "$f"
 done
-has 'image_download_tokens' app/migrations/0007_image_download_tokens.sql     "0007 保留历史 image_download_tokens 表"
+has 'DROP TABLE IF EXISTS image_download_tokens' app/migrations/0013_drop_image_download_tokens.sql     "0013 forward-only 删除已退役的 image_download_tokens 表"
+has 'RETIRED_VERSIONS: dict\[int, str\] = \{7: "image_download_tokens"\}' app/migrate.py     "migrate 识别已退役版本 0007（旧库缺文件不阻塞）"
 has 'MediaService\(' app/admin/routes.py "图片库复用 MediaService 软删除"
 hasnt 'DownloadTokenService|download_content_url' app/admin/routes.py     "管理面不再使用一次性下载令牌"
 has 'FileResponse' app/admin/routes.py "图片内容用 FileResponse 固定 MIME"

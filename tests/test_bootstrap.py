@@ -41,7 +41,7 @@ class BootstrapKeyValidationTests(unittest.TestCase):
         for name in (key_files.FIELD_ENCRYPTION_KEY,):
             path = self.paths.secrets_dir / name
             self.assertEqual(len(path.read_bytes()), key_files.KEY_LENGTH)
-        self.assertEqual(result.current_version, 12)
+        self.assertEqual(result.current_version, 13)
 
     def test_existing_short_field_key_blocks_startup(self) -> None:
         self._write_existing_key(key_files.FIELD_ENCRYPTION_KEY, b"\x01" * 16)
@@ -104,7 +104,7 @@ class BootstrapKeyValidationTests(unittest.TestCase):
     )
     def test_real_aead_backend_allows_bootstrap(self) -> None:
         result = bootstrap_for_tests(self.paths, check_crypto_backend=True)
-        self.assertEqual(result.current_version, 12)
+        self.assertEqual(result.current_version, 13)
 
     def test_error_message_never_contains_key_material(self) -> None:
         marker = b"SECRET-MARKER-0123456789abcdef"
@@ -259,60 +259,6 @@ class BootstrapMediaPurgeTests(unittest.TestCase):
         self.assertTrue(unknown.is_file())
         self.assertTrue((self.paths.media_dir / permanent).is_file())
         self.assertIsNone(self._deleted_at(self.PERMANENT))
-
-    def _token_hashes(self) -> list[str]:
-        conn = db.connect(self.paths.db_path)
-        try:
-            rows = conn.execute(
-                "SELECT token_hash FROM image_download_tokens ORDER BY token_hash"
-            ).fetchall()
-            return [row[0] for row in rows]
-        finally:
-            conn.close()
-
-    def _seed_token(
-        self,
-        *,
-        token_id: str,
-        token_hash: str,
-        created_at: str = "2020-01-01T00:00:00.000000Z",
-        expires_at: str = "2030-01-01T00:00:00.000000Z",
-        consumed_at: str | None = None,
-    ) -> None:
-        conn = db.connect(self.paths.db_path)
-        try:
-            conn.execute(
-                "INSERT INTO image_download_tokens (id, image_id, token_hash,"
-                " purpose, created_at, expires_at, consumed_at)"
-                " VALUES (?, ?, ?, 'download', ?, ?, ?)",
-                (
-                    token_id,
-                    self.PERMANENT,
-                    token_hash,
-                    created_at,
-                    expires_at,
-                    consumed_at,
-                ),
-            )
-        finally:
-            conn.close()
-
-    def test_startup_keeps_download_token_rows(self) -> None:
-        """启动不再清理一次性下载令牌：过期/已消费行都保留给定期维护。"""
-        self._seed(self.PERMANENT, expires_at=None)
-        self._seed_token(token_id="5" * 32, token_hash="b" * 64)
-        self._seed_token(
-            token_id="6" * 32,
-            token_hash="c" * 64,
-            consumed_at="2020-01-01T00:01:00.000000Z",
-        )
-        self._seed_token(
-            token_id="7" * 32,
-            token_hash="d" * 64,
-            expires_at="2020-01-01T00:05:00.000000Z",
-        )
-        bootstrap_for_tests(self.paths)
-        self.assertEqual(self._token_hashes(), ["b" * 64, "c" * 64, "d" * 64])
 
     def test_startup_media_db_failure_blocks_startup(self) -> None:
         import sqlite3

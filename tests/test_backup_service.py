@@ -159,7 +159,10 @@ class BackupServiceTests(unittest.TestCase):
     def test_create_requires_current_schema(self) -> None:
         conn = db.connect(self.paths.db_path)
         try:
-            conn.execute("DELETE FROM schema_migrations WHERE version=?", (7,))
+            conn.execute(
+                "DELETE FROM schema_migrations WHERE version=?",
+                (migrate.latest_version(),),
+            )
         finally:
             conn.close()
         self._assert_code(
@@ -232,7 +235,10 @@ class BackupServiceTests(unittest.TestCase):
         info = service.create_snapshot(self.paths)
         conn = db.connect(info.path / DB_SNAPSHOT_PATH)
         try:
-            conn.execute("DELETE FROM schema_migrations WHERE version=?", (7,))
+            conn.execute(
+                "DELETE FROM schema_migrations WHERE version=?",
+                (migrate.latest_version(),),
+            )
         finally:
             conn.close()
         self._refresh_database_entry(info.path)

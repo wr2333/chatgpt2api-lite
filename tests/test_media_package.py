@@ -111,21 +111,6 @@ class MediaPackageBoundaryTests(unittest.TestCase):
         self.assertNotIn("ALTER TABLE", sql)
         self.assertIn("ON DELETE SET NULL", sql)
 
-    def test_download_token_migration_stores_only_hash(self) -> None:
-        sql = (APP / "migrations" / "0007_image_download_tokens.sql").read_text(
-            encoding="utf-8"
-        )
-        self.assertNotIn("BLOB", sql.upper())
-        self.assertNotIn("ALTER TABLE", sql)
-        self.assertNotIn("DROP TABLE", sql)
-        self.assertNotIn("INSERT INTO audit_log", sql)
-        self.assertIn("token_hash", sql)
-        self.assertIn("ON DELETE CASCADE", sql)
-        self.assertIn("purpose = 'download'", sql)
-        # 不存在明文/原始令牌列
-        for marker in ("raw_token", "token TEXT", "plaintext"):
-            self.assertNotIn(marker, sql)
-
     def test_no_other_router_hub_in_media_package(self) -> None:
         for path in MEDIA_SOURCES:
             text = path.read_text(encoding="utf-8")

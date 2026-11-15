@@ -2116,19 +2116,6 @@ class AdminImageHttpTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def _token_rows(self) -> list[tuple[str, str, str | None]]:
-        from app import db
-
-        conn = db.connect(self.paths.db_path)
-        try:
-            rows = conn.execute(
-                "SELECT token_hash, image_id, consumed_at FROM"
-                " image_download_tokens"
-            ).fetchall()
-            return [(row[0], row[1], row[2]) for row in rows]
-        finally:
-            conn.close()
-
     def _file(self, image_id: str) -> Path:
         return self.paths.media_dir / "images" / f"{image_id}.png"
 
@@ -2222,7 +2209,6 @@ class AdminImageHttpTests(unittest.TestCase):
         self.assertEqual(downloaded.headers["cache-control"], "no-store")
         self.assertEqual(downloaded.headers["x-content-type-options"], "nosniff")
         self.assertEqual(downloaded.headers["referrer-policy"], "no-referrer")
-        self.assertEqual(self._token_rows(), [])
 
     def test_content_query_never_substitutes_session_preview(self) -> None:
         image_id = "3" * 32
