@@ -74,6 +74,7 @@ from app.admin.models import (
     AdminError,
     AdminInitialFileError,
     AdminPasswordPolicyError,
+    AdminUsernamePolicyError,
     AdminSessionInvalid,
     SessionAuth,
 )
@@ -593,7 +594,11 @@ def password_submit(
                     token, current_password, new_username, new_password
                 )
                 changed = True
-            except (AdminPasswordPolicyError, AdminAuthenticationError):
+            except (
+                AdminPasswordPolicyError,
+                AdminUsernamePolicyError,
+                AdminAuthenticationError,
+            ):
                 return _slide_session(
                     _html(
                         request,
