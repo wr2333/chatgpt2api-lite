@@ -107,15 +107,6 @@ RUNTIME_SETTING_SPECS: tuple[RuntimeSettingSpec, ...] = (
         minimum=1,
         maximum=3_650,
     ),
-    RuntimeSettingSpec(
-        key="media.min_free_bytes",
-        form_name="media_min_free_bytes",
-        label="磁盘最小可用字节",
-        kind="int",
-        default=1_073_741_824,
-        minimum=1_048_576,
-        maximum=1_099_511_627_776,
-    ),
 )
 
 RUNTIME_SETTING_KEYS: tuple[str, ...] = tuple(spec.key for spec in RUNTIME_SETTING_SPECS)
@@ -140,7 +131,6 @@ class RuntimeSettings:
     queue_max_wait_seconds: int
     queue_retry_after_seconds: int
     media_retention_days: int
-    media_min_free_bytes: int
 
     def __repr__(self) -> str:  # pragma: no cover - 仅用于隐藏值
         return "RuntimeSettings()"

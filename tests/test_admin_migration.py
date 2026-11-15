@@ -13,6 +13,7 @@ from app import db, migrate
 VALID_VERIFIER = (
     "pbkdf2_sha256$v1$100$" + "a" * 32 + "$" + "b" * 64
 )
+VALID_USERNAME = "admin"
 FIXED_AT = "2025-01-01T00:00:00.000000Z"
 LATER_AT = "2025-01-01T00:30:00.000000Z"
 
@@ -70,10 +71,10 @@ class AdminMigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
             tables = _table_names(conn)
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13))
-        self.assertEqual(state.current_version, 13)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+        self.assertEqual(state.current_version, 11)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -84,12 +85,11 @@ class AdminMigrationTests(unittest.TestCase):
                 (4, "api_keys"),
                 (5, "admin"),
                 (6, "images"),
-                (8, "account_operations"),
-                (9, "image_tags"),
-                (10, "call_logs"),
-                (11, "image_tasks"),
-                (12, "remote_sources"),
-                (13, "drop_image_download_tokens"),
+                (7, "account_operations"),
+                (8, "image_tags"),
+                (9, "call_logs"),
+                (10, "image_tasks"),
+                (11, "remote_sources"),
             ],
         )
         self.assertLessEqual(
@@ -111,6 +111,7 @@ class AdminMigrationTests(unittest.TestCase):
             _columns(conn, "admin_credentials"),
             [
                 "id",
+                "username",
                 "password_verifier",
                 "must_change",
                 "failed_attempts",
@@ -162,34 +163,62 @@ class AdminMigrationTests(unittest.TestCase):
         conn.execute(
             """
             INSERT INTO admin_credentials
-                (id, password_verifier, must_change, failed_attempts,
+                (id, username, password_verifier, must_change, failed_attempts,
                  locked_until, created_at, updated_at)
-            VALUES (1, ?, 1, 0, NULL, ?, ?)
+            VALUES (1, ?, ?, 1, 0, NULL, ?, ?)
             """,
-            (VALID_VERIFIER, FIXED_AT, FIXED_AT),
+            (VALID_USERNAME, VALID_VERIFIER, FIXED_AT, FIXED_AT),
         )
         row = conn.execute("SELECT * FROM admin_credentials").fetchone()
         self.assertEqual(row["id"], 1)
+        self.assertEqual(row["username"], VALID_USERNAME)
         self.assertEqual(row["must_change"], 1)
 
         for values in (
-            (2, VALID_VERIFIER, 1, 0, None, FIXED_AT, FIXED_AT),
-            (1, "plaintext", 1, 0, None, FIXED_AT, FIXED_AT),
-            (1, VALID_VERIFIER, 2, 0, None, FIXED_AT, FIXED_AT),
-            (1, VALID_VERIFIER, 1, -1, None, FIXED_AT, FIXED_AT),
-            (1, VALID_VERIFIER, 1, 0, None, LATER_AT, FIXED_AT),
+            (2, VALID_USERNAME, VALID_VERIFIER, 1, 0, None, FIXED_AT, FIXED_AT),
+            (1, VALID_USERNAME, "plaintext", 1, 0, None, FIXED_AT, FIXED_AT),
+            (1, VALID_USERNAME, VALID_VERIFIER, 2, 0, None, FIXED_AT, FIXED_AT),
+            (1, VALID_USERNAME, VALID_VERIFIER, 1, -1, None, FIXED_AT, FIXED_AT),
+            (1, VALID_USERNAME, VALID_VERIFIER, 1, 0, None, LATER_AT, FIXED_AT),
+            # 用户名 CHECK：空串/超长/非法字符/非文本一律拒绝。
+            (1, "", VALID_VERIFIER, 1, 0, None, FIXED_AT, FIXED_AT),
+            (1, "a" * 65, VALID_VERIFIER, 1, 0, None, FIXED_AT, FIXED_AT),
+            (1, "bad name", VALID_VERIFIER, 1, 0, None, FIXED_AT, FIXED_AT),
+            (1, "名字", VALID_VERIFIER, 1, 0, None, FIXED_AT, FIXED_AT),
+            (1, None, VALID_VERIFIER, 1, 0, None, FIXED_AT, FIXED_AT),
         ):
             with self.subTest(values=values):
                 with self.assertRaises(sqlite3.IntegrityError):
                     conn.execute(
                         """
                         INSERT OR REPLACE INTO admin_credentials
-                            (id, password_verifier, must_change, failed_attempts,
-                             locked_until, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                            (id, username, password_verifier, must_change,
+                             failed_attempts, locked_until, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         values,
                     )
+
+    def test_username_check_policy_accepts_admin(self) -> None:
+        conn = self._migrated()
+        for name in ("admin", "a", "A.b_c-9", "a" * 64):
+            with self.subTest(name=name):
+                conn.execute("DELETE FROM admin_credentials")
+                conn.execute(
+                    """
+                    INSERT INTO admin_credentials
+                        (id, username, password_verifier, must_change,
+                         failed_attempts, locked_until, created_at, updated_at)
+                    VALUES (1, ?, ?, 1, 0, NULL, ?, ?)
+                    """,
+                    (name, VALID_VERIFIER, FIXED_AT, FIXED_AT),
+                )
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT username FROM admin_credentials WHERE id = 1"
+                    ).fetchone()[0],
+                    name,
+                )
 
     def test_sessions_accept_only_hex_ids_hashes_and_ordered_utc(self) -> None:
         conn = self._migrated()

@@ -1,4 +1,4 @@
--- 0011_image_tasks.sql — forward-only：异步图片任务（不含 prompt/图片输入）。
+-- 0010_image_tasks.sql — forward-only：异步图片任务（不含 prompt/图片输入）。
 -- 只新增表与索引；任务输入只在进程内使用，重启后未完成任务标记失败。
 
 CREATE TABLE IF NOT EXISTS image_tasks (

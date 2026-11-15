@@ -8,8 +8,7 @@
   有效会话，再恒时校验派生值；CSRF 匹配成功才 touch/滑动），不得单独依赖
   ``verify_csrf``；
 * 闲置 30 分钟滑动续期，绝不越过 12 小时绝对上限；验证时拒绝并删除过期会话；
-* 登录失败全局计数：第 5 次失败起锁 60 秒，指数退避至 900 秒；
-  成功清零；所有失败统一 :class:`AdminAuthenticationError`；
+* 用户名 + 密码登录；任何失败统一 :class:`AdminAuthenticationError`；
 * 改密：已认证会话 + 当前密码 + 合规新密码；更新 verifier、清除
   ``must_change``、删除全部会话，成功后安全删除初始密码文件；
 * 顶层写事务 ``BEGIN IMMEDIATE``，嵌套调用使用唯一 ``SAVEPOINT``；
@@ -40,6 +39,7 @@ from app.admin.models import (
     AdminInitializationError,
     AdminPasswordPolicyError,
     AdminSessionInvalid,
+    AdminUsernamePolicyError,
     LoginResult,
     SessionAuth,
     add_seconds,
@@ -47,6 +47,7 @@ from app.admin.models import (
     min_utc,
     require_password,
     require_session_token,
+    require_username,
     utc_now,
 )
 from app.admin.passwords import PasswordHasher
@@ -93,9 +94,10 @@ class AdminService:
         self._uid = uid
 
     # ------------------------------------------------------------------ 登录
-    def login(self, password: object) -> LoginResult:
+    def login(self, username: object, password: object) -> LoginResult:
         moment = self._now()
-        text = self._login_text(password)
+        text_username = self._login_username(username)
+        text_password = self._login_text(password)
         failure = False
         result: LoginResult | None = None
         try:
@@ -106,10 +108,15 @@ class AdminService:
                 if credentials is None:
                     failure = True
                 else:
-                    verified = text is not None and self._hasher.verify(
-                        text, credentials.password_verifier
+                    username_ok = (
+                        text_username is not None
+                        and hmac.compare_digest(credentials.username, text_username)
                     )
-                    if not verified:
+                    # 用户名错误时也执行一次 PBKDF2，避免登录耗时泄露账号是否存在。
+                    password_ok = text_password is not None and self._hasher.verify(
+                        text_password, credentials.password_verifier
+                    )
+                    if not (username_ok and password_ok):
                         failure = True
                     else:
                         repository.reset_login_failures(
@@ -125,6 +132,13 @@ class AdminService:
         if failure or result is None:
             raise AdminAuthenticationError()
         return result
+
+    @staticmethod
+    def _login_username(username: object) -> str | None:
+        try:
+            return require_username(username)
+        except AdminUsernamePolicyError:
+            return None
 
     @staticmethod
     def _login_text(password: object) -> str | None:

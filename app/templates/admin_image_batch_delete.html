@@ -1,25 +1,13 @@
 {% extends "base.html" %}
-{% block title %}批量删除图片{% endblock %}
-{% block nav %}
-<nav class="topbar__nav">
-  <a href="/admin/settings">设置</a>
-  <a href="/admin/accounts">账号</a>
-  <a href="/admin/images">图片</a>
-</nav>
-{% endblock %}
+{% block title %}批量删除图片 · chatgpt2api-lite{% endblock %}
 {% block content %}
-<section class="card auth" data-focus-first>
-  <h1 class="subheading">批量删除图片</h1>
-  <p class="notice">删除后不可恢复，图片文件会立即删除。</p>
+<section class="panel panel--narrow" data-focus-first>
+  <div class="panel__head"><h1 class="panel__title">批量删除图片</h1></div>
+  <div class="alert alert--error">删除后不可恢复，图片文件会立即删除。</div>
   <div class="table-wrap">
     <table class="table">
       <thead>
-        <tr>
-          <th>图片</th>
-          <th>格式</th>
-          <th>字节</th>
-          <th>状态</th>
-        </tr>
+        <tr><th>图片</th><th>格式</th><th>字节</th><th>状态</th></tr>
       </thead>
       <tbody>
         {% for image in images %}
@@ -39,10 +27,10 @@
     {% for image in images %}
     <input type="hidden" name="selected" value="{{ image.id }}">
     {% endfor %}
-    <button class="button" type="submit">确认删除</button>
+    <div class="form-actions">
+      <button class="button button--danger" type="submit">确认删除</button>
+      <a class="button button--secondary" href="/admin/images">取消</a>
+    </div>
   </form>
-  <div class="actions">
-    <a href="/admin/images">取消</a>
-  </div>
 </section>
 {% endblock %}

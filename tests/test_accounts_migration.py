@@ -66,10 +66,10 @@ class AccountsMigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
 
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13))
-        self.assertEqual(state.current_version, 13)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+        self.assertEqual(state.current_version, 11)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -80,12 +80,11 @@ class AccountsMigrationTests(unittest.TestCase):
                 (4, "api_keys"),
                 (5, "admin"),
                 (6, "images"),
-                (8, "account_operations"),
-                (9, "image_tags"),
-                (10, "call_logs"),
-                (11, "image_tasks"),
-                (12, "remote_sources"),
-                (13, "drop_image_download_tokens"),
+                (7, "account_operations"),
+                (8, "image_tags"),
+                (9, "call_logs"),
+                (10, "image_tasks"),
+                (11, "remote_sources"),
             ],
         )
         self.assertLessEqual(

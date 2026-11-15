@@ -1,4 +1,4 @@
--- 0010_call_logs.sql — forward-only：调用日志（不含 prompt/凭据）。
+-- 0009_call_logs.sql — forward-only：调用日志（不含 prompt/凭据）。
 -- 只新增表与索引，不改旧表/旧迁移。
 
 CREATE TABLE IF NOT EXISTS call_logs (

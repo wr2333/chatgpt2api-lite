@@ -23,8 +23,11 @@ __all__ = [
     "AdminInitializationError",
     "AdminPasswordPolicyError",
     "AdminSessionInvalid",
+    "AdminUsernamePolicyError",
     "LoginResult",
+    "DEFAULT_ADMIN_USERNAME",
     "MAX_PASSWORD_BYTES",
+    "MAX_USERNAME_CHARS",
     "MIN_PASSWORD_BYTES",
     "SESSION_ABSOLUTE_TTL_SECONDS",
     "SESSION_IDLE_TTL_SECONDS",
@@ -37,6 +40,7 @@ __all__ = [
     "min_utc",
     "parse_utc",
     "require_password",
+    "require_username",
     "require_session_token",
     "utc_now",
 ]
@@ -57,9 +61,9 @@ SESSION_TOKEN_BYTES = 32
 SESSION_TOKEN_MIN_LENGTH = 32
 SESSION_TOKEN_MAX_LENGTH = 128
 
-# 登录失败：第 5 次失败起锁 60 秒，指数退避，上限 900 秒。
-
-# 密码：12..256 UTF-8 字节，拒绝控制字符。
+# 用户名与密码：用户名 1..64 位 [A-Za-z0-9._-]；密码 12..256 UTF-8 字节。
+DEFAULT_ADMIN_USERNAME = "admin"
+MAX_USERNAME_CHARS = 64
 MIN_PASSWORD_BYTES = 12
 MAX_PASSWORD_BYTES = 256
 
@@ -68,6 +72,7 @@ _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 _SESSION_TOKEN_RE = re.compile(
     rf"^[A-Za-z0-9_-]{{{SESSION_TOKEN_MIN_LENGTH},{SESSION_TOKEN_MAX_LENGTH}}}$"
 )
+_USERNAME_RE = re.compile(rf"^[A-Za-z0-9._-]{{1,{MAX_USERNAME_CHARS}}}$")
 
 
 class AdminError(Exception):
@@ -92,6 +97,13 @@ class AdminPasswordPolicyError(AdminError, ValueError):
     """密码不满足 12..256 UTF-8 字节 / 无控制字符。"""
 
     def __init__(self, message: str = "密码不符合安全策略") -> None:
+        super().__init__(message)
+
+
+class AdminUsernamePolicyError(AdminError, ValueError):
+    """用户名不满足 1..64 位 [A-Za-z0-9._-]。"""
+
+    def __init__(self, message: str = "用户名不符合策略") -> None:
         super().__init__(message)
 
 
@@ -167,6 +179,16 @@ def require_session_token(value: object) -> str:
 
 def _has_control(value: str) -> bool:
     return any(ord(char) < 32 or ord(char) == 127 for char in value)
+
+
+def require_username(value: object) -> str:
+    """用户名边界：1..64 位 ASCII 字母/数字/点/下划线/连字符。"""
+    if not isinstance(value, str):
+        raise AdminUsernamePolicyError("用户名必须是字符串")
+    text = value.strip()
+    if _USERNAME_RE.fullmatch(text) is None:
+        raise AdminUsernamePolicyError("用户名必须为 1..64 位字母、数字、点、下划线或连字符")
+    return text
 
 
 def require_password(value: object) -> str:

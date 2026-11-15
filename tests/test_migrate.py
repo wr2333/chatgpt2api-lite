@@ -36,10 +36,11 @@ class MigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
 
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13))
+        self.assertEqual(migrate.latest_version(), 11)
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13))
-        self.assertEqual(state.current_version, 13)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+        self.assertEqual(state.current_version, 11)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -50,12 +51,11 @@ class MigrationTests(unittest.TestCase):
                 (4, "api_keys"),
                 (5, "admin"),
                 (6, "images"),
-                (8, "account_operations"),
-                (9, "image_tags"),
-                (10, "call_logs"),
-                (11, "image_tasks"),
-                (12, "remote_sources"),
-                (13, "drop_image_download_tokens"),
+                (7, "account_operations"),
+                (8, "image_tags"),
+                (9, "call_logs"),
+                (10, "image_tasks"),
+                (11, "remote_sources"),
             ],
         )
 
@@ -145,8 +145,8 @@ class MigrationTests(unittest.TestCase):
             migrate.run_migrations(conn)
         with db.open_db(self.db_path, read_only=True) as conn:
             state = migrate.state(conn, read_only=True)
-            self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13))
-            self.assertEqual(state.current_version, 13)
+            self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+            self.assertEqual(state.current_version, 11)
             self.assertTrue(state.up_to_date)
 
     def test_read_only_applied_versions_on_empty_db_raises_without_creating(self) -> None:
@@ -158,27 +158,6 @@ class MigrationTests(unittest.TestCase):
             self.assertIn("schema_migrations", str(ctx.exception))
         with db.open_db(self.db_path) as conn:
             self.assertNotIn("schema_migrations", _table_names(conn))
-
-    def test_retired_version_without_file_does_not_block(self) -> None:
-        # 旧库已应用 0007（文件已退役删除），其余迁移仍可继续。
-        migrations_dir = Path(self._tmp.name) / "migrations"
-        migrations_dir.mkdir()
-        for name in ("0001_init.sql", "0002_accounts.sql"):
-            shutil.copyfile(migrate.MIGRATIONS_DIR / name, migrations_dir / name)
-        with db.open_db(self.db_path) as conn:
-            self.assertEqual(migrate.run_migrations(conn, migrations_dir), (1, 2))
-            conn.execute(
-                "CREATE TABLE image_download_tokens (id TEXT PRIMARY KEY)"
-            )
-            conn.execute(
-                "INSERT INTO schema_migrations (version, name, applied_at)"
-                " VALUES (7, 'image_download_tokens', '2026-01-01T00:00:00+00:00')"
-            )
-            (migrations_dir / "0008_next.sql").write_text(
-                "SELECT 1;", encoding="utf-8"
-            )
-            self.assertEqual(migrate.run_migrations(conn, migrations_dir), (8,))
-        self.assertEqual(migrate.RETIRED_VERSIONS, {7: "image_download_tokens"})
 
     def test_missing_migration_file_blocks(self) -> None:
         migrations_dir = Path(self._tmp.name) / "migrations"

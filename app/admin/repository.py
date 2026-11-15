@@ -35,7 +35,7 @@ __all__ = [
 ]
 
 _CREDENTIAL_COLUMNS = (
-    "id, password_verifier, must_change, failed_attempts, locked_until, "
+    "id, username, password_verifier, must_change, failed_attempts, locked_until, "
     "created_at, updated_at"
 )
 _SESSION_COLUMNS = (
@@ -50,6 +50,7 @@ class StoredAdminCredentials:
     """单管理员凭据行；verifier 在 repr 中隐藏。"""
 
     id: int
+    username: str
     password_verifier: str = field(repr=False)
     must_change: bool
     failed_attempts: int
@@ -73,6 +74,7 @@ class StoredAdminSession:
 def _row_to_credentials(row: sqlite3.Row) -> StoredAdminCredentials:
     return StoredAdminCredentials(
         id=int(row["id"]),
+        username=str(row["username"]),
         password_verifier=str(row["password_verifier"]),
         must_change=bool(row["must_change"]),
         failed_attempts=int(row["failed_attempts"]),
@@ -139,6 +141,7 @@ def get_credentials(conn: sqlite3.Connection) -> StoredAdminCredentials | None:
 def insert_credentials(
     conn: sqlite3.Connection,
     *,
+    username: str,
     password_verifier: str,
     must_change: bool,
     created_at: str,
@@ -147,12 +150,18 @@ def insert_credentials(
     conn.execute(
         """
         INSERT INTO admin_credentials (
-            id, password_verifier, must_change, failed_attempts, locked_until,
-            created_at, updated_at
+            id, username, password_verifier, must_change, failed_attempts,
+            locked_until, created_at, updated_at
         )
-        VALUES (1, ?, ?, 0, NULL, ?, ?)
+        VALUES (1, ?, ?, ?, 0, NULL, ?, ?)
         """,
-        (password_verifier, 1 if must_change else 0, created_at, updated_at),
+        (
+            username,
+            password_verifier,
+            1 if must_change else 0,
+            created_at,
+            updated_at,
+        ),
     )
 
 

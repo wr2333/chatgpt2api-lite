@@ -28,6 +28,7 @@ __all__ = [
     "FORMAT_PNG",
     "FORMAT_WEBP",
     "IMAGE_DIRNAME",
+    "MEDIA_MIN_FREE_BYTES",
     "MIME_TYPES",
     "MediaStorageError",
     "StoredImage",
@@ -61,6 +62,7 @@ MIME_TYPES: Final = {
 }
 
 IMAGE_DIRNAME: Final = "images"
+MEDIA_MIN_FREE_BYTES: Final = 1_073_741_824
 
 PNG_SIGNATURE: Final = b"\x89PNG\r\n\x1a\n"
 JPEG_SIGNATURE: Final = b"\xff\xd8\xff"

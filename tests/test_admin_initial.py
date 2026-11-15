@@ -60,6 +60,7 @@ class InitialAdminFileTests(unittest.TestCase):
         content = self.path.read_text(encoding="utf-8").rstrip("\n")
         row = credential_row(self.conn)
         self.assertIsNotNone(row)
+        self.assertEqual(row["username"], "admin")
         self.assertEqual(row["must_change"], 1)
         self.assertEqual(row["failed_attempts"], 0)
         self.assertIsNone(row["locked_until"])
@@ -225,6 +226,8 @@ class InitialAdminFileTests(unittest.TestCase):
 
         def tracking_insert(conn, **kwargs):
             events.append("insert")
+            # 初始化固定写入默认用户名 admin（登录需用户名 + 密码）。
+            self.assertEqual(kwargs.get("username"), "admin")
             return real_insert(conn, **kwargs)
 
         with mock.patch.object(

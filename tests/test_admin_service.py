@@ -44,7 +44,7 @@ class AdminServiceTests(unittest.TestCase):
         return int(self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
 
     def test_login_returns_token_and_csrf_but_persists_only_digests(self) -> None:
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         self.assertTrue(result.must_change)
         self.assertRegex(result.session_id, r"^[0-9a-f]{32}$")
         self.assertRegex(result.session_token, r"^[A-Za-z0-9_-]{32,128}$")
@@ -84,16 +84,44 @@ class AdminServiceTests(unittest.TestCase):
     def test_login_without_credentials_fails_uniformly(self) -> None:
         self.conn.execute("DELETE FROM admin_credentials")
         with self.assertRaises(AdminAuthenticationError) as ctx:
-            self.service.login(INITIAL_PASSWORD)
+            self.service.login("admin", INITIAL_PASSWORD)
         self.assertEqual(str(ctx.exception), "管理员认证失败")
         self.assertEqual(self._count("admin_sessions"), 0)
+
+    def test_login_requires_username_plus_password(self) -> None:
+        result = self.service.login("admin", INITIAL_PASSWORD)
+        self.assertTrue(result.must_change)
+        self.assertEqual(self._count("admin_sessions"), 1)
+        self.assertEqual(credential_row(self.conn)["username"], "admin")
+
+    def test_wrong_or_malformed_username_fails_uniformly(self) -> None:
+        messages = set()
+        for username in (
+            "administrator",
+            "Admin",
+            "",
+            "bad name",
+            "名字",
+            None,
+            1,
+            b"admin",
+        ):
+            with self.subTest(username=username):
+                with self.assertRaises(AdminAuthenticationError) as ctx:
+                    self.service.login(username, INITIAL_PASSWORD)
+                messages.add(str(ctx.exception))
+        self.assertEqual(messages, {"管理员认证失败"})
+        # 用户名错误一律不建会话，也不改凭据行。
+        self.assertEqual(self._count("admin_sessions"), 0)
+        self.assertEqual(credential_row(self.conn)["username"], "admin")
+        self.assertEqual(credential_row(self.conn)["failed_attempts"], 0)
 
     def test_failed_logins_have_identical_error_and_no_lockout_state(self) -> None:
         messages = set()
         for password in ("wrong-password-012345", "", "x" * 300, None):
             with self.subTest(password=password):
                 with self.assertRaises(AdminAuthenticationError) as ctx:
-                    self.service.login(password)
+                    self.service.login("admin", password)
                 messages.add(str(ctx.exception))
         self.assertEqual(messages, {"管理员认证失败"})
         # 登录已无失败计数/锁定：失败一律不写 failed_attempts/locked_until。
@@ -103,12 +131,12 @@ class AdminServiceTests(unittest.TestCase):
     def test_repeated_failures_do_not_lock_or_backoff(self) -> None:
         for _ in range(10):
             with self.assertRaises(AdminAuthenticationError):
-                self.service.login("wrong-password-012345")
+                self.service.login("admin", "wrong-password-012345")
             row = credential_row(self.conn)
             self.assertEqual(row["failed_attempts"], 0)
             self.assertIsNone(row["locked_until"])
         # 连续失败后正确密码立即生效（无锁定、无退避、无计数字段写入）。
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         self.assertTrue(result.must_change)
         row = credential_row(self.conn)
         self.assertEqual(row["failed_attempts"], 0)
@@ -116,7 +144,7 @@ class AdminServiceTests(unittest.TestCase):
 
     def test_session_slides_idle_but_never_past_absolute(self) -> None:
         start = self.clock.value
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         absolute = models.add_seconds(
             models.SESSION_ABSOLUTE_TTL_SECONDS, base=start
         )
@@ -144,18 +172,18 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(self._count("admin_sessions"), 0)
 
     def test_idle_expiry_rejects_and_deletes_session(self) -> None:
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         self.clock.advance(models.SESSION_IDLE_TTL_SECONDS)
         with self.assertRaises(AdminSessionInvalid):
             self.service.authenticate(result.session_token)
         self.assertEqual(self._count("admin_sessions"), 0)
 
     def test_login_purges_expired_sessions_before_creating_new(self) -> None:
-        first = self.service.login(INITIAL_PASSWORD)
-        second = self.service.login(INITIAL_PASSWORD)
+        first = self.service.login("admin", INITIAL_PASSWORD)
+        second = self.service.login("admin", INITIAL_PASSWORD)
         self.assertEqual(self._count("admin_sessions"), 2)
         self.clock.advance(models.SESSION_IDLE_TTL_SECONDS)
-        third = self.service.login(INITIAL_PASSWORD)
+        third = self.service.login("admin", INITIAL_PASSWORD)
         rows = session_rows(self.conn)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["id"], third.session_id)
@@ -164,14 +192,14 @@ class AdminServiceTests(unittest.TestCase):
                 self.service.authenticate(token)
 
     def test_purge_expired_sessions_method_is_safe_and_counted(self) -> None:
-        self.service.login(INITIAL_PASSWORD)
+        self.service.login("admin", INITIAL_PASSWORD)
         self.assertEqual(self.service.purge_expired_sessions(), 0)
         self.clock.advance(models.SESSION_IDLE_TTL_SECONDS)
         self.assertEqual(self.service.purge_expired_sessions(), 1)
         self.assertEqual(self.service.purge_expired_sessions(), 0)
 
     def test_logout_is_idempotent_and_invalidates_session(self) -> None:
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         self.assertTrue(self.service.logout(result.session_token))
         self.assertFalse(self.service.logout(result.session_token))
         self.assertFalse(self.service.logout("not-a-session"))
@@ -211,7 +239,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(self.service.prelogin_csrf(seed), expected)
 
     def test_invalid_csrf_does_not_touch_or_slide_session(self) -> None:
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         self.clock.advance(100)
         row = session_rows(self.conn)[0]
         before = (
@@ -250,7 +278,7 @@ class AdminServiceTests(unittest.TestCase):
 
     def test_valid_csrf_touches_session_but_never_past_absolute(self) -> None:
         start = self.clock.value
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         absolute = models.add_seconds(
             models.SESSION_ABSOLUTE_TTL_SECONDS, base=start
         )
@@ -277,19 +305,19 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(self._count("admin_sessions"), 0)
 
     def test_csrf_rejected_after_logout_expiry_and_password_change(self) -> None:
-        first = self.service.login(INITIAL_PASSWORD)
+        first = self.service.login("admin", INITIAL_PASSWORD)
         self.assertTrue(self.service.logout(first.session_token))
         with self.assertRaises(AdminAuthenticationError):
             self.service.authenticate_csrf(first.session_token, first.csrf_token)
 
-        second = self.service.login(INITIAL_PASSWORD)
+        second = self.service.login("admin", INITIAL_PASSWORD)
         self.clock.advance(models.SESSION_IDLE_TTL_SECONDS)
         with self.assertRaises(AdminAuthenticationError) as ctx:
             self.service.authenticate_csrf(second.session_token, second.csrf_token)
         self.assertEqual(str(ctx.exception), "管理员认证失败")
         self.assertEqual(self._count("admin_sessions"), 0)
 
-        third = self.service.login(INITIAL_PASSWORD)
+        third = self.service.login("admin", INITIAL_PASSWORD)
         self.service.change_password(
             third.session_token, INITIAL_PASSWORD, NEW_PASSWORD
         )
@@ -298,7 +326,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(self._count("admin_sessions"), 0)
 
     def test_csrf_errors_are_fixed_and_contain_no_token_or_db_text(self) -> None:
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         messages: list[str] = []
         for token, supplied in (
             ("not-a-session", result.csrf_token),
@@ -329,8 +357,8 @@ class AdminServiceTests(unittest.TestCase):
         self.assertNotIn(INITIAL_PASSWORD, joined)
 
     def test_change_password_updates_verifier_clears_sessions_and_deletes_file(self) -> None:
-        first = self.service.login(INITIAL_PASSWORD)
-        second = self.service.login(INITIAL_PASSWORD)
+        first = self.service.login("admin", INITIAL_PASSWORD)
+        second = self.service.login("admin", INITIAL_PASSWORD)
         self.assertTrue(self.path.exists())
         self.service.change_password(
             first.session_token, INITIAL_PASSWORD, NEW_PASSWORD
@@ -348,13 +376,13 @@ class AdminServiceTests(unittest.TestCase):
             with self.assertRaises(AdminSessionInvalid):
                 self.service.authenticate(token)
         with self.assertRaises(AdminAuthenticationError):
-            self.service.login(INITIAL_PASSWORD)
-        result = self.service.login(NEW_PASSWORD)
+            self.service.login("admin", INITIAL_PASSWORD)
+        result = self.service.login("admin", NEW_PASSWORD)
         self.assertFalse(result.must_change)
         self.assertEqual(self._count("audit_log"), 0)
 
     def test_change_password_requires_valid_session_and_current_password(self) -> None:
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         with self.assertRaises(AdminAuthenticationError):
             self.service.change_password(
                 result.session_token, "wrong-password-012345", NEW_PASSWORD
@@ -367,7 +395,7 @@ class AdminServiceTests(unittest.TestCase):
             self.service.change_password("not-a-session", INITIAL_PASSWORD, NEW_PASSWORD)
 
     def test_change_password_validates_new_password_before_writing(self) -> None:
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         before = credential_row(self.conn)["password_verifier"]
         for candidate in ("short", "a" * 257, "valid-password-\x00-tail"):
             with self.subTest(candidate=repr(candidate)):
@@ -380,7 +408,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertTrue(self.path.exists())
 
     def test_change_password_file_cleanup_failure_is_fixed_and_safe(self) -> None:
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         with mock.patch(
             "app.admin.service.initial_files.delete_initial_password_file",
             side_effect=models.AdminInitializationError("SECRET path"),
@@ -411,7 +439,7 @@ class AdminServiceTests(unittest.TestCase):
 
     def test_nested_transaction_rollback_reverts_login_and_session(self) -> None:
         self.conn.execute("BEGIN IMMEDIATE")
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         self.assertEqual(self._count("admin_sessions"), 1)
         self.conn.execute("ROLLBACK")
         self.assertEqual(self._count("admin_sessions"), 0)
@@ -419,7 +447,7 @@ class AdminServiceTests(unittest.TestCase):
             self.service.authenticate(result.session_token)
 
     def test_nested_change_password_does_not_delete_file_until_bootstrap(self) -> None:
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         self.conn.execute("BEGIN IMMEDIATE")
         self.service.change_password(
             result.session_token, INITIAL_PASSWORD, NEW_PASSWORD
@@ -429,7 +457,7 @@ class AdminServiceTests(unittest.TestCase):
         row = credential_row(self.conn)
         self.assertEqual(row["must_change"], 1)
         self.assertTrue(self.path.exists())
-        self.service.login(INITIAL_PASSWORD)
+        self.service.login("admin", INITIAL_PASSWORD)
 
     def test_nested_failure_does_not_rollback_outer_writes(self) -> None:
         self.conn.execute("BEGIN IMMEDIATE")
@@ -438,14 +466,14 @@ class AdminServiceTests(unittest.TestCase):
             (self.clock.value,),
         )
         with self.assertRaises(AdminAuthenticationError):
-            self.service.login("wrong-password-012345")
+            self.service.login("admin", "wrong-password-012345")
         self.conn.execute("COMMIT")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0], 1)
         # 失败登录不再写入失败计数。
         self.assertEqual(credential_row(self.conn)["failed_attempts"], 0)
 
     def test_all_session_and_csrf_values_absent_from_database_text(self) -> None:
-        result = self.service.login(INITIAL_PASSWORD)
+        result = self.service.login("admin", INITIAL_PASSWORD)
         auth = self.service.authenticate(result.session_token)
         texts = [row_text(row) for row in session_rows(self.conn)]
         texts.append(row_text(credential_row(self.conn)))

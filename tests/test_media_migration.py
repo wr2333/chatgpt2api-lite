@@ -1,5 +1,4 @@
-"""Phase 5B/5C 迁移：``0006_images.sql`` / ``0013_drop_image_download_tokens.sql``
-链、schema、严格约束与 FK 级联。"""
+"""Phase 5B/5C 迁移：``0006_images.sql`` 链、schema、严格约束与 FK 级联。"""
 
 from __future__ import annotations
 
@@ -77,9 +76,9 @@ class ImagesMigrationTests(unittest.TestCase):
             rows = conn.execute(
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
         self.assertEqual(second, ())
-        self.assertEqual(state.current_version, 13)
+        self.assertEqual(state.current_version, 11)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -90,12 +89,11 @@ class ImagesMigrationTests(unittest.TestCase):
                 (4, "api_keys"),
                 (5, "admin"),
                 (6, "images"),
-                (8, "account_operations"),
-                (9, "image_tags"),
-                (10, "call_logs"),
-                (11, "image_tasks"),
-                (12, "remote_sources"),
-                (13, "drop_image_download_tokens"),
+                (7, "account_operations"),
+                (8, "image_tags"),
+                (9, "call_logs"),
+                (10, "image_tasks"),
+                (11, "remote_sources"),
             ],
         )
 
@@ -325,48 +323,6 @@ class ImagesMigrationTests(unittest.TestCase):
         self.assertNotIn("DROP TABLE", sql)
         self.assertNotIn("INSERT INTO audit_log", sql)
         self.assertNotIn("size   ", sql)
-
-
-class RetiredDownloadTokensMigrationTests(unittest.TestCase):
-    """旧库已应用 0007 且表存在：0013 删除表，不因缺文件而阻塞。"""
-
-    def test_legacy_token_table_is_dropped(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "db" / "app.sqlite3"
-            db_path.parent.mkdir(parents=True)
-            legacy_dir = Path(tmp) / "up_to_0006"
-            legacy_dir.mkdir()
-            for name in (
-                "0001_init.sql",
-                "0002_accounts.sql",
-                "0003_oauth_sessions.sql",
-                "0004_api_keys.sql",
-                "0005_admin.sql",
-                "0006_images.sql",
-            ):
-                (legacy_dir / name).write_text(
-                    (migrate.MIGRATIONS_DIR / name).read_text(encoding="utf-8"),
-                    encoding="utf-8",
-                )
-            with db.open_db(db_path) as conn:
-                migrate.run_migrations(conn, legacy_dir)
-                conn.execute("BEGIN IMMEDIATE")
-                conn.execute("CREATE TABLE image_download_tokens (id TEXT PRIMARY KEY)")
-                conn.execute(
-                    "INSERT INTO schema_migrations (version, name, applied_at)"
-                    " VALUES (7, 'image_download_tokens', '2026-01-01T00:00:00+00:00')"
-                )
-                conn.execute("COMMIT")
-                self.assertIn("image_download_tokens", _table_names(conn))
-
-                applied = migrate.run_migrations(conn)
-                tables = _table_names(conn)
-                versions = [row[0] for row in conn.execute(
-                    "SELECT version FROM schema_migrations ORDER BY version"
-                )]
-        self.assertEqual(applied, (8, 9, 10, 11, 12, 13))
-        self.assertNotIn("image_download_tokens", tables)
-        self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
 
 
 if __name__ == "__main__":

@@ -11,6 +11,8 @@
 CREATE TABLE IF NOT EXISTS admin_credentials (
     -- 单行表：唯一管理员，主键固定为 1。
     id                  INTEGER PRIMARY KEY NOT NULL,
+    -- 登录用户名：1..64 位 ASCII 字母/数字/点/下划线/连字符。
+    username            TEXT NOT NULL,
     -- 版本化自描述编码：pbkdf2_sha256$v1$<iterations>$<salt hex>$<derived key hex>
     password_verifier   TEXT NOT NULL,
     -- 1 = 仍在使用初始密码，必须改密；0 = 已由管理员设置新密码。
@@ -22,6 +24,11 @@ CREATE TABLE IF NOT EXISTS admin_credentials (
     updated_at          TEXT NOT NULL,
 
     CHECK (typeof(id) = 'integer' AND id = 1),
+    CHECK (
+        typeof(username) = 'text'
+        AND length(username) BETWEEN 1 AND 64
+        AND username NOT GLOB '*[^A-Za-z0-9._-]*'
+    ),
     CHECK (typeof(must_change) = 'integer' AND must_change IN (0, 1)),
     CHECK (
         typeof(failed_attempts) = 'integer'

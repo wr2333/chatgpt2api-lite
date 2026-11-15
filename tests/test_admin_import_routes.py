@@ -12,6 +12,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from tests.support import HAS_FASTAPI
 
@@ -351,6 +352,10 @@ class ImportTemplateRenderTests(unittest.TestCase):
             autoescape=select_autoescape(("html",)),
         )
         payload = {
+            # base.html 统一导航需要 request.url.path 计算高亮。
+            "request": SimpleNamespace(
+                url=SimpleNamespace(path="/admin/accounts/import")
+            ),
             "csrf_token": self.CSRF,
             "kind_labels": self.KIND_LABELS,
             "mode_labels": self.MODE_LABELS,
@@ -600,7 +605,8 @@ class AdminImportHttpTests(unittest.TestCase):
         page = self.client.get("/admin/login")
         self.assertEqual(page.status_code, 200)
         return self.client.post(
-            "/admin/login", data={"password": password, "csrf": self._csrf(page)}
+            "/admin/login",
+            data={"username": "admin", "password": password, "csrf": self._csrf(page)},
         )
 
     def _sign_in(self) -> str:

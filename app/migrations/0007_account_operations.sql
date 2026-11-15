@@ -1,4 +1,4 @@
--- 0008_account_operations.sql — forward-only：账号运维字段（掩码邮箱/代理/统计）。
+-- 0007_account_operations.sql — forward-only：账号运维字段（掩码邮箱/代理/统计）。
 -- 只对 accounts 增加列，不改旧列、不改旧迁移、不新增表、不写业务数据。
 -- 说明：SQLite 的 ALTER TABLE 不能追加表级 CHECK，取值范围与格式由应用层校验。
 

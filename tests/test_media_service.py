@@ -263,10 +263,12 @@ class DiskAdmissionTests(MediaServiceTestBase):
     def test_disk_low_rejects_and_never_deletes_protected_images(self) -> None:
         permanent = self.seed("1" * 32, expires_at=None)
         future = self.seed("2" * 32, expires_at=NOW + timedelta(days=5))
-        self.set_setting("media.min_free_bytes", str(1024**4))
+        # 最小可用字节已改为固定 1 GiB 常量（非运行参数）。
         with mock.patch(
             "app.media.storage.shutil.disk_usage",
-            return_value=SimpleNamespace(free=2 * GiB, total=100 * GiB, used=98 * GiB),
+            return_value=SimpleNamespace(
+                free=GiB - 1, total=100 * GiB, used=99 * GiB
+            ),
         ):
             with self.assertRaises(MediaStorageError) as ctx:
                 self.service().store_result(PNG, now=NOW)
@@ -281,17 +283,16 @@ class DiskAdmissionTests(MediaServiceTestBase):
         )
 
     def test_min_free_bytes_boundary_is_inclusive(self) -> None:
-        # 只剩字节阈值：free == min_free_bytes 允许；少 1 字节拒绝。
-        self.set_setting("media.min_free_bytes", str(10 * GiB))
+        # 固定 1 GiB 阈值：free == 1 GiB 允许；少 1 字节拒绝。
         with mock.patch(
             "app.media.storage.shutil.disk_usage",
-            return_value=SimpleNamespace(free=10 * GiB, total=100 * GiB, used=90 * GiB),
+            return_value=SimpleNamespace(free=GiB, total=100 * GiB, used=99 * GiB),
         ):
             self.service().store_result(PNG, now=NOW)
         with mock.patch(
             "app.media.storage.shutil.disk_usage",
             return_value=SimpleNamespace(
-                free=10 * GiB - 1, total=100 * GiB, used=90 * GiB
+                free=GiB - 1, total=100 * GiB, used=99 * GiB
             ),
         ):
             with self.assertRaises(MediaStorageError) as ctx:

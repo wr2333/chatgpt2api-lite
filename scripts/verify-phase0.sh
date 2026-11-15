@@ -48,7 +48,11 @@ SKELETON_FILES=(
     app/templates/admin_images.html
     app/templates/admin_image_delete.html
     app/templates/admin_image_batch_delete.html
-    app/migrations/0013_drop_image_download_tokens.sql
+    app/migrations/0007_account_operations.sql
+    app/migrations/0008_image_tags.sql
+    app/migrations/0009_call_logs.sql
+    app/migrations/0010_image_tasks.sql
+    app/migrations/0011_remote_sources.sql
     app/media/admin.py
     app/static/app.css
     app/static/app.js
@@ -60,6 +64,26 @@ SKELETON_FILES=(
 
 printf '== 文件存在性 ==\n'
 for f in "${SKELETON_FILES[@]}"; do exists "$f"; done
+
+printf '\n== 迁移链（0001–0011，无旧版兼容）==\n'
+migration_files="$(cd app/migrations 2>/dev/null && ls -1 *.sql 2>/dev/null | sort)"
+migration_count="$(printf '%s\n' "$migration_files" | grep -c .)"
+expected_migrations="$(printf '%s\n' \
+    0001_init.sql 0002_accounts.sql 0003_oauth_sessions.sql 0004_api_keys.sql \
+    0005_admin.sql 0006_images.sql 0007_account_operations.sql 0008_image_tags.sql \
+    0009_call_logs.sql 0010_image_tasks.sql 0011_remote_sources.sql | sort)"
+if [ "$migration_count" -eq 11 ] && [ "$migration_files" = "$expected_migrations" ]; then
+    pass "迁移文件恰为 0001–0011 共 11 个"
+else
+    bad "迁移文件不是 0001–0011 共 11 个（实际 $migration_count）"
+fi
+hasnt 'RETIRED_VERSIONS|drop_image_download_tokens|image_download_tokens' app/migrate.py \
+    "migrate 不再保留退役版本兼容表"
+if [ -e app/migrations/0013_drop_image_download_tokens.sql ]; then
+    bad "0013 DROP 迁移仍存在（迁移应只有 0001–0011）"
+else
+    pass "0013 DROP 迁移已删除"
+fi
 
 if [ "$fail" -ne 0 ]; then
     printf '\n骨架文件缺失，后续检查跳过。\n'
@@ -273,10 +297,21 @@ has 'runtime\.update\(payload\)' app/admin/routes.py "运行参数 POST 走固�
 has 'RuntimeSettingsError' app/admin/routes.py "非法输入映射固定设置错误"
 has 'name="csrf"' app/templates/admin_settings.html "设置页表单含 CSRF"
 for field in queue_max_concurrency queue_capacity queue_max_wait_seconds \
-             queue_retry_after_seconds media_retention_days \
-             media_min_free_bytes; do
+             queue_retry_after_seconds media_retention_days; do
     has "name=\"$field\"" app/templates/admin_settings.html "设置页含运行参数字段：$field"
 done
+runtime_field_count="$(grep -oE 'name="(queue|media)[a-z_.]*"' app/templates/admin_settings.html | sort | uniq | grep -c .)"
+if [ "$runtime_field_count" -eq 5 ]; then
+    pass "设置页运行参数字段恰为 5 项"
+else
+    bad "设置页运行参数字段数量为 $runtime_field_count（应为 5）"
+fi
+hasnt 'media_min_free_bytes|磁盘最小可用字节' app/templates/admin_settings.html \
+    "设置页不再有磁盘最小可用字节字段"
+hasnt 'media\.min_free_bytes' app/runtime_settings/models.py \
+    "运行参数白名单不含 media.min_free_bytes"
+has 'MEDIA_MIN_FREE_BYTES' app/media/models.py \
+    "最小可用字节改为媒体模块固定常量"
 has '/admin/settings/runtime' app/templates/admin_settings.html "设置页提交到固定运行参数路由"
 hasnt '\|safe|onclick=|javascript:|<script' app/templates/admin_settings.html \
     "设置页模板无 |safe / 内联 JS"
@@ -320,8 +355,26 @@ has 'name="confirm"' app/templates/admin_account_delete.html "删除确认页回
 has 'masked_id' app/templates/admin_account_delete.html "删除确认页只展示 masked_id"
 hasnt '\|safe|onclick=|javascript:|<script' app/templates/admin_account_delete.html \
     "删除确认模板无 |safe / 内联 JS"
-has 'href="/admin/accounts"' app/templates/admin_settings.html "设置页含账号入口"
-hasnt 'href="/admin' app/templates/base.html "base 导航不含管理链接（不破坏 login）"
+hasnt '<nav' app/templates/admin_accounts.html "账号页不再自带导航"
+hasnt 'href="/admin/settings"' app/templates/admin_accounts.html \
+    "账号页不再重复设置入口"
+for nav in "/admin/accounts:账号" "/admin/images:图片" "/admin/logs:日志" \
+           "/admin/sources:来源" "/admin/settings:设置"; do
+    nav_href="${nav%%:*}"
+    nav_label="${nav##*:}"
+    has "href=\"$nav_href\"" app/templates/base.html "base 统一导航含入口：$nav_href"
+    has ">$nav_label</a>" app/templates/base.html "base 统一导航含文案：$nav_label"
+done
+
+printf '\n== 管理员登录（用户名 + 密码）==\n'
+has 'name="username"' app/templates/login.html "登录页含 username 输入"
+has 'name="password"' app/templates/login.html "登录页含 password 输入"
+hasnt 'name="password" value=' app/templates/login.html "登录页不回显密码"
+has 'username: str = Form\(""\)' app/admin/routes.py "登录路由接收 username 表单字段"
+has 'admin\.login\(username, password\)' app/admin/routes.py "登录走用户名 + 密码"
+has 'username=username' app/admin/routes.py "登录失败仅回填 username"
+has 'DEFAULT_ADMIN_USERNAME = "admin"' app/admin/models.py "默认用户名为 admin"
+has 'username' app/migrations/0005_admin.sql "admin_credentials 含 username 列"
 
 printf '\n== 账号导入后台入口（S1–S4）静态约束 ==\n'
 # 只处理管理员 HTTP 上传到受限暂存的内容：不读凭据样本目录、不新增预览路由。
@@ -522,8 +575,10 @@ printf '
 for f in app/media/admin.py          app/templates/admin_images.html          app/templates/admin_image_delete.html          app/templates/admin_image_batch_delete.html; do
     exists "$f"
 done
-has 'DROP TABLE IF EXISTS image_download_tokens' app/migrations/0013_drop_image_download_tokens.sql     "0013 forward-only 删除已退役的 image_download_tokens 表"
-has 'RETIRED_VERSIONS: dict\[int, str\] = \{7: "image_download_tokens"\}' app/migrate.py     "migrate 识别已退役版本 0007（旧库缺文件不阻塞）"
+hasnt 'RETIRED_VERSIONS|drop_image_download_tokens' app/migrate.py \
+    "migrate 不再保留退役版本兼容表"
+hasnt 'image_download_tokens' app/migrations/0006_images.sql \
+    "0006 不引用已退役的下载令牌表"
 has 'MediaService\(' app/admin/routes.py "图片库复用 MediaService 软删除"
 hasnt 'DownloadTokenService|download_content_url' app/admin/routes.py     "管理面不再使用一次性下载令牌"
 has 'FileResponse' app/admin/routes.py "图片内容用 FileResponse 固定 MIME"
@@ -541,7 +596,7 @@ done
 hasnt 'download=' app/templates/admin_images.html "列表模板不渲染下载令牌"
 hasnt 'download=' app/templates/admin_image_delete.html "删除确认页不渲染下载令牌"
 hasnt 'download=' app/templates/admin_image_batch_delete.html "批量确认页不渲染下载令牌"
-has 'href="/admin/images"' app/templates/admin_settings.html "设置页含图片入口"
+has 'href="/admin/images"' app/templates/base.html "base 统一导航含图片入口"
 hasnt '/admin/images/{image_id}/{action}' app/admin/routes.py "图片路由无通配 action"
 
 printf '\n== 备份/恢复维护命令静态约束 ==\n'

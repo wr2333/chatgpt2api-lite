@@ -1,4 +1,4 @@
--- 0012_remote_sources.sql — forward-only：CPA/Sub2API 持久化来源。
+-- 0011_remote_sources.sql — forward-only：CPA/Sub2API 持久化来源。
 -- 密钥只以 AEAD 密文保存；不保存任何远端账号凭据。
 
 CREATE TABLE IF NOT EXISTS remote_sources (

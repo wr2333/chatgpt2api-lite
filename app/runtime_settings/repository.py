@@ -18,7 +18,7 @@ __all__ = [
     "upsert_runtime_row",
 ]
 
-# 固定 SELECT：只读取白名单 8 键，未知行不会返回。
+# 固定 SELECT：只读取白名单 5 键，未知行不会返回。
 _SELECT_SQL = """
 SELECT key, value_json FROM settings
 WHERE key IN (
@@ -26,8 +26,7 @@ WHERE key IN (
     'queue.capacity',
     'queue.max_wait_seconds',
     'queue.retry_after_seconds',
-    'media.retention_days',
-    'media.min_free_bytes'
+    'media.retention_days'
 )
 """
 

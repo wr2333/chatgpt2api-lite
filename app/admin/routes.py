@@ -397,14 +397,20 @@ def _clear_session(response: Response) -> None:
     )
 
 
-def _begin_login(request: Request, *, error: str = "", status_code: int = 200) -> Response:
+def _begin_login(
+    request: Request,
+    *,
+    username: str = "",
+    error: str = "",
+    status_code: int = 200,
+) -> Response:
     with _services(request) as (admin, _api_keys, _accounts, _runtime):
         seed = secrets.token_urlsafe(32)
         csrf_token = admin.prelogin_csrf(seed)
     response = _html(
         request,
         "login.html",
-        {"csrf_token": csrf_token, "error": error},
+        {"csrf_token": csrf_token, "username": username, "error": error},
         status_code=status_code,
     )
     response.set_cookie(
@@ -464,6 +470,7 @@ def login_form(request: Request) -> Response:
 @router.post("/admin/login")
 def login_submit(
     request: Request,
+    username: str = Form(""),
     password: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
@@ -476,7 +483,7 @@ def login_submit(
             if not admin.verify_prelogin_csrf(seed, csrf):
                 return _fixed(403, "请求被拒绝")
             try:
-                result = admin.login(password)
+                result = admin.login(username, password)
             except AdminAuthenticationError:
                 failed = True
     except Exception:
@@ -486,7 +493,12 @@ def login_submit(
         # 第一层 _services 连接已退出后才渲染错误登录页：绝不在持有连接时
         # 打开第二个连接；仍是固定 400 + 预登录 cookie + “登录失败”文案。
         try:
-            return _begin_login(request, error="登录失败", status_code=400)
+            return _begin_login(
+                request,
+                username=username,
+                error="登录失败",
+                status_code=400,
+            )
         except Exception:
             return _fixed(500, "服务器错误")
 
@@ -704,7 +716,6 @@ def update_runtime_settings(
     queue_max_wait_seconds: str = Form(""),
     queue_retry_after_seconds: str = Form(""),
     media_retention_days: str = Form(""),
-    media_min_free_bytes: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
     """固定 8 字段运行参数更新：认证 → CSRF → must_change → 全字段校验/原子写。
@@ -721,7 +732,6 @@ def update_runtime_settings(
         "queue_max_wait_seconds": queue_max_wait_seconds,
         "queue_retry_after_seconds": queue_retry_after_seconds,
         "media_retention_days": media_retention_days,
-        "media_min_free_bytes": media_min_free_bytes,
     }
     if tuple(payload) != RUNTIME_FORM_FIELDS:  # pragma: no cover - 防御性
         return _fixed(500, "服务器错误")

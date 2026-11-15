@@ -67,10 +67,10 @@ class ApiKeysMigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
             tables = _table_names(conn)
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13))
-        self.assertEqual(state.current_version, 13)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+        self.assertEqual(state.current_version, 11)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -81,12 +81,11 @@ class ApiKeysMigrationTests(unittest.TestCase):
                 (4, "api_keys"),
                 (5, "admin"),
                 (6, "images"),
-                (8, "account_operations"),
-                (9, "image_tags"),
-                (10, "call_logs"),
-                (11, "image_tasks"),
-                (12, "remote_sources"),
-                (13, "drop_image_download_tokens"),
+                (7, "account_operations"),
+                (8, "image_tags"),
+                (9, "call_logs"),
+                (10, "image_tasks"),
+                (11, "remote_sources"),
             ],
         )
         self.assertIn(PHASE4_TABLE, tables)
@@ -255,7 +254,7 @@ class ApiKeysMigrationTests(unittest.TestCase):
         self.assertEqual(len(before), 2)
 
         self.assertEqual(
-            migrate.run_migrations(conn), (4, 5, 6, 8, 9, 10, 11, 12, 13)
+            migrate.run_migrations(conn), (4, 5, 6, 7, 8, 9, 10, 11)
         )
         after = [tuple(row) for row in conn.execute("SELECT * FROM audit_log ORDER BY id")]
         self.assertEqual(after, before)
@@ -330,7 +329,7 @@ class ApiKeysMigrationTests(unittest.TestCase):
             3,
         )
         self.assertEqual(
-            migrate.run_migrations(conn), (4, 5, 6, 8, 9, 10, 11, 12, 13)
+            migrate.run_migrations(conn), (4, 5, 6, 7, 8, 9, 10, 11)
         )
         conn.execute(
             "INSERT INTO audit_log (actor, action, target_ref) "

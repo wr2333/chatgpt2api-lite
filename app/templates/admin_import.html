@@ -1,44 +1,34 @@
 {% extends "base.html" %}
-{% block title %}导入账号{% endblock %}
-{% block nav %}
-<nav class="topbar__nav">
-  <a href="/admin/settings">设置</a>
-  <a href="/admin/accounts">账号</a>
-</nav>
-{% endblock %}
+{% block title %}导入账号 · chatgpt2api-lite{% endblock %}
 {% block content %}
-<section class="card" data-focus-first>
-  <div class="section-head">
-    <h1 class="subheading">导入账号</h1>
-    <div class="actions">
-      <a href="/admin/accounts">返回账号</a>
-      <a href="/admin/accounts/import/browser">浏览器/文本导入</a>
-      <form method="post" action="/admin/logout">
-        <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button class="button button--ghost" type="submit">退出登录</button>
-      </form>
-    </div>
+<div class="page-head">
+  <div>
+    <h1 class="page-title">导入账号</h1>
+    <p class="page-subtitle">上传 CPA / Sub2API / Token / Session / Codex 文件，预览后确认导入</p>
   </div>
+  <div class="page-actions">
+    <a class="button button--secondary" href="/admin/accounts">返回账号</a>
+    <a class="button" href="/admin/accounts/import/browser">浏览器 / 文本导入</a>
+  </div>
+</div>
 
-  {% if result %}
-  <p class="muted">已导入 {{ result.created }} 个账号；跳过重复 {{ result.skipped_duplicate }} 个，跳过无效 {{ result.skipped_invalid }} 个。</p>
-  <div class="actions">
-    <a href="/admin/accounts">返回账号列表</a>
+{% if result %}
+<section class="panel">
+  <div class="alert alert--success" role="status">
+    已导入 {{ result.created }} 个账号；跳过重复 {{ result.skipped_duplicate }} 个，跳过无效 {{ result.skipped_invalid }} 个。
   </div>
-  {% elif preview %}
+  <div class="form-actions"><a class="button" href="/admin/accounts">返回账号列表</a></div>
+</section>
+{% elif preview %}
+<section class="panel">
+  <div class="panel__head"><h2 class="panel__title">导入预览</h2></div>
   <dl class="meta">
-    <dt>格式</dt>
-    <dd>{{ kind_labels.get(kind_value, kind_value) }}</dd>
-    <dt>解析模式</dt>
-    <dd>{{ mode_labels.get(mode_value, mode_value) }}</dd>
-    <dt>合计</dt>
-    <dd>{{ preview.total }}</dd>
-    <dt>可导入</dt>
-    <dd>{{ preview.valid }}</dd>
-    <dt>重复</dt>
-    <dd>{{ preview.duplicate }}{% for label, count in duplicate_labels %}（{{ label }} {{ count }}）{% endfor %}</dd>
-    <dt>无效</dt>
-    <dd>{{ preview.invalid }}{% for label, count in invalid_labels %}（{{ label }} {{ count }}）{% endfor %}</dd>
+    <dt>格式</dt><dd>{{ kind_labels.get(kind_value, kind_value) }}</dd>
+    <dt>解析模式</dt><dd>{{ mode_labels.get(mode_value, mode_value) }}</dd>
+    <dt>合计</dt><dd>{{ preview.total }}</dd>
+    <dt>可导入</dt><dd>{{ preview.valid }}</dd>
+    <dt>重复</dt><dd>{{ preview.duplicate }}{% for label, count in duplicate_labels %}（{{ label }} {{ count }}）{% endfor %}</dd>
+    <dt>无效</dt><dd>{{ preview.invalid }}{% for label, count in invalid_labels %}（{{ label }} {{ count }}）{% endfor %}</dd>
   </dl>
 
   {% if preview.valid %}
@@ -58,27 +48,38 @@
     <input type="hidden" name="kind" value="{{ kind_value }}">
     <input type="hidden" name="mode" value="{{ mode_value }}">
     <input type="hidden" name="confirmation_token" value="{{ confirmation_token }}">
-    <button class="button button--ghost" type="submit">取消导入</button>
+    <button class="button button--secondary" type="submit">取消导入</button>
   </form>
-  {% else %}
+</section>
+{% else %}
+<section class="panel">
+  <div class="panel__head"><h2 class="panel__title">上传文件</h2></div>
   <form class="form" method="post" action="/admin/accounts/import" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <label class="label" for="kind">格式</label>
-    <select class="input" id="kind" name="kind">
-      {% for value, label in kind_labels.items() %}
-      <option value="{{ value }}">{{ label }}</option>
-      {% endfor %}
-    </select>
-    <label class="label" for="mode">解析模式</label>
-    <select class="input" id="mode" name="mode">
-      {% for value, label in mode_labels.items() %}
-      <option value="{{ value }}">{{ label }}</option>
-      {% endfor %}
-    </select>
-    <label class="label" for="upload">账号文件</label>
-    <input class="input" id="upload" name="upload" type="file" required>
-    <button class="button" type="submit">上传并预览</button>
+    <div class="form-grid">
+      <div class="field">
+        <label class="label" for="kind">格式</label>
+        <select class="input" id="kind" name="kind">
+          {% for value, label in kind_labels.items() %}
+          <option value="{{ value }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label class="label" for="mode">解析模式</label>
+        <select class="input" id="mode" name="mode">
+          {% for value, label in mode_labels.items() %}
+          <option value="{{ value }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label class="label" for="upload">账号文件</label>
+        <input class="input" id="upload" name="upload" type="file" required>
+      </div>
+    </div>
+    <div class="form-actions"><button class="button" type="submit">上传并预览</button></div>
   </form>
-  {% endif %}
 </section>
+{% endif %}
 {% endblock %}

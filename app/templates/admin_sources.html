@@ -1,45 +1,56 @@
 {% extends "base.html" %}
-{% block title %}远端来源{% endblock %}
-{% block nav %}
-<nav class="topbar__nav">
-  <a href="/admin/settings">设置</a>
-  <a href="/admin/accounts">账号</a>
-  <a href="/admin/sources">远端来源</a>
-</nav>
-{% endblock %}
+{% block title %}远端来源 · chatgpt2api-lite{% endblock %}
 {% block content %}
-<section class="card" data-focus-first>
-  <div class="section-head">
-    <h1 class="subheading">CPA / Sub2API 远端来源</h1>
-    <div class="actions">
-      <a href="/admin/accounts">返回账号</a>
-      <form method="post" action="/admin/logout">
-        <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button class="button button--ghost" type="submit">退出登录</button>
-      </form>
-    </div>
+<div class="page-head">
+  <div>
+    <h1 class="page-title">远端来源</h1>
+    <p class="page-subtitle">持久化 CPA / Sub2API 服务器，拉取文件后选择导入</p>
   </div>
+  <div class="page-actions">
+    <a class="button button--secondary" href="/admin/accounts">返回账号</a>
+  </div>
+</div>
 
-  {% if error %}<p class="muted">{{ error }}</p>{% endif %}
+{% if error %}<div class="alert alert--error" role="alert">{{ error }}</div>{% endif %}
 
-  <form class="form form--inline" method="post" action="/admin/sources">
+<section class="panel">
+  <div class="panel__head">
+    <h2 class="panel__title">添加来源</h2>
+  </div>
+  <form class="form" method="post" action="/admin/sources">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <label class="label" for="kind">类型</label>
-    <select class="input" id="kind" name="kind">
-      <option value="cpa">CPA</option>
-      <option value="sub2api">Sub2API</option>
-    </select>
-    <label class="label" for="name">名称</label>
-    <input class="input" id="name" name="name" maxlength="64" required>
-    <label class="label" for="base_url">地址</label>
-    <input class="input" id="base_url" name="base_url" type="url" placeholder="https://cpa.example.com" required>
-    <label class="label" for="secret_key">密钥</label>
-    <input class="input" id="secret_key" name="secret_key" type="password" autocomplete="off" required>
-    <label class="label" for="group_id">分组（可选）</label>
-    <input class="input" id="group_id" name="group_id" maxlength="64">
-    <button class="button" type="submit">添加来源</button>
+    <div class="form-grid form-grid--three">
+      <div class="field">
+        <label class="label" for="kind">类型</label>
+        <select class="input" id="kind" name="kind">
+          <option value="cpa">CPA</option>
+          <option value="sub2api">Sub2API</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="label" for="name">名称</label>
+        <input class="input" id="name" name="name" maxlength="64" required>
+      </div>
+      <div class="field">
+        <label class="label" for="base_url">地址</label>
+        <input class="input" id="base_url" name="base_url" type="url" placeholder="https://cpa.example.com" required>
+      </div>
+      <div class="field">
+        <label class="label" for="secret_key">密钥</label>
+        <input class="input" id="secret_key" name="secret_key" type="password" autocomplete="off" required>
+      </div>
+      <div class="field">
+        <label class="label" for="group_id">分组（可选）</label>
+        <input class="input" id="group_id" name="group_id" maxlength="64">
+      </div>
+    </div>
+    <div class="form-actions">
+      <button class="button" type="submit">添加来源</button>
+    </div>
   </form>
+</section>
 
+<section class="panel panel--flush">
   <div class="table-wrap">
     <table class="table">
       <thead>
@@ -59,45 +70,50 @@
         <tr>
           <td>{{ source.name }}</td>
           <td>{{ source.kind }}</td>
-          <td>{{ source.base_url }}</td>
+          <td class="cell-wrap">{{ source.base_url }}</td>
           <td>{{ source.group_id or "—" }}</td>
           <td>{{ source.last_status or "—" }}{% if source.last_error %} ({{ source.last_error }}){% endif %}</td>
           <td>{{ source.last_fetch_at or "—" }}</td>
           <td>{{ source.last_import_at or "—" }}</td>
-          <td>
+          <td class="cell-actions">
             <div class="row-actions">
-              <a href="/admin/sources?source_id={{ source.id }}">查看</a>
+              <a class="button button--small button--secondary" href="/admin/sources?source_id={{ source.id }}">查看</a>
               <form method="post" action="/admin/sources/{{ source.id }}/fetch">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--ghost" type="submit">拉取列表</button>
+                <button class="button button--small button--secondary" type="submit">拉取列表</button>
               </form>
               <form method="post" action="/admin/sources/{{ source.id }}/delete">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
                 <input type="hidden" name="confirm" value="delete">
-                <button class="button button--ghost" type="submit">删除</button>
+                <button class="button button--small button--danger" type="submit">删除</button>
               </form>
             </div>
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="8" class="muted">暂无来源</td></tr>
+        <tr><td colspan="8" class="empty">暂无来源</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+</section>
 
-  {% if selected_source %}
-  <h2 class="subheading">{{ selected_source.name }} 的条目</h2>
-  <p>
-    <span id="source-import-progress" class="muted" data-progress-url="/admin/sources/progress"></span>
-  </p>
+{% if selected_source %}
+<section class="panel">
+  <div class="panel__head">
+    <div>
+      <h2 class="panel__title">{{ selected_source.name }} 的条目</h2>
+      <p class="panel__hint">勾选后导入；不勾选则导入全部缓存条目。</p>
+    </div>
+    <span id="source-import-progress" class="inline-status" data-progress-url="/admin/sources/progress"></span>
+  </div>
   <form method="post" action="/admin/sources/{{ selected_source.id }}/import">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <div class="table-wrap">
       <table class="table">
         <thead>
           <tr>
-            <th>选择</th>
+            <th class="cell-check">选择</th>
             <th>ID / 文件</th>
             <th>名称</th>
             <th>邮箱</th>
@@ -108,24 +124,24 @@
         <tbody>
           {% for item in items %}
           <tr>
-            <td><input type="checkbox" name="selected" value="{{ item.id }}"></td>
-            <td>{{ item.id }}</td>
+            <td class="cell-check"><input class="batch-select" type="checkbox" name="selected" value="{{ item.id }}" aria-label="选择条目"></td>
+            <td><code>{{ item.id }}</code></td>
             <td>{{ item.name }}</td>
             <td>{{ item.email or "—" }}</td>
             <td>{{ item.plan or "—" }}</td>
             <td>{{ item.status or "—" }}</td>
           </tr>
           {% else %}
-          <tr><td colspan="6" class="muted">暂无缓存条目，请先点「拉取列表」</td></tr>
+          <tr><td colspan="6" class="empty">暂无缓存条目，请先点「拉取列表」</td></tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
-    <div class="actions">
+    <div class="form-actions">
       <button class="button" type="submit">导入选中</button>
-      <button class="button button--ghost" type="submit" formnovalidate>导入全部（不勾选）</button>
+      <button class="button button--secondary" type="submit" formnovalidate>导入全部（不勾选）</button>
     </div>
   </form>
-  {% endif %}
 </section>
+{% endif %}
 {% endblock %}

@@ -1,60 +1,69 @@
 {% extends "base.html" %}
-{% block title %}编辑账号{% endblock %}
-{% block nav %}
-<nav class="topbar__nav">
-  <a href="/admin/settings">设置</a>
-  <a href="/admin/accounts">账号</a>
-</nav>
-{% endblock %}
+{% block title %}编辑账号 · chatgpt2api-lite{% endblock %}
 {% block content %}
-<section class="card" data-focus-first>
-  <div class="section-head">
-    <h1 class="subheading">编辑账号</h1>
-    <div class="actions">
-      <a href="/admin/accounts">返回账号</a>
-    </div>
+<div class="page-head">
+  <div>
+    <h1 class="page-title">编辑账号</h1>
+    <p class="page-subtitle">替换凭据与代理；页面不会回显任何 token</p>
   </div>
+  <div class="page-actions">
+    <a class="button button--secondary" href="/admin/accounts">返回账号</a>
+  </div>
+</div>
 
-  <dl class="meta">
-    <dt>账号</dt><dd><code>{{ account.masked_id }}</code></dd>
-    <dt>邮箱</dt><dd>{{ account.email_hint or "—" }}</dd>
-    <dt>来源</dt><dd>{{ source_labels.get(account.source_type.value, account.source_type.value) }}</dd>
-    <dt>状态</dt><dd>{{ status_labels.get(account.status.value, account.status.value) }}</dd>
-    <dt>套餐</dt><dd>{{ account.plan_type or "—" }}</dd>
-    <dt>当前代理</dt><dd>{{ account.proxy_display or "—" }}</dd>
-  </dl>
+<div class="grid-2">
+  <section class="panel">
+    <div class="panel__head"><h2 class="panel__title">账号信息</h2></div>
+    <dl class="meta">
+      <dt>账号</dt><dd><code>{{ account.masked_id }}</code></dd>
+      <dt>邮箱</dt><dd>{{ account.email_hint or "—" }}</dd>
+      <dt>来源</dt><dd>{{ source_labels.get(account.source_type.value, account.source_type.value) }}</dd>
+      <dt>状态</dt><dd>{{ status_labels.get(account.status.value, account.status.value) }}</dd>
+      <dt>套餐</dt><dd>{{ account.plan_type or "—" }}</dd>
+      <dt>当前代理</dt><dd>{{ account.proxy_display or "—" }}</dd>
+    </dl>
+  </section>
 
-  <form method="post" action="/admin/accounts/{{ account.id }}/credentials">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <p class="muted">留空表示保持原值；提交后立即加密保存，页面不会回显任何 token。</p>
-
-    <label class="label" for="access_token">access_token</label>
-    <textarea class="input" id="access_token" name="access_token" rows="3" autocomplete="off" spellcheck="false"></textarea>
-
-    <label class="label" for="refresh_token">refresh_token</label>
-    <textarea class="input" id="refresh_token" name="refresh_token" rows="2" autocomplete="off" spellcheck="false"></textarea>
-
-    <label class="label" for="id_token">id_token</label>
-    <textarea class="input" id="id_token" name="id_token" rows="2" autocomplete="off" spellcheck="false"></textarea>
-
-    <label class="label" for="email">邮箱（用于掩码展示与去重）</label>
-    <input class="input" id="email" name="email" type="email" autocomplete="off">
-
-    <label class="label" for="password">密码（可选，仅加密保存）</label>
-    <input class="input" id="password" name="password" type="password" autocomplete="new-password">
-
-    <label class="label" for="proxy">代理（http/https/socks，留空保持原值）</label>
-    <input class="input" id="proxy" name="proxy" type="text" autocomplete="off" placeholder="socks5h://127.0.0.1:1080">
-
-    <label class="checkbox">
-      <input type="checkbox" name="clear_proxy" value="1">
-      清除该账号的代理（回退到全局 UPSTREAM_PROXY）
-    </label>
-
-    <div class="actions">
-      <button class="button" type="submit">保存</button>
-      <a href="/admin/accounts">取消</a>
+  <section class="panel">
+    <div class="panel__head">
+      <div><h2 class="panel__title">替换凭据</h2><p class="panel__hint">留空表示保持原值</p></div>
     </div>
-  </form>
-</section>
+    <form class="form" method="post" action="/admin/accounts/{{ account.id }}/credentials">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <div class="field">
+        <label class="label" for="access_token">access_token</label>
+        <textarea class="input" id="access_token" name="access_token" rows="3" autocomplete="off" spellcheck="false"></textarea>
+      </div>
+      <div class="field">
+        <label class="label" for="refresh_token">refresh_token</label>
+        <textarea class="input" id="refresh_token" name="refresh_token" rows="2" autocomplete="off" spellcheck="false"></textarea>
+      </div>
+      <div class="field">
+        <label class="label" for="id_token">id_token</label>
+        <textarea class="input" id="id_token" name="id_token" rows="2" autocomplete="off" spellcheck="false"></textarea>
+      </div>
+      <div class="field">
+        <label class="label" for="email">邮箱（用于掩码展示与去重）</label>
+        <input class="input" id="email" name="email" type="email" autocomplete="off">
+      </div>
+      <div class="field">
+        <label class="label" for="password">密码（可选，仅加密保存）</label>
+        <input class="input" id="password" name="password" type="password" autocomplete="new-password">
+      </div>
+      <div class="field">
+        <label class="label" for="proxy">代理</label>
+        <input class="input" id="proxy" name="proxy" type="text" autocomplete="off" placeholder="socks5h://127.0.0.1:1080">
+        <span class="hint">留空保持原值；清除请勾选下方选项。</span>
+      </div>
+      <label class="checkbox">
+        <input type="checkbox" name="clear_proxy" value="1">
+        清除该账号的代理（回退到全局 UPSTREAM_PROXY）
+      </label>
+      <div class="form-actions">
+        <button class="button" type="submit">保存</button>
+        <a class="button button--secondary" href="/admin/accounts">取消</a>
+      </div>
+    </form>
+  </section>
+</div>
 {% endblock %}

@@ -39,6 +39,7 @@ from app.media.admin import (
 )
 from app.media.models import (
     DB_FAILED,
+    MEDIA_MIN_FREE_BYTES,
     DISK_LOW,
     EXTENSIONS,
     INVALID_FORMAT,
@@ -196,7 +197,7 @@ class MediaService:
         if not storage.disk_allows(
             free,
             total,
-            min_free_bytes=settings.media_min_free_bytes,
+            min_free_bytes=MEDIA_MIN_FREE_BYTES,
         ):
             raise media_error(DISK_LOW)
 

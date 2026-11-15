@@ -1,39 +1,28 @@
 {% extends "base.html" %}
-{% block title %}图片{% endblock %}
-{% block nav %}
-<nav class="topbar__nav">
-  <a href="/admin/settings">设置</a>
-  <a href="/admin/accounts">账号</a>
-  <a href="/admin/images">图片</a>
-</nav>
-{% endblock %}
+{% block title %}图片 · chatgpt2api-lite{% endblock %}
 {% block content %}
-<section class="card" data-focus-first>
-  <div class="section-head">
-    <h1 class="subheading">图片</h1>
-    <div class="actions">
-      <a href="/admin/settings">设置</a>
-      <form method="post" action="/admin/logout">
-        <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button class="button button--ghost" type="submit">退出登录</button>
-      </form>
-    </div>
+<div class="page-head">
+  <div>
+    <h1 class="page-title">图片</h1>
+    <p class="page-subtitle">
+      总计 {{ stats.get("total", 0) }} 张 / {{ (stats.get("total_bytes", 0) / 1048576) | round(1) }} MiB；
+      活跃 {{ stats.get("active", 0) }}，过期 {{ stats.get("expired", 0) }}，已删除 {{ stats.get("deleted", 0) }}；
+      磁盘可用 {{ (stats.get("disk_free_bytes", 0) / 1073741824) | round(1) }} GiB /
+      {{ (stats.get("disk_total_bytes", 0) / 1073741824) | round(1) }} GiB
+    </p>
   </div>
+</div>
 
-  <p class="muted">
-    总计 {{ stats.get("total", 0) }} 张 / {{ (stats.get("total_bytes", 0) / 1048576) | round(1) }} MiB；
-    活跃 {{ stats.get("active", 0) }}，过期 {{ stats.get("expired", 0) }}，已删除 {{ stats.get("deleted", 0) }}；
-    磁盘可用 {{ (stats.get("disk_free_bytes", 0) / 1073741824) | round(1) }} GiB /
-    {{ (stats.get("disk_total_bytes", 0) / 1073741824) | round(1) }} GiB。
-  </p>
-
-  <form class="form form--inline" method="get" action="/admin/images">
+<form class="toolbar" method="get" action="/admin/images">
+  <div class="toolbar__field">
     <label class="label" for="state">状态</label>
     <select class="input" id="state" name="state">
       {% for value, label in state_labels.items() %}
       <option value="{{ value }}"{% if value == state_value %} selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
+  </div>
+  <div class="toolbar__field">
     <label class="label" for="format">格式</label>
     <select class="input" id="format" name="format">
       <option value="">全部</option>
@@ -41,6 +30,8 @@
       <option value="{{ value }}"{% if value == format_value %} selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
+  </div>
+  <div class="toolbar__field">
     <label class="label" for="tag">标签</label>
     <select class="input" id="tag" name="tag">
       <option value="">全部</option>
@@ -48,35 +39,42 @@
       <option value="{{ value }}"{% if value == tag_value %} selected{% endif %}>{{ value }}</option>
       {% endfor %}
     </select>
+  </div>
+  <div class="toolbar__field">
     <label class="label" for="created_from">起始日期</label>
     <input class="input" id="created_from" name="created_from" type="date" value="{{ created_from }}">
+  </div>
+  <div class="toolbar__field">
     <label class="label" for="created_to">结束日期</label>
     <input class="input" id="created_to" name="created_to" type="date" value="{{ created_to }}">
-    <button class="button" type="submit">筛选</button>
-  </form>
+  </div>
+  <button class="button button--secondary" type="submit">筛选</button>
+</form>
 
-  <form id="batch-delete-form" class="form" method="post" action="/admin/images/batch-delete" data-batch-form>
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-  </form>
-  <form id="batch-zip-form" class="form" method="post" action="/admin/images/zip" data-batch-form>
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-  </form>
-  <form id="compress-form" class="form" method="post" action="/admin/images/compress">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-  </form>
-  <form id="target-form" class="form form--inline" method="post" action="/admin/images/delete-to-target">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <input type="hidden" name="confirm" value="delete_to_target">
-    <label class="label" for="target_mb">目标可用空间（MB）</label>
-    <input class="input" id="target_mb" name="target_mb" type="number" min="1" max="1000000" value="1024">
-    <button class="button button--ghost" type="submit">清理最旧图片</button>
-  </form>
+<form id="batch-delete-form" class="form" method="post" action="/admin/images/batch-delete" data-batch-form>
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+</form>
+<form id="batch-zip-form" class="form" method="post" action="/admin/images/zip" data-batch-form>
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+</form>
+<form id="compress-form" class="form" method="post" action="/admin/images/compress">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+</form>
 
+{% if has_selectable_images %}
+<div class="toolbar toolbar--actions">
+  <button class="button button--small button--danger" type="submit" form="batch-delete-form">批量删除</button>
+  <button class="button button--small button--secondary" type="submit" form="batch-zip-form">打包下载选中（≤20）</button>
+  <button class="button button--small button--secondary" type="submit" form="compress-form">压缩 PNG</button>
+</div>
+{% endif %}
+
+<section class="panel panel--flush">
   <div class="table-wrap">
     <table class="table">
       <thead>
         <tr>
-          <th>选择</th>
+          <th class="cell-check">选择</th>
           <th>缩略图</th>
           <th>图片</th>
           <th>格式</th>
@@ -91,79 +89,87 @@
       <tbody>
         {% for image in images %}
         <tr>
-          <td>
+          <td class="cell-check">
             {% if image.state.value in ("active", "expired") %}
             <input class="batch-select image-select" type="checkbox" value="{{ image.id }}" aria-label="选择图片">
             {% endif %}
           </td>
           <td>
             {% if image.state.value == "active" %}
-            <img class="thumb" src="/admin/images/{{ image.id }}/thumbnail" alt="" loading="lazy" width="64" height="64">
+            <img class="thumb" src="/admin/images/{{ image.id }}/thumbnail" alt="" loading="lazy" width="56" height="56">
             {% else %}—{% endif %}
           </td>
           <td><code>{{ image.masked_id }}</code></td>
           <td>{{ format_labels.get(image.format, image.format) }}</td>
           <td>{{ image.bytes }}</td>
           <td>
-            {% for tag in image.tags %}<span class="badge">{{ tag }}</span> {% endfor %}
+            <div class="tag-list">
+              {% for tag in image.tags %}<span class="badge">{{ tag }}</span>{% endfor %}
+            </div>
             {% if image.state.value in ("active", "expired") %}
-            <form class="form form--inline" method="post" action="/admin/images/{{ image.id }}/tags">
+            <form class="tag-form" method="post" action="/admin/images/{{ image.id }}/tags">
               <input type="hidden" name="csrf" value="{{ csrf_token }}">
-              <input class="input" name="tag" type="text" maxlength="32" placeholder="标签" aria-label="标签">
-              <button class="button button--ghost" type="submit" name="action" value="add">加</button>
-              <button class="button button--ghost" type="submit" name="action" value="remove">删</button>
+              <input class="input input--compact" name="tag" type="text" maxlength="32" placeholder="标签" aria-label="标签">
+              <button class="button button--small button--secondary" type="submit" name="action" value="add">添加</button>
+              <button class="button button--small button--link" type="submit" name="action" value="remove">移除</button>
             </form>
             {% endif %}
           </td>
           <td>{{ image.created_at }}</td>
           <td>{{ image.expires_at or "永久" }}</td>
           <td>{{ state_labels.get(image.state.value, image.state.value) }}</td>
-          <td>
+          <td class="cell-actions">
             {% if image.state.value == "active" %}
             <div class="row-actions">
-              <a href="/admin/images/{{ image.id }}/content">预览</a>
+              <a class="button button--small button--secondary" href="/admin/images/{{ image.id }}/content">预览</a>
               <form method="post" action="/admin/images/{{ image.id }}/download">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--ghost" type="submit">下载</button>
+                <button class="button button--small button--secondary" type="submit">下载</button>
               </form>
               <form method="post" action="/admin/images/{{ image.id }}/delete">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--ghost" type="submit">删除</button>
+                <button class="button button--small button--danger" type="submit">删除</button>
               </form>
             </div>
             {% elif image.state.value == "expired" %}
             <div class="row-actions">
               <form method="post" action="/admin/images/{{ image.id }}/delete">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--ghost" type="submit">删除</button>
+                <button class="button button--small button--danger" type="submit">删除</button>
               </form>
             </div>
             {% endif %}
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="10" class="muted">暂无图片</td></tr>
+        <tr><td colspan="10" class="empty">暂无图片</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+</section>
 
-  {% if has_selectable_images %}
-  <div class="actions">
-    <button class="button" type="submit" form="batch-delete-form">批量删除</button>
-    <button class="button button--ghost" type="submit" form="batch-zip-form">打包下载选中（≤20）</button>
-    <button class="button button--ghost" type="submit" form="compress-form">压缩 PNG</button>
-  </div>
-  {% endif %}
-
-  <div class="actions pager">
-    <span class="muted">第 {{ page }} / {{ total_pages }} 页，共 {{ total }} 张图片</span>
+<div class="pager">
+  <span class="muted">第 {{ page }} / {{ total_pages }} 页，共 {{ total }} 张图片</span>
+  <div class="pager__links">
     {% if has_previous %}
-    <a href="/admin/images?page={{ page - 1 }}&amp;state={{ state_value }}{% if format_value %}&amp;format={{ format_value }}{% endif %}{% if tag_value %}&amp;tag={{ tag_value }}{% endif %}{% if created_from %}&amp;created_from={{ created_from }}{% endif %}{% if created_to %}&amp;created_to={{ created_to }}{% endif %}">上一页</a>
+    <a class="button button--small button--secondary" href="/admin/images?page={{ page - 1 }}&amp;state={{ state_value }}{% if format_value %}&amp;format={{ format_value }}{% endif %}{% if tag_value %}&amp;tag={{ tag_value }}{% endif %}{% if created_from %}&amp;created_from={{ created_from }}{% endif %}{% if created_to %}&amp;created_to={{ created_to }}{% endif %}">上一页</a>
     {% endif %}
     {% if has_next %}
-    <a href="/admin/images?page={{ page + 1 }}&amp;state={{ state_value }}{% if format_value %}&amp;format={{ format_value }}{% endif %}{% if tag_value %}&amp;tag={{ tag_value }}{% endif %}{% if created_from %}&amp;created_from={{ created_from }}{% endif %}{% if created_to %}&amp;created_to={{ created_to }}{% endif %}">下一页</a>
+    <a class="button button--small button--secondary" href="/admin/images?page={{ page + 1 }}&amp;state={{ state_value }}{% if format_value %}&amp;format={{ format_value }}{% endif %}{% if tag_value %}&amp;tag={{ tag_value }}{% endif %}{% if created_from %}&amp;created_from={{ created_from }}{% endif %}{% if created_to %}&amp;created_to={{ created_to }}{% endif %}">下一页</a>
     {% endif %}
   </div>
-</section>
+</div>
+
+<details class="panel panel--muted">
+  <summary class="panel__summary">空间清理</summary>
+  <form class="form form--inline" method="post" action="/admin/images/delete-to-target">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="confirm" value="delete_to_target">
+    <label class="label" for="target_mb">目标可用空间（MB）</label>
+    <input class="input" id="target_mb" name="target_mb" type="number" min="1" max="1000000" value="1024">
+    <button class="button button--small button--danger" type="submit">清理最旧图片</button>
+    <span class="hint">按创建时间删除最旧的活跃图片，永久图片不会删除。</span>
+  </form>
+</details>
 {% endblock %}

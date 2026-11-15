@@ -30,6 +30,7 @@ from pathlib import Path
 
 from app.admin import repository
 from app.admin.models import (
+    DEFAULT_ADMIN_USERNAME,
     AdminInitializationError,
     AdminPasswordPolicyError,
     ADMIN_INITIAL_PASSWORD_FILENAME,
@@ -373,6 +374,7 @@ def ensure_initial_admin(
                 verifier = password_hasher.hash(password)
                 repository.insert_credentials(
                     conn,
+                    username=DEFAULT_ADMIN_USERNAME,
                     password_verifier=verifier,
                     must_change=True,
                     created_at=moment,

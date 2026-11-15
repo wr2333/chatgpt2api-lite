@@ -1,27 +1,19 @@
 {% extends "base.html" %}
-{% block title %}账号{% endblock %}
-{% block nav %}
-<nav class="topbar__nav">
-  <a href="/admin/settings">设置</a>
-  <a href="/admin/accounts">账号</a>
-</nav>
-{% endblock %}
+{% block title %}账号 · chatgpt2api-lite{% endblock %}
 {% block content %}
-<section class="card" data-focus-first>
-  <div class="section-head">
-    <h1 class="subheading">账号</h1>
-    <div class="actions">
-      <a href="/admin/accounts/import">导入</a>
-      <a href="/admin/sources">远端来源</a>
-      <a href="/admin/settings">设置</a>
-      <form method="post" action="/admin/logout">
-        <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button class="button button--ghost" type="submit">退出登录</button>
-      </form>
-    </div>
+<div class="page-head">
+  <div>
+    <h1 class="page-title">账号</h1>
+    <p class="page-subtitle">管理上游账号、刷新额度与导入凭据</p>
   </div>
+  <div class="page-actions">
+    <a class="button button--secondary" href="/admin/sources">远端来源</a>
+    <a class="button" href="/admin/accounts/import">导入账号</a>
+  </div>
+</div>
 
-  <form class="form form--inline" method="get" action="/admin/accounts">
+<form class="toolbar" method="get" action="/admin/accounts">
+  <div class="toolbar__field">
     <label class="label" for="status">状态</label>
     <select class="input" id="status" name="status">
       <option value="">全部</option>
@@ -29,6 +21,8 @@
       <option value="{{ value }}"{% if value == status_value %} selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
+  </div>
+  <div class="toolbar__field">
     <label class="label" for="source">来源</label>
     <select class="input" id="source" name="source">
       <option value="">全部</option>
@@ -36,69 +30,46 @@
       <option value="{{ value }}"{% if value == source_value %} selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
-    <button class="button" type="submit">筛选</button>
-  </form>
-
-  <form class="form form--inline" method="post" action="/admin/accounts/import/remote">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <label class="label" for="remote_source">远端来源</label>
-    <select class="input" id="remote_source" name="source">
-      <option value="cpa">CPA</option>
-      <option value="sub2api">Sub2API</option>
-    </select>
-    <label class="label" for="remote_base_url">服务器地址</label>
-    <input class="input" id="remote_base_url" name="base_url" type="url" placeholder="https://cpa.example.com">
-    <label class="label" for="remote_secret">密钥</label>
-    <input class="input" id="remote_secret" name="secret_key" type="password" autocomplete="off">
-    <button class="button" type="submit">拉取并导入</button>
-  </form>
-
-  <form class="form form--inline" method="post" action="/admin/accounts/password-login">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <label class="label" for="login_email">邮箱</label>
-    <input class="input" id="login_email" name="email" type="email" autocomplete="off" required>
-    <label class="label" for="login_password">密码</label>
-    <input class="input" id="login_password" name="password" type="password" autocomplete="new-password" required>
-    <label class="label" for="login_proxy">代理（可选）</label>
-    <input class="input" id="login_proxy" name="proxy" type="text" autocomplete="off" placeholder="socks5h://127.0.0.1:1080">
-    <button class="button" type="submit">密码登录新增</button>
-  </form>
-
-  <div class="actions batch-actions">
-    <form id="batch-refresh" method="post" action="/admin/accounts/refresh" data-batch-form>
-      <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    </form>
-    <form id="batch-enable" method="post" action="/admin/accounts/batch-enable" data-batch-form>
-      <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    </form>
-    <form id="batch-disable" method="post" action="/admin/accounts/batch-disable" data-batch-form>
-      <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    </form>
-    <form id="batch-export" method="post" action="/admin/accounts/export" data-batch-form>
-      <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    </form>
-    <form id="batch-refresh-all" method="post" action="/admin/accounts/refresh" data-batch-all>
-      <input type="hidden" name="csrf" value="{{ csrf_token }}">
-      <input type="hidden" name="all_accounts" value="1">
-    </form>
-    <form id="batch-export-all" method="post" action="/admin/accounts/export" data-batch-all>
-      <input type="hidden" name="csrf" value="{{ csrf_token }}">
-      <input type="hidden" name="all_accounts" value="1">
-    </form>
-    <span id="refresh-progress" class="muted" data-progress-url="/admin/accounts/refresh/progress"></span>
-    <button class="button button--ghost" type="submit" form="batch-refresh-all">刷新全部</button>
-    <button class="button button--ghost" type="submit" form="batch-refresh">刷新选中</button>
-    <button class="button button--ghost" type="submit" form="batch-enable">启用选中</button>
-    <button class="button button--ghost" type="submit" form="batch-disable">禁用选中</button>
-    <button class="button button--ghost" type="submit" form="batch-export">导出选中</button>
-    <button class="button button--ghost" type="submit" form="batch-export-all">导出全部</button>
   </div>
+  <button class="button button--secondary" type="submit">筛选</button>
+</form>
 
+<div class="toolbar toolbar--actions">
+  <form id="batch-refresh" method="post" action="/admin/accounts/refresh" data-batch-form>
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  </form>
+  <form id="batch-enable" method="post" action="/admin/accounts/batch-enable" data-batch-form>
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  </form>
+  <form id="batch-disable" method="post" action="/admin/accounts/batch-disable" data-batch-form>
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  </form>
+  <form id="batch-export" method="post" action="/admin/accounts/export" data-batch-form>
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  </form>
+  <form id="batch-refresh-all" method="post" action="/admin/accounts/refresh" data-batch-all>
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="all_accounts" value="1">
+  </form>
+  <form id="batch-export-all" method="post" action="/admin/accounts/export" data-batch-all>
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="all_accounts" value="1">
+  </form>
+  <button class="button button--small button--secondary" type="submit" form="batch-refresh-all">刷新全部</button>
+  <button class="button button--small button--secondary" type="submit" form="batch-refresh">刷新选中</button>
+  <button class="button button--small button--secondary" type="submit" form="batch-enable">启用选中</button>
+  <button class="button button--small button--secondary" type="submit" form="batch-disable">禁用选中</button>
+  <button class="button button--small button--secondary" type="submit" form="batch-export">导出选中</button>
+  <button class="button button--small button--secondary" type="submit" form="batch-export-all">导出全部</button>
+  <span id="refresh-progress" class="inline-status" data-progress-url="/admin/accounts/refresh/progress"></span>
+</div>
+
+<section class="panel panel--flush">
   <div class="table-wrap">
     <table class="table">
       <thead>
         <tr>
-          <th></th>
+          <th class="cell-check"></th>
           <th>账号</th>
           <th>邮箱</th>
           <th>来源</th>
@@ -116,7 +87,7 @@
       <tbody>
         {% for account in accounts %}
         <tr>
-          <td><input class="batch-select account-select" type="checkbox" value="{{ account.id }}" aria-label="选择账号"></td>
+          <td class="cell-check"><input class="batch-select account-select" type="checkbox" value="{{ account.id }}" aria-label="选择账号"></td>
           <td><code>{{ account.masked_id }}</code></td>
           <td>{{ account.email_hint or "—" }}</td>
           <td>{{ source_labels.get(account.source_type.value, account.source_type.value) }}</td>
@@ -133,50 +104,96 @@
           <td>{{ account.last_used_at or "—" }}</td>
           <td>{{ account.last_refresh_at or "—" }}</td>
           <td>{{ account.last_error or "—" }}</td>
-          <td>
+          <td class="cell-actions">
             <div class="row-actions">
               <form method="post" action="/admin/accounts/{{ account.id }}/refresh">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--ghost" type="submit">刷新</button>
+                <button class="button button--small button--secondary" type="submit">刷新</button>
               </form>
-              <a href="/admin/accounts/{{ account.id }}/credentials">编辑</a>
+              <a class="button button--small button--secondary" href="/admin/accounts/{{ account.id }}/credentials">编辑</a>
               <form method="post" action="/admin/accounts/{{ account.id }}/password-login">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--ghost" type="submit">重登</button>
+                <button class="button button--small button--secondary" type="submit">重登</button>
               </form>
               {% if account.status.value == "disabled" %}
               <form method="post" action="/admin/accounts/{{ account.id }}/enable">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--ghost" type="submit">启用</button>
+                <button class="button button--small button--secondary" type="submit">启用</button>
               </form>
               {% else %}
               <form method="post" action="/admin/accounts/{{ account.id }}/disable">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--ghost" type="submit">禁用</button>
+                <button class="button button--small button--secondary" type="submit">禁用</button>
               </form>
               {% endif %}
               <form method="post" action="/admin/accounts/{{ account.id }}/delete">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--ghost" type="submit">删除</button>
+                <button class="button button--small button--danger" type="submit">删除</button>
               </form>
             </div>
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="13" class="muted">暂无账号</td></tr>
+        <tr><td colspan="13" class="empty">暂无账号</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+</section>
 
-  <div class="actions pager">
-    <span class="muted">第 {{ page }} / {{ total_pages }} 页，共 {{ total }} 个账号</span>
+<div class="pager">
+  <span class="muted">第 {{ page }} / {{ total_pages }} 页，共 {{ total }} 个账号</span>
+  <div class="pager__links">
     {% if has_previous %}
-    <a href="/admin/accounts?page={{ page - 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if source_value %}&amp;source={{ source_value }}{% endif %}">上一页</a>
+    <a class="button button--small button--secondary" href="/admin/accounts?page={{ page - 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if source_value %}&amp;source={{ source_value }}{% endif %}">上一页</a>
     {% endif %}
     {% if has_next %}
-    <a href="/admin/accounts?page={{ page + 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if source_value %}&amp;source={{ source_value }}{% endif %}">下一页</a>
+    <a class="button button--small button--secondary" href="/admin/accounts?page={{ page + 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if source_value %}&amp;source={{ source_value }}{% endif %}">下一页</a>
     {% endif %}
   </div>
-</section>
+</div>
+
+<details class="panel panel--muted">
+  <summary class="panel__summary">更多导入方式</summary>
+  <div class="grid-2">
+    <form class="form" method="post" action="/admin/accounts/password-login">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <h3 class="form__title">密码登录新增</h3>
+      <div class="field">
+        <label class="label" for="login_email">邮箱</label>
+        <input class="input" id="login_email" name="email" type="email" autocomplete="off" required>
+      </div>
+      <div class="field">
+        <label class="label" for="login_password">密码</label>
+        <input class="input" id="login_password" name="password" type="password" autocomplete="new-password" required>
+      </div>
+      <div class="field">
+        <label class="label" for="login_proxy">代理（可选）</label>
+        <input class="input" id="login_proxy" name="proxy" type="text" autocomplete="off" placeholder="socks5h://127.0.0.1:1080">
+      </div>
+      <button class="button" type="submit">密码登录新增</button>
+    </form>
+
+    <form class="form" method="post" action="/admin/accounts/import/remote">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <h3 class="form__title">从远端导入</h3>
+      <div class="field">
+        <label class="label" for="remote_source">类型</label>
+        <select class="input" id="remote_source" name="source">
+          <option value="cpa">CPA</option>
+          <option value="sub2api">Sub2API</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="label" for="remote_base_url">服务器地址</label>
+        <input class="input" id="remote_base_url" name="base_url" type="url" placeholder="https://cpa.example.com" required>
+      </div>
+      <div class="field">
+        <label class="label" for="remote_secret">密钥</label>
+        <input class="input" id="remote_secret" name="secret_key" type="password" autocomplete="off" required>
+      </div>
+      <button class="button" type="submit">拉取并导入</button>
+    </form>
+  </div>
+</details>
 {% endblock %}

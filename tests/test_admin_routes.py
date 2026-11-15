@@ -10,6 +10,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from tests.support import HAS_FASTAPI, settings_for
 
@@ -28,7 +29,6 @@ RUNTIME_FIELDS = (
     "queue_max_wait_seconds",
     "queue_retry_after_seconds",
     "media_retention_days",
-    "media_min_free_bytes",
 )
 EXPECTED_ROUTES = {
     ("get", "/"),
@@ -84,7 +84,6 @@ EXPECTED_ROUTES = {
 }
 
 FORBIDDEN_IN_UI = (
-    "/v1",
     "/media",
     "/health",
     "/chat",
@@ -303,11 +302,14 @@ class AdminRouteStaticTests(unittest.TestCase):
         self.assertIn("failed = True", context)
         self.assertNotIn("_begin_login(", context)
         self.assertLess(body.index("failed = True"), body.index("_begin_login("))
-        # 400 / 预登录 cookie / 固定文案语义不变。
+        # 400 / 预登录 cookie / 固定文案语义不变（用户名原样回填，但不回显密码）。
         self.assertRegex(body, r"\n    if failed:\n")
-        self.assertIn(
-            'return _begin_login(request, error="登录失败", status_code=400)', body
+        self.assertRegex(
+            body,
+            r'return _begin_login\(\s*request,\s*username=username,\s*'
+            r'error="登录失败",\s*status_code=400,\s*\)',
         )
+        self.assertNotIn("password=password", body)
         # 其它 _begin_login 调用点同样不得嵌在 _services 上下文内。
         self.assertNotIn("_begin_login(", "\n".join(services_context_lines(function_source("login_form"))))
         # _begin_login 自身是唯一开连接的地方，且不在任何外层连接内。
@@ -357,10 +359,15 @@ class AdminRouteStaticTests(unittest.TestCase):
         settings = (TEMPLATES / "admin_settings.html").read_text(encoding="utf-8")
         for source in (login, password, settings):
             self.assertIn('name="csrf"', source)
-        self.assertNotIn('name="username"', login)
+        # 登录页含 username 输入（允许），但绝不回显任何密码值。
+        self.assertIn('name="username"', login)
+        self.assertIn('name="password" type="password"', login)
+        self.assertNotIn('name="password" value=', login)
+        self.assertNotIn('id="password" type="text"', login)
         self.assertNotIn("password_verifier", login + password + settings)
         self.assertNotIn("key_hash", login + password + settings)
         self.assertNotIn("token_hash", login + password + settings)
+        self.assertIn("图片接口", settings)
         self.assertIn("created_token", settings)
         self.assertIn("key.prefix", settings)
         self.assertIn("key.revoked_at", settings)
@@ -435,12 +442,25 @@ class AdminRouteStaticTests(unittest.TestCase):
 
     def test_navigation_contains_only_necessary_links(self) -> None:
         base = (TEMPLATES / "base.html").read_text(encoding="utf-8")
-        self.assertIn("{% block nav %}{% endblock %}", base)
-        self.assertNotIn('href="/admin', base)
-        settings = (TEMPLATES / "admin_settings.html").read_text(encoding="utf-8")
-        self.assertIn('href="/admin/accounts"', settings)
+        # base 是唯一导航：账号/图片/日志/来源/设置。
+        for href, label in (
+            ("/admin/accounts", "账号"),
+            ("/admin/images", "图片"),
+            ("/admin/logs", "日志"),
+            ("/admin/sources", "来源"),
+            ("/admin/settings", "设置"),
+        ):
+            with self.subTest(nav=href):
+                self.assertIn(f'href="{href}"', base)
+                self.assertRegex(base, rf'href="{href}"[^>]*>{label}</a>')
+        self.assertEqual(base.count("<nav"), 1)
+        self.assertEqual(base.count("topbar__nav"), 1)
+        # 账号页不再自带导航（统一由 base 提供）。
         listing = (TEMPLATES / "admin_accounts.html").read_text(encoding="utf-8")
-        self.assertIn('href="/admin/settings"', listing)
+        self.assertNotIn("<nav", listing)
+        self.assertNotIn('href="/admin/settings"', listing)
+        self.assertNotIn('href="/admin/images"', listing)
+        self.assertNotIn('href="/admin/logs"', listing)
         login = (TEMPLATES / "login.html").read_text(encoding="utf-8")
         self.assertNotIn("/admin/accounts", login)
 
@@ -760,9 +780,13 @@ class AdminImageStaticTests(unittest.TestCase):
         self.assertNotIn("except (MediaStorageError, ValidationError)", body)
 
     def test_settings_navigation_has_images_entry(self) -> None:
+        base = (TEMPLATES / "base.html").read_text(encoding="utf-8")
+        self.assertIn('href="/admin/images"', base)
+        # 设置页不再重复导航入口（统一由 base 提供），也没有磁盘水位字段。
         settings = (TEMPLATES / "admin_settings.html").read_text(encoding="utf-8")
-        self.assertIn('href="/admin/images"', settings)
-        self.assertNotIn('href="/admin/images"', (TEMPLATES / "base.html").read_text(encoding="utf-8"))
+        self.assertNotIn('href="/admin/images"', settings)
+        self.assertNotIn("media_min_free_bytes", settings)
+        self.assertNotIn("磁盘最小可用字节", settings)
 
     def test_image_routes_do_not_call_store_result_or_purge(self) -> None:
         for name in (
@@ -843,7 +867,9 @@ class AdminTemplateRenderTests(unittest.TestCase):
     STATUS_LABELS = {"active": "可用", "disabled": "已禁用"}
     SOURCE_LABELS = {"cpa": "CPA", "txt": "TXT"}
 
-    def _render(self, name: str, **context: object) -> str:
+    def _render(
+        self, name: str, path: str = "/admin/settings", **context: object
+    ) -> str:
         try:
             from jinja2 import Environment, FileSystemLoader, select_autoescape
         except ImportError:  # pragma: no cover - 依赖缺失时如实 skip
@@ -851,6 +877,10 @@ class AdminTemplateRenderTests(unittest.TestCase):
         environment = Environment(
             loader=FileSystemLoader(str(TEMPLATES)),
             autoescape=select_autoescape(("html",)),
+        )
+        # base.html 需要 request.url.path 计算导航高亮；提供最小假请求。
+        context.setdefault(
+            "request", SimpleNamespace(url=SimpleNamespace(path=path))
         )
         return environment.get_template(name).render(**context)
 
@@ -985,7 +1015,9 @@ class AdminTemplateRenderTests(unittest.TestCase):
         for spec in RUNTIME_SETTING_SPECS:
             self.assertIn(f'name="{spec.form_name}"', html)
         self.assertIn('value="42"', html)
-        self.assertIn('value="1073741824"', html)
+        self.assertIn('value="30"', html)
+        self.assertNotIn("media_min_free_bytes", html)
+        self.assertNotIn("磁盘最小可用字节", html)
         self.assertIn("已保存", html)
         self.assertIn("默认", html)
         self.assertIn('action="/admin/settings/runtime"', html)
@@ -1243,7 +1275,8 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         csrf = self._csrf(page)
         return self.client.post(
-            "/admin/login", data={"password": password, "csrf": csrf}
+            "/admin/login",
+            data={"username": "admin", "password": password, "csrf": csrf},
         )
 
     def _current_csrf(self, path: str = "/admin/settings") -> str:
@@ -1375,13 +1408,13 @@ class AdminHttpFlowTests(unittest.TestCase):
 
         # 缺少/错误 CSRF 固定 403，且不建立会话。
         missing = self.client.post(
-            "/admin/login", data={"password": self.initial_password}
+            "/admin/login", data={"username": "admin", "password": self.initial_password}
         )
         self.assertEqual(missing.status_code, 403)
         self.assertEqual(missing.headers["cache-control"], "no-store")
         wrong = self.client.post(
             "/admin/login",
-            data={"password": self.initial_password, "csrf": "0" * 64},
+            data={"username": "admin", "password": self.initial_password, "csrf": "0" * 64},
         )
         self.assertEqual(wrong.status_code, 403)
         self.assertIsNone(self.client.cookies.get(SESSION_COOKIE))
@@ -1390,7 +1423,8 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.client.get("/admin/login")
         csrf = self._csrf(self.client.get("/admin/login"))
         success = self.client.post(
-            "/admin/login", data={"password": self.initial_password, "csrf": csrf}
+            "/admin/login",
+            data={"username": "admin", "password": self.initial_password, "csrf": csrf},
         )
         self.assertEqual(success.status_code, 303)
         self.assertEqual(success.headers["location"], "/admin/password")
@@ -1492,7 +1526,7 @@ class AdminHttpFlowTests(unittest.TestCase):
         csrf = self._csrf(page)
         failed = self.client.post(
             "/admin/login",
-            data={"password": "wrong-password-0123456789", "csrf": csrf},
+            data={"username": "admin", "password": "wrong-password-0123456789", "csrf": csrf},
         )
         self.assertEqual(failed.status_code, 400)
         self.assertEqual(failed.headers["cache-control"], "no-store")
@@ -1533,7 +1567,6 @@ class AdminHttpFlowTests(unittest.TestCase):
             "queue_max_wait_seconds": "300",
             "queue_retry_after_seconds": "5",
             "media_retention_days": "30",
-            "media_min_free_bytes": "1073741824",
             "csrf": csrf,
         }
         data.update(overrides)
@@ -1560,14 +1593,14 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertEqual(changed.status_code, 303)
         self.assertEqual(self._login(NEW_PASSWORD).status_code, 303)
 
-        # 设置页渲染 7 个默认值输入 + CSRF。
+        # 设置页渲染 5 个默认值输入 + CSRF。
         settings_page = self.client.get("/admin/settings")
         self.assertEqual(settings_page.status_code, 200)
         self.assertIn('name="csrf"', settings_page.text)
         for name in RUNTIME_FIELDS:
             self.assertIn(f'name="{name}"', settings_page.text)
         self.assertIn('value="1"', settings_page.text)
-        self.assertIn('value="1073741824"', settings_page.text)
+        self.assertIn('value="30"', settings_page.text)
         csrf = self._csrf(settings_page)
 
         # CSRF 失败固定 403，不写入。
@@ -2047,7 +2080,8 @@ class AdminImageHttpTests(unittest.TestCase):
         page = self.client.get("/admin/login")
         csrf = self._csrf(page)
         return self.client.post(
-            "/admin/login", data={"password": password, "csrf": csrf}
+            "/admin/login",
+            data={"username": "admin", "password": password, "csrf": csrf},
         )
 
     def _sign_in(self) -> str:

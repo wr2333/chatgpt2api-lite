@@ -1,66 +1,75 @@
 {% extends "base.html" %}
-{% block title %}设置{% endblock %}
-{% block nav %}
-<nav class="topbar__nav">
-  <a href="/admin/settings">设置</a>
-  <a href="/admin/accounts">账号</a>
-  <a href="/admin/images">图片</a>
-</nav>
-{% endblock %}
+{% block title %}设置 · chatgpt2api-lite{% endblock %}
 {% block content %}
-<section class="card" data-focus-first>
-  <div class="section-head">
-    <h1 class="subheading">设置</h1>
-    <div class="actions">
-      <a href="/admin/password">修改密码</a>
-      <form method="post" action="/admin/logout">
-        <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button class="button button--ghost" type="submit">退出登录</button>
-      </form>
+<div class="page-head">
+  <div>
+    <h1 class="page-title">设置</h1>
+    <p class="page-subtitle">运行参数与 API 密钥</p>
+  </div>
+</div>
+
+{% if error %}<div class="alert alert--error" role="alert">{{ error }}</div>{% endif %}
+{% if created_token %}
+<div class="alert alert--success" role="status">
+  <strong>新 API 密钥（仅显示一次）</strong>
+  <code class="token__value">{{ created_token }}</code>
+</div>
+{% endif %}
+
+<section class="panel">
+  <div class="panel__head">
+    <div>
+      <h2 class="panel__title">运行参数</h2>
+      <p class="panel__hint">保存后立即生效；未保存的字段使用默认值。</p>
     </div>
   </div>
-
-  {% if error %}<p class="notice notice--error">{{ error }}</p>{% endif %}
-
-  <h2 class="subheading">运行参数</h2>
   <form class="form" method="post" action="/admin/settings/runtime">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <div class="form-grid">
-      <label class="label" for="queue_max_concurrency">队列并发</label>
-      <input class="input" id="queue_max_concurrency" name="queue_max_concurrency" type="text" value="{{ runtime_text.queue_max_concurrency }}" inputmode="numeric" autocomplete="off" required>
-      <span class="muted">{% if "queue_max_concurrency" in saved_fields %}已保存{% else %}默认{% endif %}</span>
-      <label class="label" for="queue_capacity">队列容量</label>
-      <input class="input" id="queue_capacity" name="queue_capacity" type="text" value="{{ runtime_text.queue_capacity }}" inputmode="numeric" autocomplete="off" required>
-      <span class="muted">{% if "queue_capacity" in saved_fields %}已保存{% else %}默认{% endif %}</span>
-      <label class="label" for="queue_max_wait_seconds">最大等待（秒）</label>
-      <input class="input" id="queue_max_wait_seconds" name="queue_max_wait_seconds" type="text" value="{{ runtime_text.queue_max_wait_seconds }}" inputmode="numeric" autocomplete="off" required>
-      <span class="muted">{% if "queue_max_wait_seconds" in saved_fields %}已保存{% else %}默认{% endif %}</span>
-      <label class="label" for="queue_retry_after_seconds">重试等待（秒）</label>
-      <input class="input" id="queue_retry_after_seconds" name="queue_retry_after_seconds" type="text" value="{{ runtime_text.queue_retry_after_seconds }}" inputmode="numeric" autocomplete="off" required>
-      <span class="muted">{% if "queue_retry_after_seconds" in saved_fields %}已保存{% else %}默认{% endif %}</span>
-      <label class="label" for="media_retention_days">结果保留（天）</label>
-      <input class="input" id="media_retention_days" name="media_retention_days" type="text" value="{{ runtime_text.media_retention_days }}" inputmode="numeric" autocomplete="off" required>
-      <span class="muted">{% if "media_retention_days" in saved_fields %}已保存{% else %}默认{% endif %}</span>
-      <label class="label" for="media_min_free_bytes">磁盘最小可用字节</label>
-      <input class="input" id="media_min_free_bytes" name="media_min_free_bytes" type="text" value="{{ runtime_text.media_min_free_bytes }}" inputmode="numeric" autocomplete="off" required>
-      <span class="muted">{% if "media_min_free_bytes" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      <div class="field">
+        <label class="label" for="queue_max_concurrency">队列并发</label>
+        <input class="input" id="queue_max_concurrency" name="queue_max_concurrency" type="text" value="{{ runtime_text.queue_max_concurrency }}" inputmode="numeric" autocomplete="off" required>
+        <span class="hint">{% if "queue_max_concurrency" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      </div>
+      <div class="field">
+        <label class="label" for="queue_capacity">队列容量</label>
+        <input class="input" id="queue_capacity" name="queue_capacity" type="text" value="{{ runtime_text.queue_capacity }}" inputmode="numeric" autocomplete="off" required>
+        <span class="hint">{% if "queue_capacity" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      </div>
+      <div class="field">
+        <label class="label" for="queue_max_wait_seconds">最大等待（秒）</label>
+        <input class="input" id="queue_max_wait_seconds" name="queue_max_wait_seconds" type="text" value="{{ runtime_text.queue_max_wait_seconds }}" inputmode="numeric" autocomplete="off" required>
+        <span class="hint">{% if "queue_max_wait_seconds" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      </div>
+      <div class="field">
+        <label class="label" for="queue_retry_after_seconds">重试等待（秒）</label>
+        <input class="input" id="queue_retry_after_seconds" name="queue_retry_after_seconds" type="text" value="{{ runtime_text.queue_retry_after_seconds }}" inputmode="numeric" autocomplete="off" required>
+        <span class="hint">{% if "queue_retry_after_seconds" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      </div>
+      <div class="field">
+        <label class="label" for="media_retention_days">结果保留（天）</label>
+        <input class="input" id="media_retention_days" name="media_retention_days" type="text" value="{{ runtime_text.media_retention_days }}" inputmode="numeric" autocomplete="off" required>
+        <span class="hint">{% if "media_retention_days" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      </div>
     </div>
-    <button class="button" type="submit">保存运行参数</button>
+    <div class="form-actions">
+      <button class="button" type="submit">保存运行参数</button>
+    </div>
   </form>
-  {% if created_token %}
-  <div class="token" role="status">
-    <p class="label">新 API 密钥（仅显示一次）</p>
-    <code class="token__value">{{ created_token }}</code>
+</section>
+
+<section class="panel">
+  <div class="panel__head">
+    <div>
+      <h2 class="panel__title">API 密钥</h2>
+      <p class="panel__hint">用于访问图片接口；创建后只显示一次。</p>
+    </div>
+    <form class="form form--inline" method="post" action="/admin/settings/api-keys">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <input class="input" id="name" name="name" type="text" maxlength="64" placeholder="密钥名称" aria-label="密钥名称" required>
+      <button class="button" type="submit">创建密钥</button>
+    </form>
   </div>
-  {% endif %}
-
-  <form class="form form--inline" method="post" action="/admin/settings/api-keys">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <label class="label" for="name">名称</label>
-    <input class="input" id="name" name="name" type="text" maxlength="64" required>
-    <button class="button" type="submit">创建 API 密钥</button>
-  </form>
-
   <div class="table-wrap">
     <table class="table">
       <thead>
@@ -87,17 +96,17 @@
             <span class="badge badge--ok">有效</span>
             {% endif %}
           </td>
-          <td>
+          <td class="cell-actions">
             {% if not key.revoked_at %}
             <form method="post" action="/admin/settings/api-keys/{{ key.id }}/revoke">
               <input type="hidden" name="csrf" value="{{ csrf_token }}">
-              <button class="button button--ghost" type="submit">吊销</button>
+              <button class="button button--small button--danger" type="submit">吊销</button>
             </form>
             {% endif %}
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="6" class="muted">暂无 API 密钥</td></tr>
+        <tr><td colspan="6" class="empty">暂无 API 密钥</td></tr>
         {% endfor %}
       </tbody>
     </table>
