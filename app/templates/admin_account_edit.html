@@ -4,7 +4,7 @@
 <div class="page-head">
   <div>
     <h1 class="page-title">编辑账号</h1>
-    <p class="page-subtitle">替换凭据与代理；页面不会回显任何 token</p>
+    <p class="page-subtitle">替换凭据；页面不会回显任何 token</p>
   </div>
   <div class="page-actions">
     <a class="button button--secondary" href="/admin/accounts">返回账号</a>
@@ -20,7 +20,6 @@
       <dt>来源</dt><dd>{{ source_labels.get(account.source_type.value, account.source_type.value) }}</dd>
       <dt>状态</dt><dd>{{ status_labels.get(account.status.value, account.status.value) }}</dd>
       <dt>套餐</dt><dd>{{ account.plan_type or "—" }}</dd>
-      <dt>当前代理</dt><dd>{{ account.proxy_display or "—" }}</dd>
     </dl>
   </section>
 
@@ -50,15 +49,6 @@
         <label class="label" for="password">密码（可选，仅加密保存）</label>
         <input class="input" id="password" name="password" type="password" autocomplete="new-password">
       </div>
-      <div class="field">
-        <label class="label" for="proxy">代理</label>
-        <input class="input" id="proxy" name="proxy" type="text" autocomplete="off" placeholder="socks5h://127.0.0.1:1080">
-        <span class="hint">留空保持原值；清除请勾选下方选项。</span>
-      </div>
-      <label class="checkbox">
-        <input type="checkbox" name="clear_proxy" value="1">
-        清除该账号的代理（回退到全局 UPSTREAM_PROXY）
-      </label>
       <div class="form-actions">
         <button class="button" type="submit">保存</button>
         <a class="button button--secondary" href="/admin/accounts">取消</a>

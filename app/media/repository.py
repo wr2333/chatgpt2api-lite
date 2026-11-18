@@ -226,11 +226,8 @@ def _admin_where(
     """固定列名 + 参数绑定的状态/格式/日期/标签筛选（值只来自白名单）。"""
     resolved = ImageState.ACTIVE if state is None else ImageState.parse(state)
     if resolved is ImageState.ACTIVE:
-        clauses = ["deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"]
-        params: list[object] = [now]
-    elif resolved is ImageState.EXPIRED:
-        clauses = ["deleted_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?"]
-        params = [now]
+        clauses = ["deleted_at IS NULL"]
+        params: list[object] = []
     else:
         clauses = ["deleted_at IS NOT NULL"]
         params = []

@@ -732,39 +732,28 @@ class AdminImageStaticTests(unittest.TestCase):
         """仅 active 显示预览/下载；expired 只留删除；deleted 无操作、无 checkbox。"""
         self.assertNotIn('image.state.value != "deleted"', self.listing)
         active_start = self.listing.index('{% if image.state.value == "active" %}')
-        expired_start = self.listing.index(
-            '{% elif image.state.value == "expired" %}'
-        )
-        block_end = self.listing.index("{% endif %}", expired_start)
-        active_block = self.listing[active_start:expired_start]
-        expired_block = self.listing[expired_start:block_end]
+        block_end = self.listing.index("{% endif %}", active_start)
+        active_block = self.listing[active_start:block_end]
 
-        # active：预览 + 下载 + 删除
-        self.assertIn('/admin/images/{{ image.id }}/content', active_block)
-        self.assertIn(
-            'action="/admin/images/{{ image.id }}/download"', active_block
-        )
-        self.assertIn('action="/admin/images/{{ image.id }}/delete"', active_block)
+        # 只有 active：预览 + 下载 + 删除
+        self.assertIn('/admin/images/{{ image.id }}/content', self.listing)
+        self.assertIn('action="/admin/images/{{ image.id }}/download"', self.listing)
+        self.assertIn('action="/admin/images/{{ image.id }}/delete"', self.listing)
 
-        # expired：只允许删除，不显示必然 404 的预览/下载
-        self.assertNotIn("/content", expired_block)
-        self.assertNotIn("/download", expired_block)
-        self.assertIn('action="/admin/images/{{ image.id }}/delete"', expired_block)
-
-        # deleted：既不进 active 也不进 expired 分支，因此无任何操作
-        self.assertEqual(self.listing.count('{% elif image.state.value'), 1)
+        # deleted：没有任何操作分支
+        self.assertNotIn('{% elif image.state.value', self.listing)
         self.assertNotIn('image.state.value == "deleted"', self.listing)
 
     def test_listing_checkbox_is_state_gated(self) -> None:
-        """只给 active/expired 渲染批量勾选框；deleted 行不可选中。"""
-        # 模板中仅一处可见勾选框，且只包在 active/expired 条件里
+        """只给 active 渲染批量勾选框；deleted 行不可选中。"""
+        # 模板中仅一处可见勾选框，且只包在 active 条件里
         self.assertEqual(self.listing.count('batch-select image-select'), 1)
         self.assertEqual(self.listing.count('type="checkbox"'), 1)
         self.assertIn(
-            '{% if image.state.value in ("active", "expired") %}', self.listing
+            '{% if image.state.value == "active" %}', self.listing
         )
         select_start = self.listing.index(
-            '{% if image.state.value in ("active", "expired") %}'
+            '{% if image.state.value == "active" %}'
         )
         select_end = self.listing.index("{% endif %}", select_start)
         select_block = self.listing[select_start:select_end]
@@ -772,7 +761,8 @@ class AdminImageStaticTests(unittest.TestCase):
         self.assertIn('value="{{ image.id }}"', select_block)
         # 该条件块必须位于行内（先于操作列），且不是 deleted 的反向判断
         self.assertLess(
-            select_start, self.listing.index('{% if image.state.value == "active" %}')
+            select_start,
+            self.listing.index('class="row-actions"'),
         )
         self.assertNotIn('"deleted"', select_block)
         # batch 表单本身仍合法：固定 action + csrf；勾选值由静态 JS 注入。
@@ -821,7 +811,8 @@ class AdminImageStaticTests(unittest.TestCase):
         ):
             body = function_source(name)
             self.assertNotIn("store_result(", body)
-            self.assertNotIn("purge_expired", body)
+            if name != "images_page":
+                self.assertNotIn("purge_expired", body)
             self.assertNotIn("cleanup_orphan", body)
 
 
@@ -900,6 +891,9 @@ class AdminTemplateRenderTests(unittest.TestCase):
             loader=FileSystemLoader(str(TEMPLATES)),
             autoescape=select_autoescape(("html",)),
         )
+        from app.admin.routes import templates as admin_templates
+
+        environment.filters.update(admin_templates.env.filters)
         # base.html 需要 request.url.path 计算导航高亮；提供最小假请求。
         context.setdefault(
             "request", SimpleNamespace(url=SimpleNamespace(path=path))
@@ -1068,12 +1062,6 @@ class AdminTemplateRenderTests(unittest.TestCase):
             )
 
         active = item("a" * 32, ImageState.ACTIVE, expires=None, deleted=None)
-        expired = item(
-            "b" * 32,
-            ImageState.EXPIRED,
-            expires="2020-01-01T00:00:00.000000Z",
-            deleted=None,
-        )
         deleted = item(
             "c" * 32,
             ImageState.DELETED,
@@ -1083,7 +1071,7 @@ class AdminTemplateRenderTests(unittest.TestCase):
         html = self._render(
             "admin_images.html",
             csrf_token="f" * 64,
-            images=[active, expired, deleted],
+            images=[active, deleted],
             page=1,
             page_size=25,
             total=3,
@@ -1097,21 +1085,20 @@ class AdminTemplateRenderTests(unittest.TestCase):
             stats={},
             state_labels={
                 "active": "可用",
-                "expired": "已过期",
                 "deleted": "已删除",
             },
             format_labels={"png": "PNG", "jpeg": "JPEG", "webp": "WebP"},
             has_selectable_images=True,
         )
 
-        # 批量表单本身仍合法：固定 action + csrf；只有两行可勾选
+        # 批量表单本身仍合法：固定 action + csrf；只有 active 行可勾选
         self.assertIn('id="batch-delete-form"', html)
         self.assertIn('action="/admin/images/batch-delete"', html)
         self.assertIn('name="csrf"', html)
-        self.assertEqual(html.count('type="checkbox"'), 2)
-        # 2 个勾选框 + 1 个批量删除按钮都通过 form 属性归属 batch 表单
+        self.assertEqual(html.count('type="checkbox"'), 1)
+        # 1 个勾选框 + 1 个批量删除按钮都通过 form 属性归属 batch 表单
         self.assertEqual(html.count('form="batch-delete-form"'), 1)
-        self.assertEqual(html.count('batch-select image-select'), 2)
+        self.assertEqual(html.count('batch-select image-select'), 1)
         self.assertIn('type="submit" form="batch-delete-form"', html)
 
         rows = {}
@@ -1119,22 +1106,16 @@ class AdminTemplateRenderTests(unittest.TestCase):
             row = chunk.split("</tr>")[0]
             for label, image in (
                 ("active", active),
-                ("expired", expired),
                 ("deleted", deleted),
             ):
                 if f"<code>{image.masked_id}</code>" in row:
                     rows[label] = row
-        self.assertEqual(set(rows), {"active", "expired", "deleted"})
+        self.assertEqual(set(rows), {"active", "deleted"})
 
         self.assertIn('type="checkbox"', rows["active"])
         self.assertIn(f'/admin/images/{active.id}/content', rows["active"])
         self.assertIn(f'action="/admin/images/{active.id}/download"', rows["active"])
         self.assertIn(f'action="/admin/images/{active.id}/delete"', rows["active"])
-
-        self.assertIn('type="checkbox"', rows["expired"])
-        self.assertNotIn("/content", rows["expired"])
-        self.assertNotIn("/download", rows["expired"])
-        self.assertIn(f'action="/admin/images/{expired.id}/delete"', rows["expired"])
 
         self.assertNotIn("checkbox", rows["deleted"])
         self.assertNotIn("selected", rows["deleted"])
@@ -1161,12 +1142,6 @@ class AdminTemplateRenderTests(unittest.TestCase):
             )
 
         active = item("a" * 32, ImageState.ACTIVE, expires=None, deleted=None)
-        expired = item(
-            "b" * 32,
-            ImageState.EXPIRED,
-            expires="2020-01-01T00:00:00.000000Z",
-            deleted=None,
-        )
         deleted = item(
             "c" * 32,
             ImageState.DELETED,
@@ -1187,7 +1162,6 @@ class AdminTemplateRenderTests(unittest.TestCase):
             stats={},
             state_labels={
                 "active": "可用",
-                "expired": "已过期",
                 "deleted": "已删除",
             },
             format_labels={"png": "PNG", "jpeg": "JPEG", "webp": "WebP"},
@@ -1196,8 +1170,6 @@ class AdminTemplateRenderTests(unittest.TestCase):
 
         for label, images in (
             ("active", [active]),
-            ("expired", [expired]),
-            ("active+expired", [active, expired]),
         ):
             with self.subTest(case=label):
                 html = self._render(
@@ -2335,7 +2307,7 @@ class AdminImageHttpTests(unittest.TestCase):
 
     def test_single_delete_requires_confirmation_and_soft_deletes_immediately(self) -> None:
         image_id = "4" * 32
-        self._seed(image_id, expires_in_days=-1)
+        self._seed(image_id)
         csrf = self._sign_in()
         first = self.client.post(
             f"/admin/images/{image_id}/delete", data={"csrf": csrf}

@@ -348,7 +348,6 @@ class ImportTemplateStaticTests(unittest.TestCase):
             "password",
             "email",
             "https://platform.openai.com",
-            "socks5h://127.0.0.1:1080",
         ):
             with self.subTest(allowed=allowed):
                 self.assertIn(allowed, self.template)

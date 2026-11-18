@@ -51,7 +51,6 @@ class ImageState(str, Enum):
     """派生状态：只由 ``deleted_at``/``expires_at`` 与当前时间决定。"""
 
     ACTIVE = "active"
-    EXPIRED = "expired"
     DELETED = "deleted"
 
     @classmethod
@@ -68,11 +67,9 @@ class ImageState(str, Enum):
 def image_state_for(
     *, expires_at: str | None, deleted_at: str | None, now: str
 ) -> ImageState:
-    """派生状态；未被删除且未过期（含永久）为 ``active``。"""
+    """派生状态：只区分未删除与已删除；到期图由清理流程直接软删除。"""
     if deleted_at is not None:
         return ImageState.DELETED
-    if expires_at is not None and expires_at <= now:
-        return ImageState.EXPIRED
     return ImageState.ACTIVE
 
 

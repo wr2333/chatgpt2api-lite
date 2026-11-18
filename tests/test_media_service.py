@@ -563,10 +563,11 @@ class AdminImageListingTests(MediaServiceTestBase):
     def test_default_lists_only_active_and_exposes_safe_fields(self) -> None:
         page = self.service().list_images(now=NOW)
         self.assertEqual(
-            {item.id for item in page.items}, {self.active.id, self.permanent.id}
+            {item.id for item in page.items},
+            {self.active.id, self.permanent.id, self.expired.id},
         )
         self.assertEqual(page.page_size, 25)
-        self.assertEqual(page.total, 2)
+        self.assertEqual(page.total, 3)
         for item in page.items:
             self.assertIs(item.state, ImageState.ACTIVE)
             self.assertEqual(
@@ -586,14 +587,14 @@ class AdminImageListingTests(MediaServiceTestBase):
 
     def test_state_filters_select_exactly_one_bucket(self) -> None:
         service = self.service()
-        expired = service.list_images(state="expired", now=NOW)
-        self.assertEqual([item.id for item in expired.items], [self.expired.id])
+        with self.assertRaises(MediaStorageError):
+            service.list_images(state="expired", now=NOW)
         deleted = service.list_images(state="deleted", now=NOW)
         self.assertEqual([item.id for item in deleted.items], [self.deleted.id])
         deleted_item = deleted.items[0]
         self.assertIs(deleted_item.state, ImageState.DELETED)
         active = service.list_images(state=ImageState.ACTIVE, now=NOW)
-        self.assertEqual(len(active.items), 2)
+        self.assertEqual(len(active.items), 3)
         for bad in ("", "all", "ACTIVE", "active "):
             with self.subTest(state=bad):
                 with self.assertRaises(MediaStorageError) as ctx:
@@ -629,10 +630,10 @@ class AdminImageListingTests(MediaServiceTestBase):
         service = self.service()
         first = service.list_images(page=1, now=NOW)
         second = service.list_images(page=2, now=NOW)
-        self.assertEqual(first.total, 32)
+        self.assertEqual(first.total, 33)
         self.assertEqual(first.total_pages, 2)
         self.assertEqual(len(first.items), 25)
-        self.assertEqual(len(second.items), 7)
+        self.assertEqual(len(second.items), 8)
         self.assertTrue(first.has_next)
         self.assertFalse(first.has_previous)
         self.assertTrue(second.has_previous)

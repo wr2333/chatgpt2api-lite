@@ -259,7 +259,7 @@ class AdminImageModelTests(unittest.TestCase):
                 deleted_at=None,
                 now=now,
             ),
-            media_admin.ImageState.EXPIRED,
+            media_admin.ImageState.ACTIVE,
         )
         self.assertIs(
             media_admin.image_state_for(

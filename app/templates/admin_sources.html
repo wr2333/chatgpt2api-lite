@@ -73,8 +73,8 @@
           <td class="cell-wrap">{{ source.base_url }}</td>
           <td>{{ source.group_id or "—" }}</td>
           <td>{{ source.last_status or "—" }}{% if source.last_error %} ({{ source.last_error }}){% endif %}</td>
-          <td>{{ source.last_fetch_at or "—" }}</td>
-          <td>{{ source.last_import_at or "—" }}</td>
+          <td>{{ source.last_fetch_at|dt }}</td>
+          <td>{{ source.last_import_at|dt }}</td>
           <td class="cell-actions">
             <div class="row-actions">
               <a class="button button--small button--secondary" href="/admin/sources?source_id={{ source.id }}">查看</a>

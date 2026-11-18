@@ -160,6 +160,58 @@ STATIC_DIR = APP_DIR / "static"
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
+
+def _format_datetime(value: object) -> str:
+    """模板时间过滤器：UTC ISO-8601 → 人读格式；空值显示 ``—``。"""
+    if value is None or value == "":
+        return "—"
+    text = str(value).strip()
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _format_bytes(value: object) -> str:
+    """模板字节过滤器：233KB / 1.2MB；非法值返回 ``—``。"""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return "—"
+    if value < 1024:
+        return f"{value}B"
+    scaled = float(value)
+    for unit in ("KB", "MB", "GB", "TB"):
+        scaled /= 1024.0
+        if scaled < 1024 or unit == "TB":
+            text = f"{scaled:.1f}".rstrip("0").rstrip(".")
+            return f"{text}{unit}"
+    return f"{value}B"
+
+
+def _format_remaining(value: object) -> str:
+    """模板剩余时间过滤器：距离额度刷新的天数/小时/分钟。"""
+    if value is None or value == "":
+        return "—"
+    text = str(value).strip()
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return "—"
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    seconds = (moment - datetime.now(timezone.utc)).total_seconds()
+    minutes = max(0, int(seconds // 60))
+    days, remainder = divmod(minutes, 24 * 60)
+    hours, mins = divmod(remainder, 60)
+    return f"{days}d{hours}h{mins}m"
+
+
+templates.env.filters["dt"] = _format_datetime
+templates.env.filters["bytes"] = _format_bytes
+templates.env.filters["remaining"] = _format_remaining
+
 SESSION_COOKIE = "__Host-admin_session"
 PRELOGIN_COOKIE = "__Host-admin_login"
 SESSION_COOKIE_MAX_AGE_SECONDS = 1_800
@@ -174,8 +226,7 @@ DELETE_CONFIRM_VALUE = "delete"
 
 # 图片库展示标签（固定白名单，不回显任何未通过白名单的输入）。
 IMAGE_STATE_LABELS = {
-    ImageState.ACTIVE.value: "有效",
-    ImageState.EXPIRED.value: "已过期",
+    ImageState.ACTIVE.value: "活跃",
     ImageState.DELETED.value: "已删除",
 }
 IMAGE_FORMAT_LABELS = {
@@ -1220,7 +1271,7 @@ def _selected_ids(selected: list[str]) -> tuple[str, ...]:
 
 @router.get("/admin/accounts/{account_id}/credentials")
 def account_credentials_page(request: Request, account_id: str) -> Response:
-    """凭据/代理编辑页：只显示掩码 ID、掩码邮箱与当前代理，不回显 token。"""
+    """凭据编辑页：只显示掩码 ID、掩码邮箱，不回显 token。"""
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
         return _redirect("/admin/login")
@@ -1270,11 +1321,9 @@ def update_account_credentials(
     id_token: str = Form(""),
     email: str = Form(""),
     password: str = Form(""),
-    proxy: str = Form(""),
-    clear_proxy: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
-    """替换凭据/邮箱/代理；空字段表示保持原值。"""
+    """替换凭据/邮箱；空字段表示保持原值。"""
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
         return _redirect("/admin/login")
@@ -1294,7 +1343,6 @@ def update_account_credentials(
                     id_token=id_token or None,
                     email=email or None,
                     password=password or None,
-                    proxy=None if clear_proxy else (proxy or None),
                 )
             except AccountNotFound:
                 return _fixed(404, "未找到")
@@ -1467,7 +1515,6 @@ def export_accounts(
                         "refresh_token": secrets_map.get("refresh_token", ""),
                         "id_token": secrets_map.get("id_token", ""),
                         "plan_type": view.plan_type,
-                        "proxy": view.proxy,
                         "status": view.status.value,
                     }
                 )
@@ -1619,7 +1666,7 @@ def _render_images(
             "state_labels": IMAGE_STATE_LABELS,
             "format_labels": IMAGE_FORMAT_LABELS,
             "has_selectable_images": any(
-                image.state in (ImageState.ACTIVE, ImageState.EXPIRED)
+                image.state is ImageState.ACTIVE
                 for image in listing.items
             ),
         },
@@ -1666,6 +1713,7 @@ def images_page(
             if auth.must_change:
                 return _slide_session(_redirect("/admin/password"), token)
             try:
+                media.purge_expired()
                 state_filter = (
                     ImageState.ACTIVE if not state else ImageState.parse(state)
                 )
@@ -1995,7 +2043,6 @@ def _login_candidate(
     settings: object,
     email: str,
     password: str,
-    proxy: str,
 ):
     from app.accounts.models import AccountCandidate
     from app.accounts.models import SourceType
@@ -2003,7 +2050,7 @@ def _login_candidate(
     result = login_with_password(
         email,
         password,
-        proxy=(proxy or None) or getattr(settings, "upstream_proxy", None),
+        proxy=getattr(settings, "upstream_proxy", None),
         impersonate=getattr(settings, "upstream_impersonate", "chrome110"),
         verify_tls=bool(getattr(settings, "upstream_verify_tls", True)),
     )
@@ -2014,7 +2061,6 @@ def _login_candidate(
         id_token=result.get("id_token") or None,
         email=result.get("email") or email,
         password=password,
-        proxy=proxy or None,
     )
 
 
@@ -2035,7 +2081,6 @@ def password_login_account(
     request: Request,
     email: str = Form(""),
     password: str = Form(""),
-    proxy: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
     """邮箱 + 密码新增账号（失败不落库、不回显密码）。"""
@@ -2055,7 +2100,7 @@ def password_login_account(
                 return _slide_session(_redirect("/admin/password"), token)
             try:
                 candidate = _login_candidate(
-                    settings, email.strip(), password, proxy.strip()
+                    settings, email.strip(), password
                 )
             except PasswordLoginError as exc:
                 return _login_error_response(exc)
@@ -2071,7 +2116,6 @@ def password_login_account(
                         id_token=candidate.id_token,
                         email=candidate.email,
                         password=candidate.password,
-                        proxy=candidate.proxy,
                     )
                 else:
                     accounts.create_accounts([candidate], actor="admin")
@@ -2115,11 +2159,9 @@ def password_relogin_account(
             password = str(stored.get("password") or "")
             if not email or not password:
                 return _fixed(400, "账号未保存邮箱/密码")
-            view = accounts.get_account(account_id)
-            account_proxy = view.proxy if view is not None else ""
             try:
                 candidate = _login_candidate(
-                    settings, email, password, account_proxy or ""
+                    settings, email, password
                 )
             except PasswordLoginError as exc:
                 return _login_error_response(exc)

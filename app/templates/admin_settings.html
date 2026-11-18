@@ -90,8 +90,8 @@
         <tr>
           <td>{{ key.name }}</td>
           <td><code>{{ key.prefix }}</code></td>
-          <td>{{ key.created_at }}</td>
-          <td>{{ key.last_used_at or "—" }}</td>
+          <td>{{ key.created_at|dt }}</td>
+          <td>{{ key.last_used_at|dt }}</td>
           <td>
             {% if key.revoked_at %}
             <span class="badge badge--muted">已吊销</span>

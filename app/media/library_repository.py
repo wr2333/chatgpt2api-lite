@@ -34,21 +34,17 @@ def image_stats(conn: sqlite3.Connection, *, now: str) -> dict[str, int]:
         SELECT
             COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END), 0) AS total,
             COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN bytes ELSE 0 END), 0) AS total_bytes,
-            COALESCE(SUM(CASE WHEN deleted_at IS NULL
-                AND (expires_at IS NULL OR expires_at > ?) THEN 1 ELSE 0 END), 0) AS active,
-            COALESCE(SUM(CASE WHEN deleted_at IS NULL
-                AND expires_at IS NOT NULL AND expires_at <= ? THEN 1 ELSE 0 END), 0) AS expired,
+            COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END), 0) AS active,
             COALESCE(SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS deleted
         FROM images
         """,
-        (now, now),
+        (),
     ).fetchone()
     if row is None:  # pragma: no cover
-        return {"total": 0, "total_bytes": 0, "active": 0, "expired": 0, "deleted": 0}
+        return {"total": 0, "total_bytes": 0, "active": 0, "deleted": 0}
     return {
         "total": int(row["total"]),
         "total_bytes": int(row["total_bytes"]),
         "active": int(row["active"]),
-        "expired": int(row["expired"]),
         "deleted": int(row["deleted"]),
     }

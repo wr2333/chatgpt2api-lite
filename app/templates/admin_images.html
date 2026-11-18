@@ -5,8 +5,8 @@
   <div>
     <h1 class="page-title">图片</h1>
     <p class="page-subtitle">
-      总计 {{ stats.get("total", 0) }} 张 / {{ (stats.get("total_bytes", 0) / 1048576) | round(1) }} MiB；
-      活跃 {{ stats.get("active", 0) }}，过期 {{ stats.get("expired", 0) }}，已删除 {{ stats.get("deleted", 0) }}；
+      活跃 {{ stats.get("active", 0) }} 张 / {{ stats.get("total_bytes", 0)|bytes }}；
+      已删除 {{ stats.get("deleted", 0) }} 张；
       磁盘可用 {{ (stats.get("disk_free_bytes", 0) / 1073741824) | round(1) }} GiB /
       {{ (stats.get("disk_total_bytes", 0) / 1073741824) | round(1) }} GiB
     </p>
@@ -79,7 +79,7 @@
         {% for image in images %}
         <tr>
           <td class="cell-check">
-            {% if image.state.value in ("active", "expired") %}
+            {% if image.state.value == "active" %}
             <input class="batch-select image-select" type="checkbox" value="{{ image.id }}" aria-label="选择图片">
             {% endif %}
           </td>
@@ -90,9 +90,9 @@
           </td>
           <td><code>{{ image.masked_id }}</code></td>
           <td>{{ format_labels.get(image.format, image.format) }}</td>
-          <td>{{ image.bytes }}</td>
-          <td>{{ image.created_at }}</td>
-          <td>{{ image.expires_at or "永久" }}</td>
+          <td>{{ image.bytes|bytes }}</td>
+          <td>{{ image.created_at|dt }}</td>
+          <td>{{ image.expires_at|dt if image.expires_at else "永久" }}</td>
           <td>{{ state_labels.get(image.state.value, image.state.value) }}</td>
           <td class="cell-actions">
             {% if image.state.value == "active" %}
@@ -102,14 +102,6 @@
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
                 <button class="button button--small button--secondary" type="submit">下载</button>
               </form>
-              <form method="post" action="/admin/images/{{ image.id }}/delete" data-confirm-delete data-confirm-message="确定删除这张图片吗？">
-                <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <input type="hidden" name="confirm" value="delete">
-                <button class="button button--small button--danger" type="submit">删除</button>
-              </form>
-            </div>
-            {% elif image.state.value == "expired" %}
-            <div class="row-actions">
               <form method="post" action="/admin/images/{{ image.id }}/delete" data-confirm-delete data-confirm-message="确定删除这张图片吗？">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
                 <input type="hidden" name="confirm" value="delete">

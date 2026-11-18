@@ -8,7 +8,7 @@
     <dt>账号</dt><dd><code>{{ account.masked_id }}</code></dd>
     <dt>来源</dt><dd>{{ source_labels.get(account.source_type.value, account.source_type.value) }}</dd>
     <dt>状态</dt><dd>{{ status_labels.get(account.status.value, account.status.value) }}</dd>
-    <dt>创建时间</dt><dd>{{ account.created_at }}</dd>
+    <dt>创建时间</dt><dd>{{ account.created_at|dt }}</dd>
   </dl>
   <form class="form" method="post" action="/admin/accounts/{{ account.id }}/delete">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">

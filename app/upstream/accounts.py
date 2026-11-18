@@ -162,9 +162,13 @@ class UpstreamAccounts:
         cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
         rows = self._conn.execute(
             """
-            SELECT id, last_refresh_at FROM accounts
-            WHERE disabled = 0 AND status IN ('active', 'quota_exhausted', 'error')
-            ORDER BY COALESCE(last_refresh_at, '') ASC, id ASC
+            SELECT a.id, s.updated_at
+            FROM accounts a
+            LEFT JOIN account_secrets s
+              ON s.account_id = a.id AND s.field = 'refresh_token'
+            WHERE a.disabled = 0
+              AND a.status IN ('active', 'quota_exhausted', 'error')
+            ORDER BY COALESCE(s.updated_at, '') ASC, a.id ASC
             """
         ).fetchall()
         result: list[str] = []

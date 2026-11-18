@@ -47,7 +47,7 @@
       <tbody>
         {% for item in items %}
         <tr>
-          <td>{{ item.created_at }}</td>
+          <td>{{ item.created_at|dt }}</td>
           <td>{{ item.endpoint }}</td>
           <td>{{ item.model or "—" }}</td>
           <td>{{ item.key_name or "—" }}</td>

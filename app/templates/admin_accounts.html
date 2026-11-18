@@ -74,10 +74,9 @@
           <th>状态</th>
           <th>套餐</th>
           <th>额度</th>
-          <th>代理</th>
           <th>成功 / 失败</th>
           <th>上次使用</th>
-          <th>上次刷新</th>
+          <th>刷新剩余</th>
           <th>最近错误</th>
           <th></th>
         </tr>
@@ -97,10 +96,9 @@
             {% elif account.quota_remaining < 0 %}未知
             {% else %}剩余 {{ account.quota_remaining }}{% endif %}
           </td>
-          <td>{{ account.proxy_display or "—" }}</td>
           <td>{{ account.success_count }} / {{ account.fail_count }}</td>
-          <td>{{ account.last_used_at or "—" }}</td>
-          <td>{{ account.last_refresh_at or "—" }}</td>
+          <td>{{ account.last_used_at|dt }}</td>
+          <td>{{ account.quota_reset_at|remaining }}</td>
           <td>{{ account.last_error or "—" }}</td>
           <td class="cell-actions">
             <div class="row-actions">
@@ -132,7 +130,7 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="13" class="empty">暂无账号</td></tr>
+        <tr><td colspan="12" class="empty">暂无账号</td></tr>
         {% endfor %}
       </tbody>
     </table>
