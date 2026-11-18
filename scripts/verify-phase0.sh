@@ -31,6 +31,8 @@ SKELETON_FILES=(
     scripts/entrypoint.sh
     scripts/verify-phase0.sh
     app/main.py
+    app/standalone.py
+    deploy/standalone/config.example.json
     app/admin/routes.py
     app/api/routes.py
     app/api/multipart.py
@@ -912,6 +914,24 @@ else
     bad "app/caddy 未同时使用 logging: *default-logging"
 fi
 has '^x-logging: &default-logging$' compose.yaml "x-logging 锚点为唯一轮转定义"
+
+printf '\n== 独立程序构建静态约束 ==\n'
+has 'uvicorn\.run' app/standalone.py "standalone 使用 uvicorn.run"
+has '\-\-check' app/standalone.py "standalone 提供 --check"
+has 'APP_DATA_DIR' app/standalone.py "standalone 设置 APP_DATA_DIR"
+has 'PUBLIC_BASE_URL' app/standalone.py "standalone 设置 PUBLIC_BASE_URL"
+has '"public_base_url"' deploy/standalone/config.example.json "standalone 示例含 public_base_url"
+has '"host"' deploy/standalone/config.example.json "standalone 示例含 host"
+has '"port"' deploy/standalone/config.example.json "standalone 示例含 port"
+has '"data_dir"' deploy/standalone/config.example.json "standalone 示例含 data_dir"
+has '"upstream_proxy"' deploy/standalone/config.example.json "standalone 示例含 upstream_proxy"
+has '"log_level"' deploy/standalone/config.example.json "standalone 示例含 log_level"
+has '^  standalone:' .github/workflows/publish-image.yml "publish workflow 含 standalone job"
+has 'ubuntu-22\.04' .github/workflows/publish-image.yml "standalone 使用 ubuntu-22.04"
+has 'pyinstaller' .github/workflows/publish-image.yml "standalone 安装 PyInstaller"
+has '\-\-add-data' .github/workflows/publish-image.yml "standalone 收集资源"
+has '\-\-check' .github/workflows/publish-image.yml "standalone smoke 使用 --check"
+has 'upload-artifact' .github/workflows/publish-image.yml "standalone 上传 artifact"
 
 printf '\n== CI 与构建静态约束 ==\n'
 # 恰好两个 workflow：ci.yml（门禁 + amd64 构建检查）与 publish-image.yml（构建并推送 GHCR）。

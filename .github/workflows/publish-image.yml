@@ -1,6 +1,5 @@
-# 在 GitHub Actions 上构建并推送预构建镜像到 GHCR。
-# 服务器只需 docker login + docker pull，不需要源码构建工具。
-name: Publish image
+# 在 GitHub Actions 上构建并推送预构建镜像到 GHCR，并编译独立程序。
+name: Publish image and standalone
 
 on:
   push:
@@ -56,3 +55,48 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  standalone:
+    name: 构建 Linux amd64 独立程序
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: pip install -e . "pyinstaller>=6.10,<7"
+
+      - name: 编译单文件程序
+        run: >-
+          pyinstaller --onefile --name chatgpt2api-lite --paths .
+          --add-data "app/templates:app/templates"
+          --add-data "app/static:app/static"
+          --add-data "app/migrations:app/migrations"
+          --collect-submodules app --collect-submodules uvicorn
+          --collect-all curl_cffi --collect-all certifi
+          --hidden-import uvloop --hidden-import httptools
+          --hidden-import websockets --hidden-import multipart
+          app/standalone.py
+
+      - name: 冒烟检查
+        run: |
+          printf '{"public_base_url":"https://example.test"}\n' > /tmp/standalone-config.json
+          ./dist/chatgpt2api-lite --check --config /tmp/standalone-config.json
+
+      - name: 打包 artifact
+        run: |
+          mkdir -p standalone-bundle
+          cp dist/chatgpt2api-lite standalone-bundle/
+          cp deploy/standalone/config.example.json standalone-bundle/config.json
+          tar -C standalone-bundle -czf chatgpt2api-lite-linux-amd64.tar.gz .
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chatgpt2api-lite-linux-amd64
+          path: chatgpt2api-lite-linux-amd64.tar.gz

@@ -372,6 +372,18 @@ class PublishWorkflowContractTests(_TextAssertions):
                         "enable=", line, "latest 必须受 enable 条件约束，不能无条件下发"
                     )
 
+    def test_standalone_build_contract(self) -> None:
+        self.assertIn("runs-on: ubuntu-22.04", self.text)
+        self.assertIn('python-version: "3.12"', self.text)
+        self.assertIn("pyinstaller --onefile", self.text)
+        for resource in ("app/templates", "app/static", "app/migrations"):
+            self.assertIn(f'--add-data "{resource}:{resource}"', self.text)
+        self.assertIn("app/standalone.py", self.text)
+        self.assertIn("--check --config", self.text)
+        self.assertIn("actions/upload-artifact@v4", self.text)
+        self.assertIn("deploy/standalone/config.example.json", self.text)
+        self.assertNotIn("latest", self.text.split("  standalone:", 1)[1])
+
     def test_actions_use_stable_major_refs(self) -> None:
         refs = [
             match.group(2)

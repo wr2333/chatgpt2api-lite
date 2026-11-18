@@ -221,7 +221,7 @@ sh scripts/ops.sh readiness
 - 本机与仓库**未实测** Docker 构建、GHCR 登录/推送与真实服务器拉取；`build` 也只是
   构建检查，不构成任何运行时或架构验证。
 - 查看结果：GitHub 仓库的 **Actions** 页，`CI` workflow 看 `verify` 与 `build` 两个 job，
-  `Publish image` workflow 看 `publish`；红色表示失败，点开失败步骤看日志（日志不含 secrets）。
+  `Publish image and standalone` workflow 看 `publish` 与 `standalone`；红色表示失败，点开失败步骤看日志（日志不含 secrets）。
 
 ### 7.2 单文件部署（推荐给只有 Windows + Debian 服务器的场景）
 
@@ -259,16 +259,57 @@ sh scripts/ops.sh readiness
    Caddy 用 `caddy reverse-proxy --from <域名> --to app:8080` 自动申请/续期证书，
    所以改域名或 tag 后必须重新 `up -d` 让配置生效。本方案同样**未在真实服务器实测**。
 
+### 7.3 GitHub Actions 编译 Linux 单文件程序（screen 运行，无 Docker）
+
+在 GitHub 仓库 **Actions → Publish image and standalone** 中打开运行记录，等待 `standalone` job 成功后下载 artifact `chatgpt2api-lite-linux-amd64`（zip）。解压 zip 后得到 `chatgpt2api-lite-linux-amd64.tar.gz`，再 `tar -xzf` 即可得到 `chatgpt2api-lite` 和 `config.json`。将两者传到 Debian 12：
+
+```sh
+scp chatgpt2api-lite config.json user@server:/opt/chatgpt2api/
+ssh user@server
+cd /opt/chatgpt2api
+chmod +x chatgpt2api-lite
+```
+
+编辑 `config.json` 中的 `public_base_url` 为真实 HTTPS 地址。`host` 默认 `127.0.0.1`；若使用 Caddy、Nginx 或 Cloudflare 反向代理，请保持该默认值。服务必须位于 HTTPS 后面，因为管理 Cookie 使用 Secure 属性。Caddy 单机示例（不需要 Docker）：
+
+```caddyfile
+img.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+```sh
+apt install -y screen
+mkdir -p data
+screen -dmS chatgpt2api sh -c 'cd /opt/chatgpt2api && ./chatgpt2api-lite >> data/app.log 2>&1'
+screen -r chatgpt2api
+```
+
+脱离会话按 `Ctrl-A` 后按 `D`；停止服务：
+
+```sh
+screen -S chatgpt2api -X quit
+```
+
+数据全部保存在 `data/`（db、media、config、secrets、backup），程序不会写入系统其他目录。更新时先停止 screen，再只替换 `chatgpt2api-lite` 二进制（`config.json` 和 `data/` 不动），然后按上述命令重新启动；数据库迁移会自动执行。卸载时停止 screen，并确认已备份后执行：
+
+```sh
+rm -rf /opt/chatgpt2api # 禁止在未确认备份时执行
+```
+
+构建运行于 Ubuntu 22.04，以保证与 Debian 12 的 glibc 兼容；仅支持 amd64。本方案未在真实服务器实测。GitHub artifact 有保留期限，长期保存请下载留存。此方案不使用 Docker；§7.1/§7.2 Docker 方案仍保留。
+
 ## 8. 上游图片链路（账号、代理与冒烟）
 
 真实图片服务依赖“已导入的真实账号 + 可出站的上游网络”：
 
 1. **配置代理（可选但常见）**：上游被网络阻断时在 `.env` 设置
    `UPSTREAM_PROXY=socks5h://host:port`（或 `http://` / `https://`）；单文件部署时直接取消
-   `deploy/docker-compose.yml` 中 `UPSTREAM_PROXY` 那一行的注释。然后
-   `docker compose up -d --no-build --force-recreate app` 让环境变量生效。
+   `deploy/docker-compose.yml` 中 `UPSTREAM_PROXY` 那一行的注释；独立程序则修改
+   `config.json` 的 `upstream_proxy`。然后重启 app（Docker 用
+   `docker compose up -d --no-build --force-recreate app`，独立程序按 §7.3 重启 screen）。
    仓库**不**内置代理池、自动轮换或风控规避。
-2. **登录后台**：初始用户名/密码均为 `admin`，首次登录强制修改用户名和密码；初始密码文件位于密钥卷 `/data/secrets/admin-initial-password.txt`。
+2. **登录后台**：初始用户名/密码均为 `admin`，首次登录强制修改用户名和密码；初始密码文件位于数据目录的 `secrets/admin-initial-password.txt`（Docker 为 `/data/secrets/`，独立程序为 `data/secrets/`）。
 3. **导入账号**：登录后台 → 「账号」→「导入」，上传 CPA / Sub2API / generic JSON / txt /
    session / codex 格式文件；页面只显示计数与固定原因标签，不显示凭据、邮箱或新账号 ID。
 4. **验证账号**：账号列表点「刷新」，会真实刷新 access token 并读取生图额度；

@@ -1,0 +1,8 @@
+{
+  "public_base_url": "https://img.example.com",
+  "host": "127.0.0.1",
+  "port": 8080,
+  "data_dir": "data",
+  "upstream_proxy": "",
+  "log_level": "info"
+}
