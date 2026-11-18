@@ -101,6 +101,18 @@
     });
   }
 
+  // 下载选中最多 20 张；超过时前端先提示，避免提交后才返回错误。
+  var zipForm = document.getElementById("batch-zip-form");
+  if (zipForm) {
+    zipForm.addEventListener("submit", function (event) {
+      var count = document.querySelectorAll("input.batch-select:checked").length;
+      if (count > 20) {
+        event.preventDefault();
+        window.alert("最多只能下载 20 张图片，请减少选择。");
+      }
+    });
+  }
+
   // 批量刷新进度轮询（只显示计数，不包含账号/凭据）。
   var progress = document.getElementById("refresh-progress");
   var progressUrl = progress && progress.getAttribute("data-progress-url");

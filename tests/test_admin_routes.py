@@ -721,9 +721,11 @@ class AdminImageStaticTests(unittest.TestCase):
         self.assertIn('/admin/images/{{ image.id }}/content', self.listing)
         self.assertIn("筛选", self.listing)
         toolbar = self.listing[self.listing.index('class="toolbar toolbar--images"'):]
-        for label in ("批量删除", "打包下载选中", "压缩 PNG"):
+        for label in ("批量删除", "下载选中", "压缩 PNG"):
             self.assertIn(label, toolbar)
         self.assertNotIn("标签", self.listing)
+        script = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn("最多只能下载 20 张图片", script)
         self.assertNotIn('name="tag"', self.listing)
 
     def test_listing_actions_are_state_gated(self) -> None:

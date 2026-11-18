@@ -734,6 +734,16 @@ class ApiHttpTests(unittest.TestCase):
         ids = [item["id"] for item in body["data"]]
         self.assertIn("gpt-image-2", ids)
         self.assertEqual(ids.count("gpt-image-2"), 1)
+        for model_id in (
+            "gpt-image-2.5-flare",
+            "gpt-image-2.5-sunburst",
+            "gpt-image-2.5",
+            "gpt-image-2.6-flare",
+            "gpt-image-2.6-sunburst",
+            "gpt-image-2.6",
+        ):
+            self.assertIn(model_id, ids)
+            self.assertEqual(ids.count(model_id), 1)
 
     def test_cors_allows_cross_origin_reads(self) -> None:
         response = self.client.get(
