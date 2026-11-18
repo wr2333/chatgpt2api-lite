@@ -90,7 +90,7 @@ def prepare_root(media_dir: str | os.PathLike[str]) -> Path:
         try:
             os.chmod(root, DIR_MODE)
         except OSError:
-            # 权限收紧失败不致命（entrypoint 已负责），不静默改动其他属性
+            # 权限收紧失败不致命（权限初始化已负责），不静默改动其他属性
             pass
     return root
 

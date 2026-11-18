@@ -72,7 +72,7 @@ def _ensure_dir(path: Path, mode: int) -> None:
         try:
             os.chmod(path, mode)
         except OSError:
-            # 权限收紧失败不致命（entrypoint 已负责），但不静默改动其他属性
+            # 权限收紧失败不致命（启动初始化已负责），但不静默改动其他属性
             logger.warning("目录权限设置失败：%s", path.name)
 
 

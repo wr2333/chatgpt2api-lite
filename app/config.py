@@ -36,7 +36,7 @@ __all__ = [
 ]
 
 DEFAULT_DATA_DIR = "/data"
-DEFAULT_MAX_BODY_BYTES = 26_214_400  # 与 .env.example / compose 的默认值一致
+DEFAULT_MAX_BODY_BYTES = 26_214_400  # 与 deploy/standalone/config.example.json / 独立程序默认值一致
 DEFAULT_RESULT_MAX_BYTES = 8_388_608
 DEFAULT_APP_UID = 10_001
 DEFAULT_APP_GID = 10_001
@@ -170,7 +170,7 @@ def _upstream_proxy(environ: Mapping[str, str]) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class Paths:
-    """数据卷内的固定目录结构（默认根 ``/data``）。"""
+    """数据目录内的固定目录结构（独立程序由 config.json 的 data_dir 指定）。"""
 
     data_dir: Path
     db_dir: Path

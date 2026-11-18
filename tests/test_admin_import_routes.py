@@ -1,7 +1,7 @@
 """账号导入后台入口（S1–S4）：路由/模板静态约束、模板渲染、服务层流程与 HTTP。
 
 本机缺少 fastapi/httpx 时只运行静态、模板与纯服务层用例，HTTP 流程如实 skip；
-绝不把 skip 当作通过；不读取/列出任何真实凭据目录，无网络、无 Docker。
+绝不把 skip 当作通过；不读取/列出任何真实凭据目录，无网络。
 """
 
 from __future__ import annotations

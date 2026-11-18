@@ -19,8 +19,8 @@ dependencies = [
     "pillow>=10,<13",
 ]
 
-# 仅本地开发/测试使用：Dockerfile 只安装 project.dependencies，因此 dev 依赖
-# 不会进入生产镜像。安装方式：pip install -e ".[dev]"。
+# 仅本地开发/测试使用；独立程序运行仅需 project.dependencies。
+# 安装方式：pip install -e ".[dev]"。
 [project.optional-dependencies]
 dev = [
     "pytest>=8.2,<9",

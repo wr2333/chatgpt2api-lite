@@ -1,7 +1,7 @@
 # memory
 
 ## 当前基线
-- 项目为 Debian 12 / Docker Compose 部署（Python 3.12、标准库 unittest），**真实 ChatGPT 图片服务可用**：同步/异步生成与编辑、`url`（稳定地址）/`b64_json`、`quality`、`mask`（只合入第一张图）、JSON 图片 URL/base64、SSE、动态模型目录。
+- 项目当前基线为 Debian 12 / 独立程序 / screen（Python 3.12、标准库 unittest），**真实 ChatGPT 图片服务可用**：同步/异步生成与编辑、`url`（稳定地址）/`b64_json`、`quality`、`mask`（只合入第一张图）、JSON 图片 URL/base64、SSE、动态模型目录。
 - 管理面 50 条路由：初始 admin/admin（强制改密，可改用户名+密码）、单管理员/会话/CSRF、API Key、账号列表/启停/删除/批量/刷新/凭据编辑/密码登录与重登/掩码邮箱/每账号代理/成功失败统计/导出/本地上传与 CPA/Sub2API 持久化来源、浏览器/文本导入、OAuth 授权码登录、图片库（缩略图/标签/日期筛选/ZIP/统计/压缩/腾空间/单删批量删）、调用日志、运行参数。
 - 对外：`/v1/models`、`/v1/images/generations`、`/v1/images/edits`；`/api/image-tasks` 4 条；公开媒体 `GET /media/images/{id}`（随机 ID 即能力凭据，不接受 query）。
 - 迁移当前 `0011`（0001–0011 连续）；不保留旧版兼容。
@@ -23,14 +23,14 @@
 - 图片库：标签筛选、缩略图 97KB、ZIP ~1MB、压缩、腾空间 no-op、统计正常。
 - 密码登录：authorize 200、sentinel 生成成功、密码校验 200 但返回 `mfa_challenge` → 固定 `need_verification_code`（该账号有 MFA；无 MFA 账号成功路径未实测）。
 - 浏览器/文本导入页 200；OAuth 开始页生成 authorize URL；Token 文本导入生成预览；远端来源添加/列表 303/200。
-- 全量 `python -m unittest discover -s tests -t .` = `Ran 1191 tests, OK (skipped=16)`；`bash scripts/verify-phase0.sh` = PASS。
+- 全量 `python -m unittest discover -s tests -t .` = `Ran 1144 tests, OK (skipped=16)`；`bash scripts/verify-phase0.sh` = PASS。
 
 ## 外部验证（不是待开发功能）
-- 真实 Docker/Debian/Caddy/HTTPS、arm64 实机、GitHub CI 首次远端运行。
+- 独立程序已在 Debian 12 实测运行；Caddy/HTTPS 反代与 GitHub Actions 首次真实构建仍待验证。
 - 无 MFA 账号的密码登录成功路径、OAuth 回调兑换成功路径、CPA/Sub2API 远端服务器真实拉取/导入。
 
 ## 明确未实现
-- 浏览器自动化、第三方验证码/Arkose 服务、邮箱/短信取码、代理池/轮换、文本对话/流式文本、broker/多 worker、具名卷删除。
+- 浏览器自动化、第三方验证码/Arkose 服务、邮箱/短信取码、代理池/轮换、文本对话/流式文本、broker/多 worker、外部数据目录删除。
 
 ## 下一切片
 - 必要开发 = 无；等待 Master 指定（候选：文本对话、Codex 图片模型、真实远端服务器导入验证）。

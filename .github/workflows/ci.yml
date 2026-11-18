@@ -1,6 +1,4 @@
-# chatgpt2api-lite 持续集成：静态门禁 + 单元测试 + 非发布 amd64 构建检查。
-# 边界：只读仓库内容，不登录任何镜像仓库、不推送镜像、不读取 secrets，
-#       只有 pull_request / push 两种事件，也不包含任何真实发布步骤。
+# chatgpt2api-lite 持续集成：静态门禁 + 单元测试。
 name: CI
 
 on:
@@ -33,22 +31,3 @@ jobs:
         run: python -m compileall -q app tests
       - name: 单元测试
         run: python -m unittest discover -s tests -t .
-
-  build:
-    name: amd64 构建检查（不发布）
-    runs-on: ubuntu-latest
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-      - name: 启用 buildx
-        uses: docker/setup-buildx-action@v3
-      - name: 构建 linux/amd64（仅验证，不 push）
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: linux/amd64
-          # 只构建、不发布：无 registry 登录、无 push
-          push: false
-          # 固定非浮动标签：commit SHA
-          tags: chatgpt2api-lite-app:sha-${{ github.sha }}
