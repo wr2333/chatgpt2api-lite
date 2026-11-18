@@ -19,6 +19,7 @@
 ## 真实上游验证（本机 Windows + 本地 SOCKS5 代理）
 - 生成/编辑：200（约 30–70s），`n=2`、`b64_json`、mask（真实图片输入）、quality=high 均通过；额度刷新/扣减正常。
 - 异步任务：202 → running（bootstrapping/generating/receiving_image）→ success，图片 1.06MB/1254x1254，稳定 URL 200。
+- 新模型：`gpt-image-2.5-flare/sunburst`、`gpt-image-2.5`、`gpt-image-2.6-flare/sunburst`、`gpt-image-2.6` 均实际出图；2.5-sunburst 首次因提示词触发 content_policy，换提示词成功。
 - SSE：`image.generation.chunk` + `image.generation.result` + `[DONE]`。
 - 图片库：缩略图 97KB、ZIP ~1MB、压缩、统计正常。
 - 密码登录：authorize 200、sentinel 生成成功、密码校验 200 但返回 `mfa_challenge` → 固定 `need_verification_code`（该账号有 MFA；无 MFA 账号成功路径未实测）。
