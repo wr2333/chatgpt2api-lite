@@ -80,7 +80,6 @@ ADMIN_EXPECTED_ROUTES=(
     'get /admin/images/{image_id}/thumbnail'
     'post /admin/images/zip'
     'post /admin/images/compress'
-    'post /admin/images/delete-to-target'
     'post /admin/images/{image_id}/tags'
     'get /admin/logs'
     'post /admin/accounts/password-login'
@@ -126,6 +125,8 @@ check_router() {
 check_router app/admin/routes.py admin "${ADMIN_EXPECTED_ROUTES[@]}"
 check_router app/api/routes.py api "${API_EXPECTED_ROUTES[@]}"
 check_router app/media/routes.py media "${MEDIA_EXPECTED_ROUTES[@]}"
+
+hasnt 'admin_image_delete\.html|admin_image_batch_delete\.html' scripts/verify-phase0.sh 'phase0 verifier does not require removed image confirmation templates'
 
 printf '\n== Workflows ==\n'
 workflow_count="$(ls -1 .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null | grep -c .)"

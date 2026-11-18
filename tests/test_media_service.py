@@ -241,7 +241,11 @@ class PurgeAndDeleteTests(MediaServiceTestBase):
     def test_delete_result_removes_file_then_soft_deletes(self) -> None:
         image = self.seed("6" * 32)
         service = self.service()
+        before = service.stats(now=NOW)
+        self.assertEqual((before["total"], before["total_bytes"]), (1, len(PNG)))
         self.assertTrue(service.delete_result(image.id, now=NOW))
+        after = service.stats(now=NOW)
+        self.assertEqual((after["total"], after["total_bytes"], after["deleted"]), (0, 0, 1))
         self.assertFalse((self.paths.media_dir / image.path).exists())
         stored = repository.get_image(self.conn, image.id)
         self.assertEqual(stored.deleted_at, "2026-01-01T00:00:00.000000Z")

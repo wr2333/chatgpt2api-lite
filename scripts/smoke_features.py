@@ -249,15 +249,12 @@ def main() -> int:
         thumb_size = thumb.stat().st_size if thumb.is_file() else 0
         zipped = media.zip_images([first.id])
         compressed = media.compress_images()
-        free = stats["disk_free_bytes"]
-        target = media.delete_to_target(free)
         print(
             "library:",
             "tagged=" + str(len(tagged.items)),
             "thumb=" + str(thumb_size),
             "zip=" + str(len(zipped)),
             "compressed=" + str(compressed["compressed"]),
-            "target_removed=" + str(target["removed"]),
         )
     finally:
         conn.close()

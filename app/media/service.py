@@ -550,52 +550,6 @@ class MediaService:
             storage.delete_thumbnail(self._media_dir, image_id)
         return {"compressed": compressed, "saved_bytes": saved}
 
-    def delete_to_target(
-        self, target_free_bytes: int, *, now: datetime | None = None
-    ) -> dict[str, int]:
-        """删除最旧的活跃、非永久图片，直到可用空间达到目标（软删除）。"""
-        from app.media import library_repository
-
-        if type(target_free_bytes) is not int or target_free_bytes <= 0:
-            raise media_error(INVALID_INPUT)
-        cutoff = format_utc(_moment(now))
-        free, _total = storage.disk_usage_snapshot(self._media_dir)
-        removed = 0
-        freed = 0
-        try:
-            candidates = library_repository.list_oldest_active(
-                self._conn, now=cutoff, limit=5000
-            )
-        except sqlite3.Error:
-            raise media_error(DB_FAILED) from None
-        for image_id, relative in candidates:
-            if free >= target_free_bytes:
-                break
-            if removed >= 500:
-                break
-            try:
-                size = storage.resolve_image_path(
-                    self._media_dir, relative
-                ).stat().st_size
-            except (MediaStorageError, OSError):
-                size = 0
-            try:
-                storage.delete_image(self._media_dir, relative)
-            except MediaStorageError:
-                pass
-            try:
-                with _transaction(self._conn):
-                    repository.mark_deleted(
-                        self._conn, image_id, deleted_at=cutoff
-                    )
-            except sqlite3.Error:
-                raise media_error(DB_FAILED) from None
-            storage.delete_thumbnail(self._media_dir, image_id)
-            removed += 1
-            freed += size
-            free += size
-        return {"removed": removed, "freed_bytes": freed, "free_bytes": free}
-
     def batch_delete_results(
         self, image_ids: object, *, now: datetime | None = None
     ) -> int:

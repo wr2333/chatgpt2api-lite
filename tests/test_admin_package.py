@@ -90,7 +90,6 @@ class AdminPackageBoundaryTests(unittest.TestCase):
                 '@router.get("/admin/images/{image_id}/thumbnail")',
                 '@router.post("/admin/images/zip")',
                 '@router.post("/admin/images/compress")',
-                '@router.post("/admin/images/delete-to-target")',
                 '@router.post("/admin/images/{image_id}/tags")',
                 '@router.get("/admin/logs")',
                 '@router.post("/admin/accounts/password-login")',

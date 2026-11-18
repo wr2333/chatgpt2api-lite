@@ -641,6 +641,7 @@ select.input {
 
 .cell-actions {
   text-align: right;
+  white-space: nowrap;
 }
 
 .cell-wrap {
@@ -651,7 +652,7 @@ select.input {
 
 .row-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
@@ -915,3 +916,8 @@ select.input {
     transform: none;
   }
 }
+
+.toolbar--accounts { flex-wrap: nowrap; overflow-x: auto; }
+.delete-dialog { border: 0; border-radius: var(--radius-card); padding: var(--spacing-24); color: var(--color-text); background: var(--surface-white); box-shadow: var(--shadow-hover); }
+.delete-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: var(--spacing-8); }

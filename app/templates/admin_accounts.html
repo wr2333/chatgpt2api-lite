@@ -12,7 +12,28 @@
   </div>
 </div>
 
-<form class="toolbar" method="get" action="/admin/accounts">
+<form id="batch-refresh" method="post" action="/admin/accounts/refresh" data-batch-form>
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+</form>
+<form id="batch-enable" method="post" action="/admin/accounts/batch-enable" data-batch-form>
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+</form>
+<form id="batch-disable" method="post" action="/admin/accounts/batch-disable" data-batch-form>
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+</form>
+<form id="batch-export" method="post" action="/admin/accounts/export" data-batch-form>
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+</form>
+<form id="batch-refresh-all" method="post" action="/admin/accounts/refresh" data-batch-all>
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <input type="hidden" name="all_accounts" value="1">
+</form>
+<form id="batch-export-all" method="post" action="/admin/accounts/export" data-batch-all>
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <input type="hidden" name="all_accounts" value="1">
+</form>
+
+<form class="toolbar toolbar--accounts" method="get" action="/admin/accounts">
   <div class="toolbar__field">
     <label class="label" for="status">状态</label>
     <select class="input" id="status" name="status">
@@ -32,29 +53,6 @@
     </select>
   </div>
   <button class="button" type="submit">筛选</button>
-</form>
-
-<div class="toolbar toolbar--actions">
-  <form id="batch-refresh" method="post" action="/admin/accounts/refresh" data-batch-form>
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-  </form>
-  <form id="batch-enable" method="post" action="/admin/accounts/batch-enable" data-batch-form>
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-  </form>
-  <form id="batch-disable" method="post" action="/admin/accounts/batch-disable" data-batch-form>
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-  </form>
-  <form id="batch-export" method="post" action="/admin/accounts/export" data-batch-form>
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-  </form>
-  <form id="batch-refresh-all" method="post" action="/admin/accounts/refresh" data-batch-all>
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <input type="hidden" name="all_accounts" value="1">
-  </form>
-  <form id="batch-export-all" method="post" action="/admin/accounts/export" data-batch-all>
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <input type="hidden" name="all_accounts" value="1">
-  </form>
   <button class="button button--small button--secondary" type="submit" form="batch-refresh-all">刷新全部</button>
   <button class="button button--small button--secondary" type="submit" form="batch-refresh">刷新选中</button>
   <button class="button button--small button--secondary" type="submit" form="batch-enable">启用选中</button>
@@ -62,7 +60,7 @@
   <button class="button button--small button--secondary" type="submit" form="batch-export">导出选中</button>
   <button class="button button--small button--secondary" type="submit" form="batch-export-all">导出全部</button>
   <span id="refresh-progress" class="inline-status" data-progress-url="/admin/accounts/refresh/progress"></span>
-</div>
+</form>
 
 <section class="panel panel--flush">
   <div class="table-wrap">

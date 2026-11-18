@@ -1,4 +1,4 @@
-"""媒体库运维查询（统计/标签/腾空间/压缩回写）：固定 SQL，无业务判断。
+"""媒体库运维查询（统计/标签/压缩回写）：固定 SQL，无业务判断。
 
 与 :mod:`app.media.repository` 分离，避免把管理面运维查询混进读取/写入主路径。
 """
@@ -11,7 +11,6 @@ import sqlite3
 __all__ = [
     "image_stats",
     "list_image_tags",
-    "list_oldest_active",
     "update_image_content",
     "update_image_tags",
 ]
@@ -59,8 +58,8 @@ def image_stats(conn: sqlite3.Connection, *, now: str) -> dict[str, int]:
     row = conn.execute(
         """
         SELECT
-            COUNT(*) AS total,
-            COALESCE(SUM(bytes), 0) AS total_bytes,
+            COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END), 0) AS total,
+            COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN bytes ELSE 0 END), 0) AS total_bytes,
             COALESCE(SUM(CASE WHEN deleted_at IS NULL
                 AND (expires_at IS NULL OR expires_at > ?) THEN 1 ELSE 0 END), 0) AS active,
             COALESCE(SUM(CASE WHEN deleted_at IS NULL
@@ -79,23 +78,3 @@ def image_stats(conn: sqlite3.Connection, *, now: str) -> dict[str, int]:
         "expired": int(row["expired"]),
         "deleted": int(row["deleted"]),
     }
-
-
-def list_oldest_active(
-    conn: sqlite3.Connection, *, now: str, limit: int
-) -> tuple[tuple[str, str], ...]:
-    """按创建时间升序返回活跃、非永久图片（用于手动/自动腾空间）。"""
-    if type(limit) is not int or limit < 1:
-        raise ValueError("limit 必须是正整数")
-    rows = conn.execute(
-        """
-        SELECT id, path FROM images
-        WHERE deleted_at IS NULL
-          AND expires_at IS NOT NULL
-          AND expires_at > ?
-        ORDER BY created_at ASC, id ASC
-        LIMIT ?
-        """,
-        (now, limit),
-    ).fetchall()
-    return tuple((str(row[0]), str(row[1])) for row in rows)

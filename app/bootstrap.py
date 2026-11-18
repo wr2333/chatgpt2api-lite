@@ -155,6 +155,23 @@ def bootstrap(
             raise BootstrapError(
                 "管理员会话清理失败：无法完成启动前的过期会话清理"
             ) from None
+        # 历史账号的 email_hint 可能为空；启动时按单账号解密一次掩码回填。
+        # 失败不阻止启动，也不记录任何邮箱/凭据值。
+        try:
+            from app.accounts.service import AccountService
+            from app.security.aead import FieldCipher
+
+            AccountService(
+                conn,
+                FieldCipher.from_secrets_dir(
+                    paths.secrets_dir,
+                    allow_non_posix=allow_non_posix,
+                    uid=uid,
+                    gid=gid,
+                ),
+            ).backfill_email_hints()
+        except Exception:
+            pass
         try:
             admin_result = admin_initial.ensure_initial_admin(
                 conn,

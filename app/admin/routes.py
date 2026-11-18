@@ -457,7 +457,7 @@ def _render_settings(
 
 @router.get("/")
 def root() -> Response:
-    return _redirect("/admin/settings")
+    return _redirect(ACCOUNTS_PATH)
 
 
 @router.get("/admin/login")
@@ -505,7 +505,7 @@ def login_submit(
 
     # 仅在 failed 为 False 时执行，result 必然已赋值。
     response = _redirect(
-        "/admin/password" if result.must_change else "/admin/settings"
+        "/admin/password" if result.must_change else ACCOUNTS_PATH
     )
     _set_session_cookie(response, result.session_token)
     response.delete_cookie(
@@ -1802,7 +1802,7 @@ def delete_image(
     confirm: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
-    """软删除双步确认：同一路径；首个无 ``confirm`` 的请求只渲染确认页。"""
+    """删除单张图片；前端已弹窗确认，服务端仍要求固定 confirm。"""
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
         return _redirect("/admin/login")
@@ -1815,27 +1815,7 @@ def delete_image(
             if auth.must_change:
                 return _slide_session(_redirect("/admin/password"), token)
             if confirm != DELETE_CONFIRM_VALUE:
-                # 第一步：只读取安全单项视图并渲染确认页，绝不删除
-                try:
-                    item = media.image_summary(image_id)
-                except MediaStorageError as exc:
-                    return _media_error_response(exc)
-                if item is None or item.state is ImageState.DELETED:
-                    return _fixed(404, "未找到")
-                return _slide_session(
-                    _html(
-                        request,
-                        "admin_image_delete.html",
-                        {
-                            "csrf_token": auth.csrf_token,
-                            "image": item,
-                            "confirm_value": DELETE_CONFIRM_VALUE,
-                            "state_labels": IMAGE_STATE_LABELS,
-                            "format_labels": IMAGE_FORMAT_LABELS,
-                        },
-                    ),
-                    token,
-                )
+                return _fixed(400, "请求无效")
             try:
                 deleted = media.delete_result(image_id)
             except MediaStorageError as exc:
@@ -1856,7 +1836,7 @@ def batch_delete_images(
     confirm: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
-    """批量软删除双步确认：第一步只展示安全列表，第二步重新校验后再删除。"""
+    """批量删除图片；前端已弹窗确认，服务端仍要求固定 confirm。"""
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
         return _redirect("/admin/login")
@@ -1868,32 +1848,13 @@ def batch_delete_images(
                 return _fixed(403, "请求被拒绝")
             if auth.must_change:
                 return _slide_session(_redirect("/admin/password"), token)
+            if confirm != DELETE_CONFIRM_VALUE:
+                return _fixed(400, "请求无效")
             try:
                 clean_ids = require_batch_ids(selected)
             except MediaStorageError:
                 return _fixed(400, "请求无效")
-            if confirm != DELETE_CONFIRM_VALUE:
-                # 第一步：只读安全列表，绝不删除
-                try:
-                    items = media.image_summaries(clean_ids)
-                except MediaStorageError as exc:
-                    return _media_error_response(exc)
-                return _slide_session(
-                    _html(
-                        request,
-                        "admin_image_batch_delete.html",
-                        {
-                            "csrf_token": auth.csrf_token,
-                            "images": items,
-                            "confirm_value": DELETE_CONFIRM_VALUE,
-                            "state_labels": IMAGE_STATE_LABELS,
-                            "format_labels": IMAGE_FORMAT_LABELS,
-                        },
-                    ),
-                    token,
-                )
             try:
-                # 第二步：服务层重新校验全部 ID，任一非法即不写任何 deleted_at
                 media.batch_delete_results(clean_ids)
             except MediaStorageError as exc:
                 return _media_error_response(exc)
@@ -1902,6 +1863,7 @@ def batch_delete_images(
     except Exception:
         return _fixed(500, "服务器错误")
     return _slide_session(_redirect(IMAGES_PATH), token)
+
 
 @router.get("/admin/images/{image_id}/thumbnail")
 def image_thumbnail(request: Request, image_id: str) -> Response:
@@ -1978,43 +1940,6 @@ def compress_images(request: Request, csrf: str = Form("")) -> Response:
                 return _slide_session(_redirect("/admin/password"), token)
             try:
                 media.compress_images()
-            except MediaStorageError as exc:
-                return _media_error_response(exc)
-    except AdminError:
-        return _fixed(500, "服务器错误")
-    except Exception:
-        return _fixed(500, "服务器错误")
-    return _slide_session(_redirect(IMAGES_PATH), token)
-
-
-@router.post("/admin/images/delete-to-target")
-def delete_images_to_target(
-    request: Request,
-    target_mb: str = Form(""),
-    confirm: str = Form(""),
-    csrf: str = Form(""),
-) -> Response:
-    """删除最旧的非永久图片直到可用空间达到目标（需要 confirm）。"""
-    token = request.cookies.get(SESSION_COOKIE, "")
-    if not token:
-        return _redirect("/admin/login")
-    try:
-        with _media_services(request) as (admin, media):
-            try:
-                auth = admin.authenticate_csrf(token, csrf)
-            except AdminAuthenticationError:
-                return _fixed(403, "请求被拒绝")
-            if auth.must_change:
-                return _slide_session(_redirect("/admin/password"), token)
-            if confirm != "delete_to_target":
-                return _fixed(400, "请求无效")
-            if not target_mb.isascii() or not target_mb.isdigit():
-                return _fixed(400, "请求无效")
-            target = int(target_mb)
-            if not 1 <= target <= 1_000_000:
-                return _fixed(400, "请求无效")
-            try:
-                media.delete_to_target(target * 1024 * 1024)
             except MediaStorageError as exc:
                 return _media_error_response(exc)
     except AdminError:
@@ -2496,6 +2421,7 @@ def oauth_login_finish(
     settings = getattr(request.app.state, "settings", None)
     if settings is None:
         return _fixed(500, "服务器错误")
+    local_id = ""
     try:
         with _services(request) as (admin, _api_keys, accounts, _runtime):
             try:
@@ -2544,6 +2470,7 @@ def oauth_login_finish(
             existing = accounts.find_id_by_email(candidate.email) if candidate.email else None
             try:
                 if existing:
+                    local_id = existing
                     accounts.update_credentials(
                         existing,
                         access_token=candidate.access_token,
@@ -2552,13 +2479,18 @@ def oauth_login_finish(
                         email=candidate.email,
                     )
                 else:
-                    accounts.create_accounts([candidate], actor="admin")
+                    local_id = accounts.create_accounts([candidate], actor="admin")[0]
             except (ValidationError, AccountError):
                 return _fixed(400, "请求无效")
     except AdminError:
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
+    if local_id:
+        try:
+            refresh_account(settings.paths, settings, local_id)
+        except Exception:
+            pass
     return _slide_session(_redirect(ACCOUNTS_PATH), token)
 
 def _sources_settings(request: Request):

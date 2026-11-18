@@ -79,12 +79,12 @@ class PasswordHasherTests(unittest.TestCase):
 
     def test_password_length_boundaries_in_utf8_bytes(self) -> None:
         hasher = PasswordHasher(iterations=8)
-        for password in ("a" * 12, "a" * 256, "密" * 4, "密" * 85 + "a" * 1):
+        for password in ("a" * 8, "a" * 32, "密" * 8, "密" * 10 + "a" * 2):
             with self.subTest(length=len(password.encode("utf-8"))):
-                self.assertLessEqual(len(password.encode("utf-8")), 256)
+                self.assertLessEqual(len(password.encode("utf-8")), 32)
                 encoded = hasher.hash(password)
                 self.assertTrue(hasher.verify(password, encoded))
-        for password in ("a" * 11, "a" * 257, "密" * 3, "密" * 86):
+        for password in ("a" * 7, "a" * 33, "密" * 2, "密" * 11):
             with self.subTest(length=len(password.encode("utf-8"))):
                 with self.assertRaises(AdminPasswordPolicyError):
                     hasher.hash(password)
@@ -112,16 +112,17 @@ class PasswordHasherTests(unittest.TestCase):
 
     def test_hash_initial_accepts_short_initial_password(self) -> None:
         hasher = PasswordHasher(iterations=8)
-        # 初始密码固定为短口令 admin：hash_initial 不受 12 字节新密码下限约束。
+        # 初始密码可为短口令；hash_initial 不受新密码 8 字节下限约束。
         for password in ("admin", "a", "initial-p"):
             with self.subTest(password=repr(password)):
                 encoded = hasher.hash_initial(password)
                 self.assertIn("$8$", encoded)
                 self.assertTrue(hasher.verify(password, encoded))
                 self.assertFalse(hasher.verify(password + "x", encoded))
-                # 新密码策略仍要求 12..256 字节。
-                with self.assertRaises(AdminPasswordPolicyError):
-                    hasher.hash(password)
+                # 普通新密码仍要求 8..32 UTF-8 字节。
+                if len(password.encode("utf-8")) < 8:
+                    with self.assertRaises(AdminPasswordPolicyError):
+                        hasher.hash(password)
 
     def test_hash_initial_rejects_empty_control_and_overlong_values(self) -> None:
         hasher = PasswordHasher(iterations=8)

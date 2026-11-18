@@ -63,7 +63,6 @@ ALLOWED_ROUTES = {
     ("/admin/images/{image_id}/thumbnail", frozenset({"GET", "HEAD"})),
     ("/admin/images/zip", frozenset({"POST"})),
     ("/admin/images/compress", frozenset({"POST"})),
-    ("/admin/images/delete-to-target", frozenset({"POST"})),
     ("/admin/images/{image_id}/tags", frozenset({"POST"})),
     ("/admin/logs", frozenset({"GET", "HEAD"})),
     ("/v1/models", frozenset({"GET", "HEAD"})),
@@ -156,7 +155,7 @@ class AppSkeletonTests(unittest.TestCase):
         with TestClient(self.app, follow_redirects=False) as client:
             root = client.get("/")
             self.assertEqual(root.status_code, 303)
-            self.assertEqual(root.headers["location"], "/admin/settings")
+            self.assertEqual(root.headers["location"], "/admin/accounts")
             login = client.get("/admin/login")
             self.assertEqual(login.status_code, 200)
             self.assertIn("登录", login.text)

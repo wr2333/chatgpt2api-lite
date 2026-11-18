@@ -107,6 +107,31 @@ class AccountServiceTests(unittest.TestCase):
         for secret in (FAKE_ACCESS_TOKEN, FAKE_REFRESH_TOKEN, FAKE_EMAIL, FAKE_PASSWORD):
             self.assertNotIn(secret, view_text)
 
+    def test_batch_create_persists_email_hint_and_proxy(self) -> None:
+        views = self.service.create_accounts(
+            [
+                candidate(
+                    email="batch.user@example.test",
+                    proxy="socks5h://user:secret@proxy.example.test:1080",
+                )
+            ]
+        )
+        self.assertEqual(len(views), 1)
+        stored = repository.get_account(self.conn, views[0])
+        self.assertEqual(stored.email_hint, "b***@example.test")
+        self.assertEqual(
+            stored.proxy, "socks5h://user:secret@proxy.example.test:1080"
+        )
+
+    def test_backfill_email_hints_updates_only_missing_masked_email(self) -> None:
+        view = self.create(email="history.user@example.test")
+        self.conn.execute("UPDATE accounts SET email_hint = NULL WHERE id = ?", (view.id,))
+        self.conn.commit()
+        self.assertEqual(self.service.backfill_email_hints(), 1)
+        stored = repository.get_account(self.conn, view.id)
+        self.assertEqual(stored.email_hint, "h***@example.test")
+        self.assertEqual(self.service.backfill_email_hints(), 0)
+
     def test_duplicate_priority_is_account_id_then_jwt_sub_then_email(self) -> None:
         self.create(
             account_id="ext-1",

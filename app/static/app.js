@@ -42,6 +42,37 @@
   });
 })();
 
+// 图片删除确认对话框。
+(function () {
+  "use strict";
+  var dialog = document.getElementById("delete-dialog");
+  var pending = null;
+  document.querySelectorAll("form[data-confirm-delete]").forEach(function (form) {
+    form.addEventListener("submit", function (event) {
+      if (form.getAttribute("data-confirmed") === "1") return;
+      event.preventDefault();
+      if (!dialog || typeof dialog.showModal !== "function") {
+        if (window.confirm(form.getAttribute("data-confirm-message") || "确定删除？")) {
+          form.setAttribute("data-confirmed", "1");
+          form.requestSubmit();
+        }
+        return;
+      }
+      pending = form;
+      var message = dialog.querySelector("p");
+      if (message) message.textContent = form.getAttribute("data-confirm-message") || "确定删除？";
+      dialog.showModal();
+    });
+  });
+  if (dialog) dialog.addEventListener("close", function () {
+    if (dialog.returnValue === "confirm" && pending) {
+      pending.setAttribute("data-confirmed", "1");
+      pending.requestSubmit();
+    }
+    pending = null;
+  });
+})();
+
 // 批量选择：提交批量表单前把勾选的账号 ID 注入为隐藏字段。
 (function () {
   "use strict";

@@ -59,7 +59,7 @@ class ImportRouteStaticTests(unittest.TestCase):
             (method, path) for method, path in actual if path.startswith("/admin/accounts/import")
         }
         self.assertEqual(import_routes, IMPORT_ROUTES)
-        self.assertEqual(len(actual), 50)
+        self.assertEqual(len(actual), 49)
         # 不新增 GET 预览路由，也不接受任意 /import/ 后缀。
         for method, path in actual:
             if path.startswith("/admin/accounts/import") or path.startswith(
@@ -71,6 +71,14 @@ class ImportRouteStaticTests(unittest.TestCase):
         self.assertNotIn("preview", {
             path.rsplit("/", 1)[-1] for _method, path in actual
         })
+
+    def test_oauth_finish_refreshes_created_or_updated_account_best_effort(self) -> None:
+        body = function_source("oauth_login_finish")
+        self.assertIn("local_id", body)
+        self.assertIn("refresh_account(settings.paths, settings, local_id)", body)
+        refresh_start = body.index("refresh_account(settings.paths, settings, local_id)")
+        self.assertIn("except Exception:", body[refresh_start:])
+        self.assertIn("pass", body[refresh_start:])
 
     def test_import_page_authenticates_before_sliding_cookie(self) -> None:
         body = function_source("import_page")

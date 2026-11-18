@@ -61,7 +61,6 @@ EXPECTED_ROUTES = {
     ("get", "/admin/images/{image_id}/thumbnail"),
     ("post", "/admin/images/zip"),
     ("post", "/admin/images/compress"),
-    ("post", "/admin/images/delete-to-target"),
     ("post", "/admin/images/{image_id}/tags"),
     ("get", "/admin/logs"),
     ("post", "/admin/accounts/password-login"),
@@ -288,7 +287,7 @@ class AdminRouteStaticTests(unittest.TestCase):
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         # 浏览器导入页已合并到 /admin/accounts/import，因此少一处 must_change 跳转。
         self.assertEqual(
-            source.count('_slide_session(_redirect("/admin/password"), token)'), 39
+            source.count('_slide_session(_redirect("/admin/password"), token)'), 38
         )
 
     def test_sliding_never_replaces_clearing_or_error_responses(self) -> None:
@@ -417,6 +416,15 @@ class AdminRouteStaticTests(unittest.TestCase):
         self.assertIn('name="confirm" value="{{ confirm_value }}"', confirm)
         self.assertIn("删除后不可恢复", confirm)
         self.assertIn("筛选", listing)
+        toolbar = listing[listing.index('class="toolbar toolbar--accounts"'):]
+        self.assertEqual(toolbar.count('type="submit" form="batch-'), 6)
+        self.assertLess(toolbar.index("筛选"), toolbar.index("刷新全部"))
+        self.assertIn('id="batch-refresh-all"', listing)
+        self.assertIn('id="batch-refresh"', listing)
+        self.assertIn('id="batch-enable"', listing)
+        self.assertIn('id="batch-disable"', listing)
+        self.assertIn('id="batch-export"', listing)
+        self.assertIn('id="batch-export-all"', listing)
 
     def test_runtime_settings_form_and_route_are_fixed(self) -> None:
         settings = (TEMPLATES / "admin_settings.html").read_text(encoding="utf-8")
@@ -573,12 +581,8 @@ class AdminImageStaticTests(unittest.TestCase):
     def setUp(self) -> None:
         self.source = ROUTES_SOURCE.read_text(encoding="utf-8")
         self.listing = (TEMPLATES / "admin_images.html").read_text(encoding="utf-8")
-        self.confirm = (TEMPLATES / "admin_image_delete.html").read_text(
-            encoding="utf-8"
-        )
-        self.batch = (TEMPLATES / "admin_image_batch_delete.html").read_text(
-            encoding="utf-8"
-        )
+        self.confirm = self.listing
+        self.batch = self.listing
 
     def test_image_routes_are_exactly_five(self) -> None:
         image_routes = {
@@ -597,11 +601,10 @@ class AdminImageStaticTests(unittest.TestCase):
             ("get", "/admin/images/{image_id}/thumbnail"),
             ("post", "/admin/images/zip"),
             ("post", "/admin/images/compress"),
-            ("post", "/admin/images/delete-to-target"),
             ("post", "/admin/images/{image_id}/tags"),
             },
         )
-        self.assertEqual(len(EXPECTED_ROUTES), 50)
+        self.assertEqual(len(EXPECTED_ROUTES), 49)
         self.assertIn('IMAGES_PATH = "/admin/images"', self.source)
 
     def test_content_route_accepts_no_query_and_is_session_only(self) -> None:
@@ -657,34 +660,37 @@ class AdminImageStaticTests(unittest.TestCase):
         self.assertNotIn("logger", self.source)
         self.assertNotIn("print(", self.source)
 
-    def test_single_delete_is_two_step_and_uses_media_service(self) -> None:
+    def test_single_delete_is_immediate_after_fixed_confirmation(self) -> None:
         body = function_source("delete_image")
-        self.assertIn("if confirm != DELETE_CONFIRM_VALUE:", body)
-        self.assertIn("admin_image_delete.html", body)
-        self.assertIn("media.image_summary(image_id)", body)
+        self.assertIn('if confirm != DELETE_CONFIRM_VALUE:', body)
+        self.assertIn('return _fixed(400, "请求无效")', body)
         self.assertIn("media.delete_result(image_id)", body)
-        self.assertLess(
-            body.index("admin_image_delete.html"),
-            body.index("media.delete_result(image_id)"),
-        )
-        self.assertNotIn("audit", body)
-        self.assertNotIn("restore", body)
+        self.assertIn('_redirect(IMAGES_PATH)', body)
+        self.assertNotIn("admin_image_delete.html", body)
+        self.assertNotIn("media.image_summary(image_id)", body)
 
-    def test_batch_prevalidates_before_delete_and_respects_confirm(self) -> None:
+    def test_batch_prevalidates_before_delete_and_requires_fixed_confirmation(self) -> None:
         body = function_source("batch_delete_images")
         self.assertIn("require_batch_ids(selected)", body)
         self.assertLess(
             body.index("require_batch_ids(selected)"),
-            body.index("media.image_summaries(clean_ids)"),
-        )
-        self.assertIn("if confirm != DELETE_CONFIRM_VALUE:", body)
-        self.assertIn("admin_image_batch_delete.html", body)
-        self.assertLess(
-            body.index("admin_image_batch_delete.html"),
             body.index("media.batch_delete_results(clean_ids)"),
         )
-        self.assertNotIn("audit", body)
-        self.assertNotIn("restore", body)
+        self.assertIn('if confirm != DELETE_CONFIRM_VALUE:', body)
+        self.assertIn('return _fixed(400, "请求无效")', body)
+        self.assertIn("media.batch_delete_results(clean_ids)", body)
+        self.assertNotIn("admin_image_batch_delete.html", body)
+
+    def test_image_delete_modal_is_in_listing_with_hidden_confirmation(self) -> None:
+        self.assertIn('<dialog id="delete-dialog"', self.listing)
+        self.assertIn('data-confirm-delete', self.listing)
+        self.assertIn('name="confirm" value="delete"', self.listing)
+        self.assertIn('data-batch-form', self.listing)
+        script = (STATIC / "app.js").read_text(encoding="utf-8")
+        self.assertIn("pending.requestSubmit()", script)
+        self.assertIn('input.name = "selected"', script)
+        self.assertNotIn("admin_image_delete.html", self.source)
+        self.assertNotIn("admin_image_batch_delete.html", self.source)
 
     def test_image_templates_show_only_masked_safe_fields(self) -> None:
         forbidden = (
@@ -707,10 +713,9 @@ class AdminImageStaticTests(unittest.TestCase):
                     self.assertNotIn(marker, text)
             self.assertIn("masked_id", text)
             self.assertIn('name="csrf"', text)
-        self.assertIn('name="confirm" value="{{ confirm_value }}"', self.confirm)
-        self.assertIn('name="confirm" value="{{ confirm_value }}"', self.batch)
-        self.assertEqual(self.batch.count('name="selected"'), 1)
-        self.assertIn('name="selected"', self.batch)
+        self.assertIn('name="confirm" value="delete"', self.listing)
+        # Selected IDs are injected by app.js after confirmation; hidden batch form remains.
+        self.assertIn('id="batch-delete-form"', self.listing)
         self.assertIn('action="/admin/images/{{ image.id }}/delete"', self.listing)
         self.assertIn('action="/admin/images/{{ image.id }}/download"', self.listing)
         self.assertIn('/admin/images/{{ image.id }}/content', self.listing)
@@ -767,7 +772,7 @@ class AdminImageStaticTests(unittest.TestCase):
         self.assertIn('id="batch-delete-form"', self.listing)
         self.assertIn('action="/admin/images/batch-delete"', self.listing)
         self.assertIn('data-batch-form', self.listing)
-        self.assertEqual(self.batch.count('name="selected"'), 1)
+        self.assertIn('id="batch-delete-form"', self.batch)
 
     def test_batch_submit_button_is_gated_by_has_selectable_images(self) -> None:
         """提交按钮只在 ``has_selectable_images`` 为真时渲染。"""
@@ -906,6 +911,7 @@ class AdminTemplateRenderTests(unittest.TestCase):
             last_refresh_at=None,
             created_at="2025-01-01T00:00:00.000000Z",
             has_quota_snapshot=True,
+            email_hint="u********@example.test",
         )
 
     def test_account_list_renders_masked_id_and_actions(self) -> None:
@@ -928,6 +934,7 @@ class AdminTemplateRenderTests(unittest.TestCase):
         self.assertIn("可用", html)
         self.assertIn("CPA", html)
         self.assertIn("plus", html)
+        self.assertIn("u********@example.test", html)
         self.assertIn('href="/admin/settings"', html)
         self.assertIn("/admin/accounts/" + "a" * 32 + "/disable", html)
         self.assertIn("/admin/accounts/" + "a" * 32 + "/delete", html)
@@ -1483,7 +1490,7 @@ class AdminHttpFlowTests(unittest.TestCase):
         # 改密后新密码登录直接进入设置页。
         relogin = self._login(NEW_PASSWORD)
         self.assertEqual(relogin.status_code, 303)
-        self.assertEqual(relogin.headers["location"], "/admin/settings")
+        self.assertEqual(relogin.headers["location"], "/admin/accounts")
 
         # 设置页：创建前无 token，列表为空。
         settings_page = self.client.get("/admin/settings")
@@ -1607,7 +1614,7 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertEqual(self._login(NEW_PASSWORD).status_code, 400)
         relogin = self._login(NEW_PASSWORD, NEW_USERNAME)
         self.assertEqual(relogin.status_code, 303)
-        self.assertEqual(relogin.headers["location"], "/admin/settings")
+        self.assertEqual(relogin.headers["location"], "/admin/accounts")
 
     def _runtime_form(self, csrf: str, **overrides: str) -> dict[str, str]:
         data = {
@@ -2323,16 +2330,14 @@ class AdminImageHttpTests(unittest.TestCase):
         self.assertEqual(anonymous.status_code, 303)
         self.assertEqual(anonymous.headers["location"], "/admin/login")
 
-    def test_single_delete_is_two_step_and_soft_deletes(self) -> None:
+    def test_single_delete_requires_confirmation_and_soft_deletes_immediately(self) -> None:
         image_id = "4" * 32
         self._seed(image_id, expires_in_days=-1)
         csrf = self._sign_in()
         first = self.client.post(
             f"/admin/images/{image_id}/delete", data={"csrf": csrf}
         )
-        self.assertEqual(first.status_code, 200)
-        self.assertIn("444444", first.text)
-        self.assertIn("删除后不可恢复", first.text)
+        self.assertEqual(first.status_code, 400)
         self.assertTrue(self._file(image_id).is_file())
         self.assertIsNone(self._deleted_at(image_id))
         second = self.client.post(
@@ -2347,7 +2352,7 @@ class AdminImageHttpTests(unittest.TestCase):
             self.client.get(f"/admin/images/{image_id}/content").status_code, 404
         )
 
-    def test_batch_delete_prevalidates_and_two_steps(self) -> None:
+    def test_batch_delete_requires_confirmation_and_prevalidates(self) -> None:
         first_id = "5" * 32
         second_id = "6" * 32
         self._seed(first_id)
@@ -2355,10 +2360,7 @@ class AdminImageHttpTests(unittest.TestCase):
         csrf = self._sign_in()
         payload = {"csrf": csrf, "selected": [first_id, second_id]}
         preview = self.client.post("/admin/images/batch-delete", data=payload)
-        self.assertEqual(preview.status_code, 200)
-        self.assertIn("555555...555555", preview.text)
-        self.assertIn("666666...666666", preview.text)
-        self.assertNotIn("download=", preview.text)
+        self.assertEqual(preview.status_code, 400)
         self.assertTrue(self._file(first_id).is_file())
         self.assertTrue(self._file(second_id).is_file())
         confirmed = self.client.post(

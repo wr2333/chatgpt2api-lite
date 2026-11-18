@@ -334,6 +334,8 @@ class AccountService:
                         account_id=identity.account_id,
                         jwt_sub=identity.jwt_sub,
                         email_hash=identity.email_hash,
+                        email_hint=mask_email(candidate.email) if candidate.email else None,
+                        proxy=candidate.proxy,
                         plan_type=candidate.plan_type,
                         quota_snapshot_json=quota_json,
                         quota_reset_at=candidate.quota_reset_at,
@@ -635,6 +637,37 @@ class AccountService:
         if view is None:  # pragma: no cover
             raise AccountError("刷新元数据更新后读取失败")
         return view
+
+    def backfill_email_hints(self) -> int:
+        """为历史账号补写掩码邮箱；只处理 email_hint 为空的行，失败跳过。"""
+        try:
+            rows = self._conn.execute(
+                "SELECT id FROM accounts WHERE email_hint IS NULL ORDER BY created_at"
+            ).fetchall()
+        except sqlite3.Error:
+            return 0
+        updated = 0
+        for row in rows:
+            local_id = str(row["id"])
+            try:
+                email = self.read_temporary_credentials(
+                    local_id, fields=("email",)
+                ).get("email", "")
+                hint = mask_email(email) if email else None
+                if not hint:
+                    continue
+                now = utc_now()
+                with self._transaction():
+                    repository.update_metadata(
+                        self._conn,
+                        account_id=local_id,
+                        updates={"email_hint": hint},
+                        updated_at=now,
+                    )
+                updated += 1
+            except (AccountError, sqlite3.Error, ValueError):
+                continue
+        return updated
 
     # ------------------------------------------------------------ 手动刷新请求
     def request_manual_refresh(

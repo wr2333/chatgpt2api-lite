@@ -62,12 +62,12 @@ SESSION_TOKEN_BYTES = 32
 SESSION_TOKEN_MIN_LENGTH = 32
 SESSION_TOKEN_MAX_LENGTH = 128
 
-# 用户名与密码：用户名 1..64 位 [A-Za-z0-9._-]；密码 12..256 UTF-8 字节。
+# 用户名与密码：用户名 1..64 位 [A-Za-z0-9._-]；密码 8..32 UTF-8 字节。
 DEFAULT_ADMIN_USERNAME = "admin"
 DEFAULT_ADMIN_PASSWORD = "admin"
 MAX_USERNAME_CHARS = 64
-MIN_PASSWORD_BYTES = 12
-MAX_PASSWORD_BYTES = 256
+MIN_PASSWORD_BYTES = 8
+MAX_PASSWORD_BYTES = 32
 
 _UTC_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -96,7 +96,7 @@ class AdminSessionInvalid(AdminError):
 
 
 class AdminPasswordPolicyError(AdminError, ValueError):
-    """密码不满足 12..256 UTF-8 字节 / 无控制字符。"""
+    """密码不满足 8..32 UTF-8 字节 / 无控制字符。"""
 
     def __init__(self, message: str = "密码不符合安全策略") -> None:
         super().__init__(message)
@@ -195,7 +195,7 @@ def require_username(value: object) -> str:
 
 
 def require_password(value: object) -> str:
-    """密码边界：12..256 UTF-8 字节，拒绝控制字符（含 NUL）。"""
+    """密码边界：8..32 UTF-8 字节，拒绝控制字符（含 NUL）。"""
     if not isinstance(value, str):
         raise AdminPasswordPolicyError("密码必须是字符串")
     if _has_control(value):
