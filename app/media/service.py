@@ -371,43 +371,6 @@ class MediaService:
         return tuple(items)
 
     # ---------------------------------------------------------------- 图片库运维
-    def set_tags(
-        self, image_id: str, tags: object, *, now: datetime | None = None
-    ) -> AdminImageListItem:
-        """覆盖设置标签（最多 10 个，自动去重/小写）；不存在或已删除固定 404。"""
-        from app.media.admin import normalize_tags
-        from app.media import library_repository
-
-        clean_id = require_image_id(image_id)
-        normalized = normalize_tags(tags)
-        cutoff = format_utc(_moment(now))
-        try:
-            record = repository.get_image(self._conn, clean_id)
-        except sqlite3.Error:
-            raise media_error(DB_FAILED) from None
-        if record is None or record.deleted_at is not None:
-            raise media_error(NOT_FOUND)
-        try:
-            with _transaction(self._conn):
-                if not library_repository.update_image_tags(
-                    self._conn, image_id=clean_id, tags=normalized
-                ):
-                    raise media_error(NOT_FOUND)
-        except sqlite3.Error:
-            raise media_error(DB_FAILED) from None
-        item = self.image_summary(clean_id, now=now)
-        if item is None:  # pragma: no cover
-            raise media_error(NOT_FOUND)
-        return item
-
-    def list_tags(self) -> tuple[str, ...]:
-        from app.media import library_repository
-
-        try:
-            return library_repository.list_image_tags(self._conn)
-        except sqlite3.Error:
-            raise media_error(DB_FAILED) from None
-
     def stats(self, *, now: datetime | None = None) -> dict[str, int]:
         """图片数量/字节与磁盘空间（只读；失败固定 code）。"""
         from app.media import library_repository

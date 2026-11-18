@@ -59,7 +59,7 @@ class ImportRouteStaticTests(unittest.TestCase):
             (method, path) for method, path in actual if path.startswith("/admin/accounts/import")
         }
         self.assertEqual(import_routes, IMPORT_ROUTES)
-        self.assertEqual(len(actual), 49)
+        self.assertEqual(len(actual), 48)
         # 不新增 GET 预览路由，也不接受任意 /import/ 后缀。
         for method, path in actual:
             if path.startswith("/admin/accounts/import") or path.startswith(

@@ -1595,11 +1595,9 @@ def _render_images(
     *,
     state_value: str,
     format_value: str,
-    tag_value: str = "",
     created_from: str = "",
     created_to: str = "",
     stats: dict[str, int] | None = None,
-    all_tags: tuple[str, ...] = (),
 ) -> Response:
     return _html(
         request,
@@ -1615,11 +1613,9 @@ def _render_images(
             "has_next": listing.has_next,
             "state_value": state_value,
             "format_value": format_value,
-            "tag_value": tag_value,
             "created_from": created_from,
             "created_to": created_to,
             "stats": stats or {},
-            "all_tags": all_tags,
             "state_labels": IMAGE_STATE_LABELS,
             "format_labels": IMAGE_FORMAT_LABELS,
             "has_selectable_images": any(
@@ -1643,24 +1639,11 @@ def _parse_date_bound(value: str, *, end: bool) -> str | None:
     return text + ("T23:59:59.999999Z" if end else "T00:00:00.000000Z")
 
 
-def _parse_tag_filter(value: str) -> str | None:
-    text = (value or "").strip()
-    if not text:
-        return None
-    from app.media.admin import normalize_tag
-
-    try:
-        return normalize_tag(text)
-    except Exception:
-        raise ValidationError("标签非法") from None
-
-
 @router.get("/admin/images")
 def images_page(
     request: Request,
     state: str = "",
     format: str = "",
-    tag: str = "",
     created_from: str = "",
     created_to: str = "",
     page: str = "",
@@ -1670,7 +1653,6 @@ def images_page(
         return _redirect("/admin/login")
     state_filter: ImageState | None = None
     format_filter: str | None = None
-    tag_filter: str | None = None
     from_bound: str | None = None
     to_bound: str | None = None
     try:
@@ -1688,7 +1670,6 @@ def images_page(
                     ImageState.ACTIVE if not state else ImageState.parse(state)
                 )
                 format_filter = None if not format else format
-                tag_filter = _parse_tag_filter(tag)
                 from_bound = _parse_date_bound(created_from, end=False)
                 to_bound = _parse_date_bound(created_to, end=True)
                 if from_bound and to_bound and from_bound > to_bound:
@@ -1697,17 +1678,13 @@ def images_page(
                     page=_parse_page(page),
                     state=state_filter,
                     format=format_filter,
-                    tag=tag_filter,
                     created_from=from_bound,
                     created_to=to_bound,
                 )
                 stats = media.stats()
-                all_tags = media.list_tags()
             except ValidationError:
-                # 非法页码固定 400，不回显任何输入
                 return _fixed(400, "请求无效")
             except MediaStorageError as exc:
-                # 非法筛选 400 / not_found 404 / 其它（含 db_failed）500，不回显
                 return _media_error_response(exc)
     except AdminError:
         return _fixed(500, "服务器错误")
@@ -1720,11 +1697,9 @@ def images_page(
             listing,
             state_value=state_filter.value,
             format_value="" if format_filter is None else format_filter,
-            tag_value="" if tag_filter is None else tag_filter,
             created_from=created_from.strip(),
             created_to=created_to.strip(),
             stats=stats,
-            all_tags=all_tags,
         ),
         token,
     )
@@ -1948,57 +1923,6 @@ def compress_images(request: Request, csrf: str = Form("")) -> Response:
         return _fixed(500, "服务器错误")
     return _slide_session(_redirect(IMAGES_PATH), token)
 
-
-@router.post("/admin/images/{image_id}/tags")
-def update_image_tags(
-    request: Request,
-    image_id: str,
-    tag: str = Form(""),
-    action: str = Form("add"),
-    csrf: str = Form(""),
-) -> Response:
-    """给图片添加/移除一个标签（小写、1..32 位、最多 10 个）。"""
-    token = request.cookies.get(SESSION_COOKIE, "")
-    if not token:
-        return _redirect("/admin/login")
-    try:
-        with _media_services(request) as (admin, media):
-            try:
-                auth = admin.authenticate_csrf(token, csrf)
-            except AdminAuthenticationError:
-                return _fixed(403, "请求被拒绝")
-            if auth.must_change:
-                return _slide_session(_redirect("/admin/password"), token)
-            from app.media.admin import normalize_tag
-
-            try:
-                clean_tag = normalize_tag(tag)
-            except MediaStorageError:
-                return _fixed(400, "请求无效")
-            try:
-                item = media.image_summary(image_id)
-            except MediaStorageError as exc:
-                return _media_error_response(exc)
-            if item is None:
-                return _fixed(404, "未找到")
-            current = list(item.tags)
-            if action == "remove":
-                tags = tuple(value for value in current if value != clean_tag)
-            elif action == "add":
-                if clean_tag not in current:
-                    current.append(clean_tag)
-                tags = tuple(current)
-            else:
-                return _fixed(400, "请求无效")
-            try:
-                media.set_tags(image_id, tags)
-            except MediaStorageError as exc:
-                return _media_error_response(exc)
-    except AdminError:
-        return _fixed(500, "服务器错误")
-    except Exception:
-        return _fixed(500, "服务器错误")
-    return _slide_session(_redirect(IMAGES_PATH), token)
 
 @router.get("/admin/logs")
 def logs_page(

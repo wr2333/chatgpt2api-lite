@@ -63,7 +63,6 @@ ALLOWED_ROUTES = {
     ("/admin/images/{image_id}/thumbnail", frozenset({"GET", "HEAD"})),
     ("/admin/images/zip", frozenset({"POST"})),
     ("/admin/images/compress", frozenset({"POST"})),
-    ("/admin/images/{image_id}/tags", frozenset({"POST"})),
     ("/admin/logs", frozenset({"GET", "HEAD"})),
     ("/v1/models", frozenset({"GET", "HEAD"})),
     ("/v1/images/generations", frozenset({"POST"})),

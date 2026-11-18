@@ -61,7 +61,6 @@ EXPECTED_ROUTES = {
     ("get", "/admin/images/{image_id}/thumbnail"),
     ("post", "/admin/images/zip"),
     ("post", "/admin/images/compress"),
-    ("post", "/admin/images/{image_id}/tags"),
     ("get", "/admin/logs"),
     ("post", "/admin/accounts/password-login"),
     ("post", "/admin/accounts/{account_id}/password-login"),
@@ -287,7 +286,7 @@ class AdminRouteStaticTests(unittest.TestCase):
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         # 浏览器导入页已合并到 /admin/accounts/import，因此少一处 must_change 跳转。
         self.assertEqual(
-            source.count('_slide_session(_redirect("/admin/password"), token)'), 38
+            source.count('_slide_session(_redirect("/admin/password"), token)'), 37
         )
 
     def test_sliding_never_replaces_clearing_or_error_responses(self) -> None:
@@ -416,7 +415,8 @@ class AdminRouteStaticTests(unittest.TestCase):
         self.assertIn('name="confirm" value="{{ confirm_value }}"', confirm)
         self.assertIn("删除后不可恢复", confirm)
         self.assertIn("筛选", listing)
-        toolbar = listing[listing.index('class="toolbar toolbar--accounts"'):]
+        toolbar_start = listing.index('class="toolbar toolbar--accounts"')
+        toolbar = listing[toolbar_start : listing.index("</form>", toolbar_start)]
         self.assertEqual(toolbar.count('type="submit" form="batch-'), 6)
         self.assertLess(toolbar.index("筛选"), toolbar.index("刷新全部"))
         self.assertIn('id="batch-refresh-all"', listing)
@@ -425,6 +425,7 @@ class AdminRouteStaticTests(unittest.TestCase):
         self.assertIn('id="batch-disable"', listing)
         self.assertIn('id="batch-export"', listing)
         self.assertIn('id="batch-export-all"', listing)
+        self.assertNotIn("button--small", toolbar)
 
     def test_runtime_settings_form_and_route_are_fixed(self) -> None:
         settings = (TEMPLATES / "admin_settings.html").read_text(encoding="utf-8")
@@ -601,10 +602,9 @@ class AdminImageStaticTests(unittest.TestCase):
             ("get", "/admin/images/{image_id}/thumbnail"),
             ("post", "/admin/images/zip"),
             ("post", "/admin/images/compress"),
-            ("post", "/admin/images/{image_id}/tags"),
-            },
+                    },
         )
-        self.assertEqual(len(EXPECTED_ROUTES), 49)
+        self.assertEqual(len(EXPECTED_ROUTES), 48)
         self.assertIn('IMAGES_PATH = "/admin/images"', self.source)
 
     def test_content_route_accepts_no_query_and_is_session_only(self) -> None:
@@ -720,6 +720,11 @@ class AdminImageStaticTests(unittest.TestCase):
         self.assertIn('action="/admin/images/{{ image.id }}/download"', self.listing)
         self.assertIn('/admin/images/{{ image.id }}/content', self.listing)
         self.assertIn("筛选", self.listing)
+        toolbar = self.listing[self.listing.index('class="toolbar toolbar--images"'):]
+        for label in ("批量删除", "打包下载选中", "压缩 PNG"):
+            self.assertIn(label, toolbar)
+        self.assertNotIn("标签", self.listing)
+        self.assertNotIn('name="tag"', self.listing)
 
     def test_listing_actions_are_state_gated(self) -> None:
         """仅 active 显示预览/下载；expired 只留删除；deleted 无操作、无 checkbox。"""
@@ -1085,11 +1090,9 @@ class AdminTemplateRenderTests(unittest.TestCase):
             has_next=False,
             state_value="",
             format_value="",
-            tag_value="",
             created_from="",
             created_to="",
             stats={},
-            all_tags=(),
             state_labels={
                 "active": "可用",
                 "expired": "已过期",
@@ -1177,11 +1180,9 @@ class AdminTemplateRenderTests(unittest.TestCase):
             has_next=False,
             state_value="",
             format_value="",
-            tag_value="",
             created_from="",
             created_to="",
             stats={},
-            all_tags=(),
             state_labels={
                 "active": "可用",
                 "expired": "已过期",

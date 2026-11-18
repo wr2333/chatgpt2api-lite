@@ -80,7 +80,6 @@ ADMIN_EXPECTED_ROUTES=(
     'get /admin/images/{image_id}/thumbnail'
     'post /admin/images/zip'
     'post /admin/images/compress'
-    'post /admin/images/{image_id}/tags'
     'get /admin/logs'
     'post /admin/accounts/password-login'
     'post /admin/accounts/{account_id}/password-login'

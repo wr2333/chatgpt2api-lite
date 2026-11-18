@@ -5,14 +5,11 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 
 __all__ = [
     "image_stats",
-    "list_image_tags",
     "update_image_content",
-    "update_image_tags",
 ]
 
 
@@ -29,29 +26,6 @@ def update_image_content(
         (size_bytes, sha256, image_id),
     )
     return cursor.rowcount == 1
-
-
-def update_image_tags(
-    conn: sqlite3.Connection, *, image_id: str, tags: tuple[str, ...]
-) -> bool:
-    payload = json.dumps(list(tags), ensure_ascii=False, separators=(",", ":"))
-    cursor = conn.execute(
-        "UPDATE images SET tags = ? WHERE id = ? AND deleted_at IS NULL",
-        (payload, image_id),
-    )
-    return cursor.rowcount == 1
-
-
-def list_image_tags(conn: sqlite3.Connection) -> tuple[str, ...]:
-    rows = conn.execute(
-        """
-        SELECT DISTINCT json_each.value AS tag
-        FROM images, json_each(images.tags)
-        WHERE images.tags IS NOT NULL
-        ORDER BY tag
-        """
-    ).fetchall()
-    return tuple(str(row[0]) for row in rows)
 
 
 def image_stats(conn: sqlite3.Connection, *, now: str) -> dict[str, int]:

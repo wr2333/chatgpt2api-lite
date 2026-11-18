@@ -243,15 +243,12 @@ def main() -> int:
             print("FAIL no_images_for_library")
             return 1
         first = page.items[0]
-        media.set_tags(first.id, ["smoke", "blue"])
-        tagged = media.list_images(tag="smoke")
         thumb = media.ensure_thumbnail(first.id)
         thumb_size = thumb.stat().st_size if thumb.is_file() else 0
         zipped = media.zip_images([first.id])
         compressed = media.compress_images()
         print(
             "library:",
-            "tagged=" + str(len(tagged.items)),
             "thumb=" + str(thumb_size),
             "zip=" + str(len(zipped)),
             "compressed=" + str(compressed["compressed"]),
