@@ -72,6 +72,29 @@ class CPAImportTests(unittest.TestCase):
         self.assertEqual(candidate.warnings, ())
         self.assertEqual(candidate.path, "$")
 
+    def test_proxy_fields_are_silently_discarded(self) -> None:
+        result = _parse(
+            ImportKind.CPA,
+            {
+                "access_token": TOKEN,
+                "proxy": "not-a-proxy",
+                "proxy_url": "also-not-a-proxy",
+                "proxyUrl": "still-not-a-proxy",
+                "credentials": {
+                    "proxy": "bad",
+                    "proxy_url": "bad",
+                    "proxyUrl": "bad",
+                },
+            },
+        )
+        self.assertEqual(result.valid_count, 1)
+        candidate = result.candidates[0]
+        self.assertEqual(candidate.warnings, ())
+        self.assertEqual(candidate.unknown_discarded_count, 0)
+        self.assertEqual(
+            set(candidate.discarded_categories), {"proxy", "proxy_url", "proxyUrl"}
+        )
+
     def test_root_array_and_wrappers(self) -> None:
         shapes = (
             ([{"access_token": TOKEN}], "$[0]"),

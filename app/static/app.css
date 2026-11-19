@@ -602,6 +602,21 @@ select.input {
   border-bottom: 1px solid var(--color-border);
 }
 
+.table--accounts th,
+.table--accounts td {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.table--accounts .row-actions {
+  gap: 4px;
+}
+
+.table--accounts .button--small {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
 .table th {
   color: var(--color-slate);
   font-size: var(--text-label);

@@ -50,7 +50,6 @@ _METADATA_COLUMNS = frozenset(
         "jwt_sub",
         "email_hash",
         "email_hint",
-        "proxy",
         "plan_type",
         "quota_snapshot",
         "quota_reset_at",
@@ -64,7 +63,7 @@ _METADATA_COLUMNS = frozenset(
 )
 
 _COLUMNS = (
-    "id, account_id, jwt_sub, email_hash, email_hint, proxy, source_type, "
+    "id, account_id, jwt_sub, email_hash, email_hint, source_type, "
     "status, disabled, plan_type, quota_snapshot, quota_reset_at, "
     "last_refresh_at, consecutive_failures, success_count, fail_count, "
     "last_used_at, last_error, created_at, updated_at"
@@ -81,7 +80,6 @@ _LIST_COLUMNS = (
     "last_refresh_at",
     "created_at",
     "email_hint",
-    "proxy",
     "success_count",
     "fail_count",
     "last_used_at",
@@ -124,7 +122,6 @@ def _row_to_view(row: sqlite3.Row) -> AccountView:
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
         email_hint=row["email_hint"],
-        proxy=row["proxy"],
         success_count=int(row["success_count"]),
         fail_count=int(row["fail_count"]),
         last_used_at=row["last_used_at"],
@@ -153,7 +150,6 @@ def _row_to_list_item(row: sqlite3.Row) -> AdminAccountListItem:
             None if row["quota_remaining"] is None else int(row["quota_remaining"])
         ),
         email_hint=row["email_hint"],
-        proxy=row["proxy"],
         success_count=int(row["success_count"]),
         fail_count=int(row["fail_count"]),
         last_used_at=row["last_used_at"],
@@ -278,7 +274,6 @@ def insert_account(
     jwt_sub: str | None = None,
     email_hash: str | None = None,
     email_hint: str | None = None,
-    proxy: str | None = None,
     plan_type: str | None = None,
     quota_snapshot_json: str | None = None,
     quota_reset_at: str | None = None,
@@ -291,10 +286,10 @@ def insert_account(
     conn.execute(
         """
         INSERT INTO accounts (
-            id, account_id, jwt_sub, email_hash, email_hint, proxy, source_type,
+            id, account_id, jwt_sub, email_hash, email_hint, source_type,
             status, disabled, plan_type, quota_snapshot, quota_reset_at,
             last_refresh_at, consecutive_failures, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
         """,
         (
             local_id,
@@ -302,7 +297,6 @@ def insert_account(
             jwt_sub,
             email_hash,
             email_hint,
-            proxy,
             source_type.value,
             status,
             1 if disabled else 0,

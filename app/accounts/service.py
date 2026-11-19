@@ -55,7 +55,6 @@ from app.accounts.models import (
     ensure_transition,
     mask_email,
     normalize_email,
-    normalize_proxy,
     require_local_id,
     require_secret_text,
     utc_now,
@@ -235,7 +234,6 @@ class AccountService:
                     jwt_sub=jwt_sub,
                     email_hash=email_hash,
                     email_hint=mask_email(candidate.email) if candidate.email else None,
-                    proxy=candidate.proxy,
                     plan_type=candidate.plan_type,
                     quota_snapshot_json=quota_json,
                     quota_reset_at=candidate.quota_reset_at,
@@ -335,7 +333,6 @@ class AccountService:
                         jwt_sub=identity.jwt_sub,
                         email_hash=identity.email_hash,
                         email_hint=mask_email(candidate.email) if candidate.email else None,
-                        proxy=candidate.proxy,
                         plan_type=candidate.plan_type,
                         quota_snapshot_json=quota_json,
                         quota_reset_at=candidate.quota_reset_at,
@@ -449,7 +446,6 @@ class AccountService:
         id_token: str | None = None,
         email: str | None = None,
         password: str | None = None,
-        proxy: str | None = None,
         actor: str = "admin",
         ip: str | None = None,
     ) -> AccountView:
@@ -463,8 +459,7 @@ class AccountService:
             "email": email,
             "password": password,
         }
-        clean_proxy = normalize_proxy(proxy)
-        if all(value is None for value in raw.values()) and proxy is None:
+        if all(value is None for value in raw.values()):
             raise ValidationError("至少需要提供一个凭据字段")
         updates: dict[str, str | None] = {}
         for name, value in raw.items():
@@ -491,8 +486,6 @@ class AccountService:
                         raise DuplicateAccount("email")
                     metadata["email_hash"] = new_hash
                     metadata["email_hint"] = mask_email(updates["email"])
-                if proxy is not None:
-                    metadata["proxy"] = clean_proxy
 
                 if "access_token" in updates:
                     assert updates["access_token"] is not None

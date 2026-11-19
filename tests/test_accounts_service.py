@@ -107,21 +107,17 @@ class AccountServiceTests(unittest.TestCase):
         for secret in (FAKE_ACCESS_TOKEN, FAKE_REFRESH_TOKEN, FAKE_EMAIL, FAKE_PASSWORD):
             self.assertNotIn(secret, view_text)
 
-    def test_batch_create_persists_email_hint_and_proxy(self) -> None:
+    def test_batch_create_persists_email_hint(self) -> None:
         views = self.service.create_accounts(
             [
                 candidate(
                     email="batch.user@example.test",
-                    proxy="socks5h://user:secret@proxy.example.test:1080",
                 )
             ]
         )
         self.assertEqual(len(views), 1)
         stored = repository.get_account(self.conn, views[0])
         self.assertEqual(stored.email_hint, "b***@example.test")
-        self.assertEqual(
-            stored.proxy, "socks5h://user:secret@proxy.example.test:1080"
-        )
 
     def test_backfill_email_hints_updates_only_missing_masked_email(self) -> None:
         view = self.create(email="history.user@example.test")
@@ -732,7 +728,6 @@ class AdminAccountListTests(unittest.TestCase):
         "has_quota_snapshot",
         "quota_remaining",
         "email_hint",
-        "proxy",
         "success_count",
         "fail_count",
         "last_used_at",

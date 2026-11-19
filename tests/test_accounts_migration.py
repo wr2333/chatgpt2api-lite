@@ -66,10 +66,10 @@ class AccountsMigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
 
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
-        self.assertEqual(state.current_version, 11)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+        self.assertEqual(state.current_version, 12)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -85,6 +85,7 @@ class AccountsMigrationTests(unittest.TestCase):
                 (9, "call_logs"),
                 (10, "image_tasks"),
                 (11, "remote_sources"),
+                (12, "remove_account_proxy"),
             ],
         )
         self.assertLessEqual(
@@ -103,6 +104,36 @@ class AccountsMigrationTests(unittest.TestCase):
                 "images",
             },
         )
+
+    def test_proxy_column_is_removed_by_upgrade_migration(self) -> None:
+        migration_dir = self.root / "upgrade_migrations"
+        migration_dir.mkdir()
+        for version in range(1, 12):
+            name = next(migrate.MIGRATIONS_DIR.glob(f"{version:04d}_*.sql"))
+            shutil.copyfile(name, migration_dir / name.name)
+
+        with db.open_db(self.db_path) as conn:
+            applied = migrate.run_migrations(conn, migration_dir)
+            self.assertEqual(applied, tuple(range(1, 12)))
+            account_id = insert_account_row(
+                conn, id="a" * 32, status="active", email_hint="upgrade@example.test"
+            )
+            conn.execute(
+                "UPDATE accounts SET proxy = ?, email_hint = ? WHERE id = ?",
+                ("socks5h://old.example.test:1080", "upgrade@example.test", account_id),
+            )
+            self.assertIn("proxy", _columns(conn, "accounts"))
+
+            migration_12 = migrate.MIGRATIONS_DIR / "0012_remove_account_proxy.sql"
+            shutil.copyfile(migration_12, migration_dir / migration_12.name)
+            self.assertEqual(migrate.run_migrations(conn, migration_dir), (12,))
+
+            self.assertNotIn("proxy", _columns(conn, "accounts"))
+            row = conn.execute(
+                "SELECT id, email_hint, status FROM accounts WHERE id = ?", (account_id,)
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(tuple(row), (account_id, "upgrade@example.test", "active"))
 
     def test_phase0_only_migration_dir_has_no_business_tables(self) -> None:
         phase0_dir = self.root / "phase0_migrations"
@@ -139,7 +170,6 @@ class AccountsMigrationTests(unittest.TestCase):
                     "created_at",
                     "updated_at",
                     "email_hint",
-                    "proxy",
                     "success_count",
                     "fail_count",
                     "last_used_at",

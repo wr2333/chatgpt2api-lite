@@ -194,14 +194,6 @@ class UpstreamAccounts:
                 break
         return result
 
-    def proxy_for(self, account_id: str) -> str | None:
-        """账号级代理；缺失/为空时回退到全局 ``UPSTREAM_PROXY``。"""
-        row = self._conn.execute(
-            "SELECT proxy FROM accounts WHERE id = ?", (account_id,)
-        ).fetchone()
-        value = str(row[0] or "").strip() if row is not None else ""
-        return value or self._proxy
-
     def plan_type_of(self, account_id: str) -> str:
         row = self._conn.execute(
             "SELECT plan_type FROM accounts WHERE id = ?", (account_id,)
@@ -248,7 +240,7 @@ class UpstreamAccounts:
                 "Accept": "application/json",
                 "User-Agent": OAUTH_USER_AGENT,
             },
-            proxy=self.proxy_for(account_id),
+            proxy=self._proxy,
             impersonate=self._impersonate,
             verify=self._verify_tls,
         )
@@ -429,10 +421,9 @@ class UpstreamAccounts:
 
     # ---------------------------------------------------------------- 客户端
     def client(self, access_token: str, *, account_id: str | None = None) -> ChatGPTClient:
-        proxy = self.proxy_for(account_id) if account_id else self._proxy
         return ChatGPTClient(
             access_token,
-            proxy=proxy,
+            proxy=self._proxy,
             impersonate=self._impersonate,
             client_version=self._client_version,
             client_build_number=self._client_build_number,

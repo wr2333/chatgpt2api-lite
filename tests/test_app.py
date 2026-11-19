@@ -199,7 +199,7 @@ class AppSkeletonTests(unittest.TestCase):
             self.assertEqual(len(key_path.read_bytes()), 32)
         self.assertTrue(paths.db_path.is_file())
         self.assertIsNotNone(self.app.state.bootstrap)
-        self.assertEqual(self.app.state.bootstrap.current_version, 11)
+        self.assertEqual(self.app.state.bootstrap.current_version, 12)
 
     def test_bootstrap_is_idempotent_across_restarts(self) -> None:
         with TestClient(self.app):

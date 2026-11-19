@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import re
-from urllib.parse import urlsplit
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -55,7 +54,6 @@ __all__ = [
     "mask_local_id",
     "mask_email",
     "normalize_email",
-    "normalize_proxy",
     "optional_secret_text",
     "require_local_id",
     "require_secret_text",
@@ -251,28 +249,8 @@ def mask_local_id(value: object) -> str:
     )
 
 
-_PROXY_SCHEMES = frozenset({"http", "https", "socks4", "socks5", "socks5h"})
 _ERROR_CODE_RE = re.compile(r"\A[a-z0-9_]{1,64}\Z")
-_EMAIL_HINT_RE = re.compile(
-    r"\A[^@\s]{1,64}\*\*\*@[^@\s]{1,190}\Z"
-)
-
-
-def normalize_proxy(value: object) -> str | None:
-    """校验每账号代理 URL（http/https/socks4/socks5/socks5h）；空值返回 None。"""
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValidationError("proxy 必须是字符串或 None")
-    text = value.strip()
-    if not text:
-        return None
-    if len(text.encode("utf-8")) > 512 or any(ch.isspace() for ch in text):
-        raise ValidationError("proxy 非法（长度或空白字符）")
-    parts = urlsplit(text)
-    if parts.scheme.lower() not in _PROXY_SCHEMES or not parts.hostname:
-        raise ValidationError("proxy 必须是 http/https/socks 代理 URL")
-    return text
+_EMAIL_HINT_RE = re.compile(r"\A[^@\s]{1,64}\*\*\*@[^@\s]{1,190}\Z")
 
 
 def mask_email(value: object) -> str:
@@ -407,7 +385,6 @@ class AccountCandidate:
     plan_type: str | None = None
     quota_snapshot: Mapping[str, Any] | None = None
     quota_reset_at: str | None = None
-    proxy: str | None = None
     disabled: bool = False
 
     def __post_init__(self) -> None:
@@ -437,7 +414,6 @@ class AccountCandidate:
             "quota_reset_at",
             validate_utc_timestamp(self.quota_reset_at, "quota_reset_at"),
         )
-        object.__setattr__(self, "proxy", normalize_proxy(self.proxy))
         if type(self.disabled) is not bool:
             raise ValidationError("disabled 必须是布尔值")
 
@@ -461,7 +437,6 @@ class AccountView:
     created_at: str
     updated_at: str
     email_hint: str | None = None
-    proxy: str | None = None
     success_count: int = 0
     fail_count: int = 0
     last_used_at: str | None = None
@@ -491,7 +466,6 @@ class AdminAccountListItem:
     # 从 quota_snapshot 派生的剩余额度（-1 = 未知；None = 无快照）。
     quota_remaining: int | None = None
     email_hint: str | None = None
-    proxy: str | None = None
     success_count: int = 0
     fail_count: int = 0
     last_used_at: str | None = None
@@ -509,7 +483,6 @@ class AdminAccountListItem:
             raise ValidationError("quota_remaining 必须是非负整数、-1 或 None")
         if self.email_hint is not None:
             _validate_email_hint(self.email_hint)
-        object.__setattr__(self, "proxy", normalize_proxy(self.proxy))
         for name in ("success_count", "fail_count"):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
@@ -530,20 +503,6 @@ class AdminAccountListItem:
     @property
     def masked_id(self) -> str:
         return mask_local_id(self.id)
-
-    @property
-    def proxy_display(self) -> str:
-        """代理展示值：去掉 URL 内的用户名/密码，只保留 scheme://host:port。"""
-        if not self.proxy:
-            return ""
-        parts = urlsplit(self.proxy)
-        host = parts.hostname or ""
-        if not host:
-            return ""
-        if ":" in host and not host.startswith("["):
-            host = f"[{host}]"
-        port = f":{parts.port}" if parts.port is not None else ""
-        return f"{parts.scheme}://{host}{port}"
 
     def __repr__(self) -> str:  # 只保留掩码与状态，避免完整 ID 进入日志/调试输出
         return (

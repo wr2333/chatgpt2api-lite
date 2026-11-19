@@ -30,7 +30,7 @@ sudo apt install -y screen
 - `host`：监听地址，默认 `127.0.0.1`；仅在明确需要时修改。
 - `port`：监听端口，默认 `8080`。
 - `data_dir`：数据目录，默认 `data`，相对于 `config.json` 所在目录。
-- `upstream_proxy`：可选的上游 HTTP/SOCKS 代理地址；不需要代理时留空。
+- `upstream_proxy`：可选的全局上游 HTTP/SOCKS 代理地址；账号级代理已移除，导入账号中的 `proxy` 字段会被丢弃；不需要代理时留空。
 - `log_level`：日志级别，默认 `info`。
 
 首次启动的管理员用户名和密码均为 `admin`。首次登录后立即修改密码。请不要将部署配置、密钥或数据备份提交到仓库。
