@@ -10,6 +10,11 @@ from pathlib import Path
 from typing import Sequence
 
 from app.config import ConfigError, parse_public_base_url
+from app.logging import (
+    DEFAULT_LOG_FILE_MAX_BYTES,
+    LOG_FILE_MAX_LIMIT_BYTES,
+    LOG_FILE_MIN_LIMIT_BYTES,
+)
 
 
 class StandaloneConfigError(ValueError):
@@ -24,6 +29,7 @@ class StandaloneConfig:
     data_dir: Path
     upstream_proxy: str
     log_level: str
+    log_file_max_bytes: int
 
 
 def executable_dir() -> Path:
@@ -59,12 +65,19 @@ def load_config(
         data = raw.get("data_dir", "data")
         proxy = raw.get("upstream_proxy", "")
         level = raw.get("log_level", "info")
+        max_bytes = raw.get("log_file_max_bytes", DEFAULT_LOG_FILE_MAX_BYTES)
         if not isinstance(data, str) or not data.strip():
             raise StandaloneConfigError("Invalid data_dir")
         if not isinstance(proxy, str) or not isinstance(level, str):
             raise StandaloneConfigError("Invalid standalone configuration")
         if level.strip().lower() not in {"critical", "error", "warning", "info", "debug", "trace"}:
             raise StandaloneConfigError("Invalid log_level")
+        if (
+            isinstance(max_bytes, bool)
+            or not isinstance(max_bytes, int)
+            or not LOG_FILE_MIN_LIMIT_BYTES <= max_bytes <= LOG_FILE_MAX_LIMIT_BYTES
+        ):
+            raise StandaloneConfigError("Invalid log_file_max_bytes")
         data_path = Path(data.strip())
         if not data_path.is_absolute():
             data_path = config_path.parent / data_path
@@ -75,6 +88,7 @@ def load_config(
             data_path.resolve(),
             proxy.strip(),
             level.strip().lower(),
+            max_bytes,
         )
     except ConfigError:
         raise StandaloneConfigError("Invalid public_base_url (HTTPS required)") from None
@@ -84,6 +98,9 @@ def apply_environment(config: StandaloneConfig, environ: dict[str, str] | None =
     env = os.environ if environ is None else environ
     env.setdefault("APP_DATA_DIR", str(config.data_dir))
     env.setdefault("PUBLIC_BASE_URL", config.public_base_url)
+    env.setdefault("LOG_LEVEL", config.log_level)
+    env.setdefault("LOG_FILE", str(config.data_dir / "app.log"))
+    env.setdefault("LOG_FILE_MAX_BYTES", str(config.log_file_max_bytes))
     if config.upstream_proxy:
         env.setdefault("UPSTREAM_PROXY", config.upstream_proxy)
 

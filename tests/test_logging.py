@@ -2,11 +2,17 @@ from __future__ import annotations
 
 import io
 import logging
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from app.logging import (
     MASK,
     RedactingFormatter,
+    TRACE,
+    configure_logging,
     redact_text,
     redaction_processor,
 )
@@ -172,6 +178,91 @@ class FormatterTests(unittest.TestCase):
             logger.exception("failed")
 
         output = stream.getvalue()
+        self.assertNotIn(FAKE_PASSWORD, output)
+        self.assertNotIn(FAKE_ACCESS, output)
+        self.assertIn(MASK, output)
+
+
+class ConfigureLoggingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        root = logging.getLogger()
+        original_handlers = list(root.handlers)
+        original_level = root.level
+
+        def restore() -> None:
+            for handler in list(root.handlers):
+                root.removeHandler(handler)
+                handler.close()
+            for handler in original_handlers:
+                root.addHandler(handler)
+            root.setLevel(original_level)
+
+        self.addCleanup(restore)
+
+    def test_trace_level_is_case_insensitive_and_maps_to_five(self) -> None:
+        configure_logging(
+            level="TRACE",
+            log_file=self.root / "trace.log",
+            max_bytes=1_048_576,
+            backup_count=2,
+        )
+        self.assertEqual(TRACE, 5)
+        self.assertEqual(logging.getLevelName(TRACE), "TRACE")
+        self.assertEqual(logging.getLogger().level, TRACE)
+        self.assertEqual(logging.getLogger("app").level, TRACE)
+
+    def test_reads_standalone_logging_environment(self) -> None:
+        log_path = self.root / "nested" / "app.log"
+        env = {
+            "LOG_LEVEL": "DEBUG",
+            "LOG_FILE": str(log_path),
+            "LOG_FILE_MAX_BYTES": "2097152",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            configure_logging()
+        self.assertEqual(logging.getLogger().level, logging.DEBUG)
+        handler = logging.getLogger().handlers[0]
+        self.assertIsInstance(handler, logging.handlers.RotatingFileHandler)
+        self.assertEqual(handler.maxBytes, 2_097_152)
+        self.assertTrue(log_path.parent.is_dir())
+        self.assertTrue(log_path.exists())
+
+    def test_without_log_file_uses_stderr_and_creates_no_file(self) -> None:
+        with mock.patch.dict(os.environ, {"LOG_FILE": ""}, clear=False):
+            configure_logging(level="info")
+        root = logging.getLogger()
+        self.assertEqual(len(root.handlers), 1)
+        self.assertNotIsInstance(root.handlers[0], logging.FileHandler)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_file_logging_rotates_and_respects_max_bytes(self) -> None:
+        log_path = self.root / "rotating.log"
+        configure_logging(
+            level="debug",
+            log_file=log_path,
+            max_bytes=1024,
+            backup_count=2,
+        )
+        logger = logging.getLogger("app.test.rotation")
+        for index in range(200):
+            logger.info("rotation entry %03d %s", index, "x" * 40)
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+        self.assertTrue(Path(f"{log_path}.1").exists())
+        self.assertLessEqual(log_path.stat().st_size, 1024)
+
+    def test_file_logging_redacts_sensitive_values(self) -> None:
+        log_path = self.root / "redacted.log"
+        configure_logging(level="info", log_file=log_path, backup_count=2)
+        logger = logging.getLogger("app.test.file_redaction")
+        logger.info("login with password=%s", FAKE_PASSWORD)
+        logger.info("Authorization: Bearer %s", FAKE_ACCESS)
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+        output = log_path.read_text(encoding="utf-8")
         self.assertNotIn(FAKE_PASSWORD, output)
         self.assertNotIn(FAKE_ACCESS, output)
         self.assertIn(MASK, output)

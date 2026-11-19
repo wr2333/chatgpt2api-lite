@@ -33,7 +33,8 @@ sudo apt install -y screen
 - `port`：监听端口，默认 `8080`。
 - `data_dir`：数据目录，默认 `data`，相对于 `config.json` 所在目录。
 - `upstream_proxy`：可选的全局上游 HTTP/SOCKS 代理地址；账号级代理已移除，导入账号中的 `proxy` 字段会被丢弃；不需要代理时留空。
-- `log_level`：日志级别，默认 `info`。
+- `log_level`：日志级别，默认 `info`；可选 `critical`/`error`/`warning`/`info`/`debug`/`trace`（大小写不敏感），其中 `trace` 最详细。
+- `log_file_max_bytes`：`data/app.log` 单个文件的大小上限（字节），默认 `10485760`（10 MiB），允许范围 1 MiB..1 GiB。应用按大小轮转，固定保留 5 个备份（`.1`..`.5`），日志总占用约为上限的 6 倍。
 
 后台账号巡检默认每 30 分钟一次；如需调整，在启动前设置环境变量 `REFRESH_ACCOUNT_INTERVAL_MINUTES`（0 关闭，范围 0..1440）。该项不是 `config.json` 字段。
 
@@ -45,8 +46,11 @@ sudo apt install -y screen
 
 ```sh
 cd /opt/chatgpt2api-lite
-screen -dmS chatgpt2api sh -c 'cd /opt/chatgpt2api-lite && ./chatgpt2api-lite >> data/app.log 2>&1'
+mkdir -p data
+screen -dmS chatgpt2api sh -c 'cd /opt/chatgpt2api-lite && ./chatgpt2api-lite 2> data/startup.log'
 ```
+
+应用日志由程序自己写入 `data/app.log`，按 `log_file_max_bytes` 轮转并保留 5 个备份；不再用 shell 的 `>>` 无限追加到 `app.log`。`data/startup.log` 每次启动覆盖，只保留本次启动前的 stderr 错误（例如配置无效导致无法启动）；正常运行时查看 `app.log` 即可。
 
 查看运行会话：
 
@@ -58,6 +62,7 @@ screen -r chatgpt2api
 
 ```sh
 tail -f /opt/chatgpt2api-lite/data/app.log
+cat /opt/chatgpt2api-lite/data/startup.log
 ```
 
 停止程序：
@@ -76,6 +81,8 @@ screen -S chatgpt2api -X quit
 
 ```text
 data/
+├── app.log
+├── startup.log
 ├── db/
 ├── media/
 ├── config/
@@ -121,7 +128,7 @@ rm -rf /opt/chatgpt2api-lite
 ## 故障排查
 
 - 无法启动：检查二进制是否为 Linux amd64、是否具有执行权限，以及 `config.json` 是否有效。
-- 无法访问管理页面：检查 screen 会话和 `data/app.log`，确认代理目标端口、`public_base_url` 与 HTTPS 配置一致。
+- 无法启动或无法访问管理页面：检查 screen 会话、`data/startup.log`（本次启动前的 stderr 错误）和 `data/app.log`，确认代理目标端口、`public_base_url` 与 HTTPS 配置一致。
 - 上游请求失败：检查服务器出站网络；需要时检查 `upstream_proxy` 配置及代理可达性。
 - 更新后异常：停止程序，恢复先前备份的二进制；`config.json` 可复用，`data/` 必须是全新空目录。
 - 遇到数据问题：停止程序后从仓库外备份取回需要的数据文件；不要直接把旧 `data/` 放回给本版使用，旧 schema 不兼容。

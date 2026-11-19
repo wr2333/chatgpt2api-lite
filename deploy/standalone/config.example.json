@@ -4,5 +4,6 @@
   "port": 8080,
   "data_dir": "data",
   "upstream_proxy": "",
-  "log_level": "info"
+  "log_level": "info",
+  "log_file_max_bytes": 10485760
 }

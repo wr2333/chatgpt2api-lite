@@ -12,20 +12,46 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Any, Mapping, MutableMapping
 
 __all__ = [
+    "DEFAULT_LOG_FILE_MAX_BYTES",
+    "LOG_BACKUP_COUNT",
+    "LOG_FILE_MAX_LIMIT_BYTES",
+    "LOG_FILE_MIN_LIMIT_BYTES",
     "MASK",
     "SENSITIVE_KEYS",
+    "TRACE",
     "RedactingFormatter",
     "configure_logging",
     "get_logger",
     "redact_text",
     "redaction_processor",
+    "resolve_level",
 ]
 
 MASK = "***"
+
+TRACE = 5
+logging.addLevelName(TRACE, "TRACE")
+
+DEFAULT_LOG_FILE_MAX_BYTES = 10_485_760
+LOG_FILE_MIN_LIMIT_BYTES = 1_048_576
+LOG_FILE_MAX_LIMIT_BYTES = 1_073_741_824
+LOG_BACKUP_COUNT = 5
+
+_LOG_LEVELS: dict[str, int] = {
+    "critical": logging.CRITICAL,
+    "error": logging.ERROR,
+    "warning": logging.WARNING,
+    "info": logging.INFO,
+    "debug": logging.DEBUG,
+    "trace": TRACE,
+}
 
 # 只列明确的敏感键，避免误伤普通字段（如 max_tokens）。
 SENSITIVE_KEYS: tuple[str, ...] = (
@@ -134,25 +160,82 @@ class RedactingFormatter(logging.Formatter):
         return redact_text(super().format(record))
 
 
-def configure_logging(level: int | str = logging.INFO) -> logging.Logger:
-    """配置根 logger（幂等）；输出到 stderr，格式为 ``时间 级别 logger 消息``。"""
-    root = logging.getLogger()
-    if not any(isinstance(h.formatter, RedactingFormatter) for h in root.handlers):
-        handler = logging.StreamHandler()
-        handler.setFormatter(
-            RedactingFormatter("%(asctime)s %(levelname)s %(name)s %(message)s")
-        )
-        root.handlers = [handler]
+def resolve_level(level: int | str) -> int:
+    """把级别名（大小写不敏感）解析为数值；``trace`` 映射为 5。
+
+    无法识别的值回落 INFO，避免配置错误导致进程无法记录任何日志。
+    """
+    if isinstance(level, bool):
+        return logging.INFO
+    if isinstance(level, int):
+        return level
+    if isinstance(level, str):
+        return _LOG_LEVELS.get(level.strip().lower(), logging.INFO)
+    return logging.INFO
+
+
+def _env_max_bytes() -> int:
+    raw = os.environ.get("LOG_FILE_MAX_BYTES")
+    if raw is None or raw.strip() == "":
+        return DEFAULT_LOG_FILE_MAX_BYTES
     try:
-        root.setLevel(level)
-    except (ValueError, TypeError):
-        root.setLevel(logging.INFO)
+        value = int(raw.strip())
+    except ValueError:
+        return DEFAULT_LOG_FILE_MAX_BYTES
+    if not LOG_FILE_MIN_LIMIT_BYTES <= value <= LOG_FILE_MAX_LIMIT_BYTES:
+        return DEFAULT_LOG_FILE_MAX_BYTES
+    return value
+
+
+def configure_logging(
+    level: int | str | None = None,
+    log_file: str | Path | None = None,
+    max_bytes: int | None = None,
+    backup_count: int = LOG_BACKUP_COUNT,
+) -> logging.Logger:
+    """配置根 logger（幂等）。
+
+    * 级别来自 ``LOG_LEVEL``（缺省 info），支持 6 个级别名与数值；
+    * ``LOG_FILE`` 非空时写入该文件（UTF-8、按大小轮转、保留 ``backup_count``
+      个备份），并自动创建父目录；否则保持 stderr 行为，避免测试/普通 uvicorn
+      在仓库中写入日志文件；
+    * ``LOG_FILE_MAX_BYTES`` 缺省 :data:`DEFAULT_LOG_FILE_MAX_BYTES`。
+    """
+    if level is None:
+        level = os.environ.get("LOG_LEVEL", "info")
+    profile = resolve_level(level)
+
+    if log_file is None:
+        log_file = os.environ.get("LOG_FILE", "").strip() or None
+    if max_bytes is None:
+        max_bytes = _env_max_bytes()
+
+    formatter = RedactingFormatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    if log_file is None:
+        handler: logging.Handler = logging.StreamHandler()
+    else:
+        path = Path(log_file)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            path,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+        )
+    handler.setFormatter(formatter)
+
+    root = logging.getLogger()
+    for existing in list(root.handlers):
+        root.removeHandler(existing)
+        existing.close()
+    root.addHandler(handler)
+    root.setLevel(profile)
     # uvicorn 的默认 handler 也要覆盖，避免绕过脱敏
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "app"):
         logger = logging.getLogger(name)
         logger.handlers = []
         logger.propagate = True
-        logger.setLevel(level if isinstance(level, int) else logging.INFO)
+        logger.setLevel(profile)
     return logging.getLogger("app")
 
 

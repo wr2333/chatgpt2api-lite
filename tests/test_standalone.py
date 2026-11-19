@@ -31,6 +31,7 @@ class StandaloneConfigTests(unittest.TestCase):
         config = load_config(self.path, {})
         self.assertEqual(config.data_dir, self.root / "data")
         self.assertEqual((config.host, config.port, config.log_level), ("127.0.0.1", 8080, "info"))
+        self.assertEqual(config.log_file_max_bytes, 10_485_760)
 
     def test_environment_setdefault_and_empty_proxy(self) -> None:
         self.write_config(upstream_proxy="")
@@ -46,6 +47,37 @@ class StandaloneConfigTests(unittest.TestCase):
         env: dict[str, str] = {}
         apply_environment(load_config(self.path, {}), env)
         self.assertEqual(env["UPSTREAM_PROXY"], "https://proxy.test")
+
+    def test_apply_environment_injects_logging_settings(self) -> None:
+        self.write_config(log_level="DEBUG", log_file_max_bytes=2_097_152)
+        env: dict[str, str] = {}
+        apply_environment(load_config(self.path, {}), env)
+        self.assertEqual(env["LOG_LEVEL"], "debug")
+        self.assertEqual(env["LOG_FILE"], str(self.root / "data" / "app.log"))
+        self.assertEqual(env["LOG_FILE_MAX_BYTES"], "2097152")
+
+    def test_log_file_max_bytes_bounds(self) -> None:
+        for value in (1_048_576, 1_073_741_824):
+            with self.subTest(value=value):
+                self.write_config(log_file_max_bytes=value)
+                self.assertEqual(load_config(self.path, {}).log_file_max_bytes, value)
+
+    def test_invalid_log_file_max_bytes(self) -> None:
+        for value in (
+            0,
+            1_048_575,
+            1_073_741_825,
+            -1,
+            True,
+            False,
+            "10485760",
+            10.5,
+            None,
+        ):
+            with self.subTest(value=value):
+                self.write_config(log_file_max_bytes=value)
+                with self.assertRaises(StandaloneConfigError):
+                    load_config(self.path, {})
 
     def test_invalid_urls_and_empty_url(self) -> None:
         for url in ("http://example.test", ""):
