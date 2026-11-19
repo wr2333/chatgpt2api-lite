@@ -55,6 +55,7 @@ from app.accounts.models import (
     ensure_transition,
     mask_email,
     normalize_email,
+    normalize_totp_secret,
     require_local_id,
     require_secret_text,
     utc_now,
@@ -446,6 +447,7 @@ class AccountService:
         id_token: str | None = None,
         email: str | None = None,
         password: str | None = None,
+        totp_secret: str | None = None,
         actor: str = "admin",
         ip: str | None = None,
     ) -> AccountView:
@@ -458,6 +460,7 @@ class AccountService:
             "id_token": id_token,
             "email": email,
             "password": password,
+            "totp_secret": totp_secret,
         }
         if all(value is None for value in raw.values()):
             raise ValidationError("至少需要提供一个凭据字段")
@@ -467,8 +470,15 @@ class AccountService:
                 continue
             if name == "email":
                 updates[name] = normalize_email(value)
+            elif name == "totp_secret":
+                # 空值等同未提供：不修改、不写入、不覆盖旧 secret。
+                normalized = normalize_totp_secret(value)
+                if normalized is not None:
+                    updates[name] = normalized
             else:
                 updates[name] = require_secret_text(value, name)
+        if not updates:
+            raise ValidationError("至少需要提供一个凭据字段")
 
         now = utc_now()
         try:

@@ -16,6 +16,7 @@ from app.imports import (
     ParseMode,
 )
 from app.imports.adapters import parse_import
+from app.imports.models import WARNING_TOTP_SECRET_INVALID
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "app" / "imports"
 FORBIDDEN_IMPORT = re.compile(
@@ -71,6 +72,64 @@ class CPAImportTests(unittest.TestCase):
         self.assertTrue(candidate.candidate.disabled)
         self.assertEqual(candidate.warnings, ())
         self.assertEqual(candidate.path, "$")
+
+    def test_totp_secret_aliases_are_normalized(self) -> None:
+        cases = (
+            ("totp_secret", "jbswy3dp ehpk3pxp"),
+            ("totpSecret", "JBSW-Y3DP-EHPK-3PXP"),
+            ("2fa", "jbswy3dpehpk3pxp"),
+            ("mfa_secret", "JBSWY3DPEHPK3PXP"),
+            ("mfaSecret", "JBSWY3DPEHPK3PXP"),
+        )
+        for key, value in cases:
+            with self.subTest(key=key):
+                result = _parse(ImportKind.CPA, {"access_token": TOKEN, key: value})
+                self.assertEqual(result.valid_count, 1)
+                candidate = result.candidates[0]
+                self.assertEqual(candidate.candidate.totp_secret, "JBSWY3DPEHPK3PXP")
+                self.assertEqual(candidate.warnings, ())
+                self.assertEqual(candidate.discarded_field_count, 0)
+                self.assertEqual(candidate.unknown_discarded_count, 0)
+                self.assertNotIn("JBSWY3DP", repr(candidate.candidate))
+
+        nested = _parse(
+            ImportKind.CPA,
+            {
+                "access_token": TOKEN,
+                "credentials": {"totp_secret": "JBSWY3DPEHPK3PXP"},
+            },
+        )
+        self.assertEqual(nested.valid_count, 1)
+        self.assertEqual(
+            nested.candidates[0].candidate.totp_secret, "JBSWY3DPEHPK3PXP"
+        )
+        self.assertEqual(nested.candidates[0].discarded_field_count, 0)
+
+        uri = _parse(
+            ImportKind.CPA,
+            {
+                "access_token": TOKEN,
+                "totp_secret": (
+                    "otpauth://totp/Example:user@example.test"
+                    "?secret=JBSWY3DPEHPK3PXP&issuer=Example"
+                ),
+            },
+        )
+        self.assertEqual(uri.valid_count, 1)
+        self.assertEqual(uri.candidates[0].candidate.totp_secret, "JBSWY3DPEHPK3PXP")
+
+    def test_invalid_totp_secret_only_warns(self) -> None:
+        for value in ("not base32!", "JBSWY3DP1HPK3PXP", "SHORT", 12345, ["x"]):
+            with self.subTest(value=value):
+                result = _parse(
+                    ImportKind.CPA, {"access_token": TOKEN, "totp_secret": value}
+                )
+                self.assertEqual(result.valid_count, 1)
+                candidate = result.candidates[0]
+                self.assertIsNone(candidate.candidate.totp_secret)
+                self.assertEqual(candidate.warnings, (WARNING_TOTP_SECRET_INVALID,))
+                self.assertEqual(candidate.discarded_field_count, 0)
+                self.assertEqual(candidate.unknown_discarded_count, 0)
 
     def test_proxy_fields_are_silently_discarded(self) -> None:
         result = _parse(
@@ -542,7 +601,6 @@ class DiscardAndAllKindsTests(unittest.TestCase):
                 "last_refresh": "SENSITIVE-REFRESH",
                 "high_quota": "SENSITIVE-HIGH",
                 "type": "SENSITIVE-TYPE",
-                "2fa": "SENSITIVE-2FA",
                 "email_client_id": "SENSITIVE-CLIENT",
                 "email_refresh_token": "SENSITIVE-EMAIL-REFRESH",
             },
@@ -551,7 +609,6 @@ class DiscardAndAllKindsTests(unittest.TestCase):
         self.assertEqual(
             candidate.discarded_categories,
             (
-                "2fa",
                 "email_client_id",
                 "email_refresh_token",
                 "expired",
@@ -560,7 +617,7 @@ class DiscardAndAllKindsTests(unittest.TestCase):
                 "type",
             ),
         )
-        self.assertEqual(candidate.discarded_field_count, 7)
+        self.assertEqual(candidate.discarded_field_count, 6)
         self.assertNotIn("SENSITIVE", repr(result))
         self.assertNotIn("SENSITIVE", repr(candidate.candidate))
 

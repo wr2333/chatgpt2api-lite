@@ -24,6 +24,7 @@ from app.accounts.models import (
     can_transition,
     canonical_quota_snapshot,
     normalize_email,
+    normalize_totp_secret,
     utc_now,
 )
 from app.accounts.service import AccountService, FieldCipherLike
@@ -50,5 +51,6 @@ __all__ = [
     "can_transition",
     "canonical_quota_snapshot",
     "normalize_email",
+    "normalize_totp_secret",
     "utc_now",
 ]

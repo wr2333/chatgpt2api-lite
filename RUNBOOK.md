@@ -2,6 +2,8 @@
 
 本指南面向 Debian 12 amd64，使用 GitHub Actions 构建的 Linux 单文件程序，并以 `screen` 运行。**不使用 Docker。**部署及 HTTPS 示例尚未在真实 Debian 服务器或公网环境实测。
 
+> **当前为 demo 目标 schema，不兼容旧数据。** 必须使用全新的 `data/` 目录；旧 `data/`（包括曾经应用过 0012 的库）不要直接升级。先备份，再清空/重建 `data/`。
+
 ## 前提与下载
 
 在 GitHub 仓库打开 **Actions → Build standalone**，选择成功的运行记录并下载 `chatgpt2api-lite-linux-amd64` artifact。解压下载的 zip；其中包含 tar.gz，再解压 tar.gz，得到 `chatgpt2api-lite` 和 `config.json`。构建目标为 Linux amd64；Debian 服务器应为 Debian 12 amd64。
@@ -32,6 +34,8 @@ sudo apt install -y screen
 - `data_dir`：数据目录，默认 `data`，相对于 `config.json` 所在目录。
 - `upstream_proxy`：可选的全局上游 HTTP/SOCKS 代理地址；账号级代理已移除，导入账号中的 `proxy` 字段会被丢弃；不需要代理时留空。
 - `log_level`：日志级别，默认 `info`。
+
+后台账号巡检默认每 30 分钟一次；如需调整，在启动前设置环境变量 `REFRESH_ACCOUNT_INTERVAL_MINUTES`（0 关闭，范围 0..1440）。该项不是 `config.json` 字段。
 
 首次启动的管理员用户名和密码均为 `admin`。首次登录后立即修改密码。请不要将部署配置、密钥或数据备份提交到仓库。
 
@@ -79,7 +83,7 @@ data/
 └── backup/
 ```
 
-更新时先停止 screen 会话，备份后只替换 `chatgpt2api-lite` 二进制；保留现有 `config.json` 和整个 `data/` 目录。再按启动步骤重新运行。不要为更新删除或覆盖配置和数据。
+本次为 demo 目标 schema（迁移链 0001–0011），**必须使用全新的 `data/` 目录**。旧 `data/`（包括曾经应用过 0012 的库）不兼容，不要直接升级；先停机备份，再清空/重建 `data/`，只复用 `config.json`。
 
 备份应在停机后进行，将 `data/` 与 `config.json` 一并打包，并把备份保存在仓库和部署目录之外的安全位置：
 
@@ -89,7 +93,15 @@ screen -S chatgpt2api -X quit
 tar -czf /safe/external/path/chatgpt2api-backup.tar.gz data config.json
 ```
 
-`data/secrets` 含敏感密钥，备份应限制访问并妥善保护；不得将其提交到代码仓库或保存到仓库内。确认备份可用后再恢复服务。
+`data/secrets` 含敏感密钥，备份应限制访问并妥善保护；不得将其提交到代码仓库或保存到仓库内。确认备份可用后，将旧数据目录移走并创建空目录（若设置了其他 `data_dir`，以实际路径为准）：
+
+```sh
+cd /opt/chatgpt2api-lite
+mv data data.old-20261119
+mkdir -p data
+```
+
+随后替换 `chatgpt2api-lite` 二进制并按启动步骤运行。旧目录保留用于回滚或取证，不要把它直接放回 `data/` 给本版使用。
 
 ## 卸载
 
@@ -104,12 +116,14 @@ rm -rf /opt/chatgpt2api-lite
 
 若服务器无法直连所需上游服务，在 `config.json` 的 `upstream_proxy` 设置可用代理地址，并确保该地址仅对受信任人员可见。账号导入和管理在管理页面完成；API 调用使用管理页面创建的 API Key，并按项目 API 文档配置请求地址和认证。妥善保护账号凭据、管理员密码和 API Key，不要写入日志或仓库。
 
+导入页“密码登录”需要邮箱 + 密码 + TOTP Base32 secret（无 2FA 可留空；账号启用 2FA 时必填）。账号编辑页可补/替换 TOTP secret，留空表示不修改且不回显。OAuth callback 导入不含密码/TOTP，需在账号编辑页补录后，自动重登才可能工作。手动“重登”和后台自动重登都使用已保存的邮箱+密码+TOTP；自动重登仅由后台巡检在明确的 auth/token 失效时触发，失败冷却 30 分钟、24 小时内最多 3 次，最迟约一个巡检周期（默认 30 分钟）后尝试。邮箱 OTP、短信和 passkey 不会自动处理。当前尚无真实带 TOTP 账号的端到端验证。
+
 ## 故障排查
 
 - 无法启动：检查二进制是否为 Linux amd64、是否具有执行权限，以及 `config.json` 是否有效。
 - 无法访问管理页面：检查 screen 会话和 `data/app.log`，确认代理目标端口、`public_base_url` 与 HTTPS 配置一致。
 - 上游请求失败：检查服务器出站网络；需要时检查 `upstream_proxy` 配置及代理可达性。
-- 更新后异常：停止程序，恢复先前备份的二进制；不要删除或替换 `config.json`、`data/`。
-- 遇到数据问题：停止程序后从仓库外的备份恢复 `data/` 与 `config.json`。
+- 更新后异常：停止程序，恢复先前备份的二进制；`config.json` 可复用，`data/` 必须是全新空目录。
+- 遇到数据问题：停止程序后从仓库外备份取回需要的数据文件；不要直接把旧 `data/` 放回给本版使用，旧 schema 不兼容。
 
 本指南中的命令和部署步骤尚未在真实 Debian 12 服务器、HTTPS 反代或公网环境实测，**未实测**项不应视为已验证。

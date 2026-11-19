@@ -66,10 +66,10 @@ class AccountsMigrationTests(unittest.TestCase):
                 "SELECT version, name FROM schema_migrations ORDER BY version"
             ).fetchall()
 
-        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+        self.assertEqual(first, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
         self.assertEqual(second, ())
-        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
-        self.assertEqual(state.current_version, 12)
+        self.assertEqual(state.applied, (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11))
+        self.assertEqual(state.current_version, 11)
         self.assertTrue(state.up_to_date)
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
@@ -85,7 +85,6 @@ class AccountsMigrationTests(unittest.TestCase):
                 (9, "call_logs"),
                 (10, "image_tasks"),
                 (11, "remote_sources"),
-                (12, "remove_account_proxy"),
             ],
         )
         self.assertLessEqual(
@@ -104,36 +103,6 @@ class AccountsMigrationTests(unittest.TestCase):
                 "images",
             },
         )
-
-    def test_proxy_column_is_removed_by_upgrade_migration(self) -> None:
-        migration_dir = self.root / "upgrade_migrations"
-        migration_dir.mkdir()
-        for version in range(1, 12):
-            name = next(migrate.MIGRATIONS_DIR.glob(f"{version:04d}_*.sql"))
-            shutil.copyfile(name, migration_dir / name.name)
-
-        with db.open_db(self.db_path) as conn:
-            applied = migrate.run_migrations(conn, migration_dir)
-            self.assertEqual(applied, tuple(range(1, 12)))
-            account_id = insert_account_row(
-                conn, id="a" * 32, status="active", email_hint="upgrade@example.test"
-            )
-            conn.execute(
-                "UPDATE accounts SET proxy = ?, email_hint = ? WHERE id = ?",
-                ("socks5h://old.example.test:1080", "upgrade@example.test", account_id),
-            )
-            self.assertIn("proxy", _columns(conn, "accounts"))
-
-            migration_12 = migrate.MIGRATIONS_DIR / "0012_remove_account_proxy.sql"
-            shutil.copyfile(migration_12, migration_dir / migration_12.name)
-            self.assertEqual(migrate.run_migrations(conn, migration_dir), (12,))
-
-            self.assertNotIn("proxy", _columns(conn, "accounts"))
-            row = conn.execute(
-                "SELECT id, email_hint, status FROM accounts WHERE id = ?", (account_id,)
-            ).fetchone()
-            self.assertIsNotNone(row)
-            self.assertEqual(tuple(row), (account_id, "upgrade@example.test", "active"))
 
     def test_phase0_only_migration_dir_has_no_business_tables(self) -> None:
         phase0_dir = self.root / "phase0_migrations"
@@ -197,6 +166,7 @@ class AccountsMigrationTests(unittest.TestCase):
                 "id_token",
                 "email",
                 "password",
+                "totp_secret",
             ):
                 self.assertNotIn(column, _columns(conn, "accounts"))
                 self.assertNotIn(column, _columns(conn, "audit_log"))
@@ -215,6 +185,49 @@ class AccountsMigrationTests(unittest.TestCase):
             self.assertIn(f"WHERE {column} IS NOT NULL", indexes[name])
         self.assertIn("idx_accounts_status_quota_reset", indexes)
         self.assertIn("(status, quota_reset_at)", indexes["idx_accounts_status_quota_reset"])
+
+    def test_account_relogin_state_has_constraints_and_cascades(self) -> None:
+        with db.open_db(self.db_path) as conn:
+            migrate.run_migrations(conn)
+            self.assertEqual(
+                _columns(conn, "account_relogin_state"),
+                ["account_id", "attempts", "window_started_at", "last_attempt_at"],
+            )
+            account_id = insert_account_row(conn, id="a" * 32)
+            conn.execute(
+                "INSERT INTO account_relogin_state (account_id, attempts) VALUES (?, 3)",
+                (account_id,),
+            )
+            conn.execute(
+                "UPDATE account_relogin_state SET window_started_at = ?, "
+                "last_attempt_at = ? WHERE account_id = ?",
+                ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", account_id),
+            )
+            for sql, params in (
+                (
+                    "UPDATE account_relogin_state SET attempts = -1 WHERE account_id = ?",
+                    (account_id,),
+                ),
+                (
+                    "UPDATE account_relogin_state SET window_started_at = '' "
+                    "WHERE account_id = ?",
+                    (account_id,),
+                ),
+                (
+                    "UPDATE account_relogin_state SET last_attempt_at = ? WHERE account_id = ?",
+                    ("x" * 65, account_id),
+                ),
+                ("INSERT INTO account_relogin_state (account_id) VALUES (?)", ("b" * 32,)),
+            ):
+                with self.subTest(sql=sql):
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        conn.execute(sql, params)
+
+            conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM account_relogin_state").fetchone()[0],
+                0,
+            )
 
     def test_accounts_id_is_not_null_primary_key(self) -> None:
         with db.open_db(self.db_path) as conn:
@@ -309,6 +322,15 @@ class AccountsMigrationTests(unittest.TestCase):
             migrate.run_migrations(conn)
             account_id = insert_account_row(conn, id="a" * 32)
             insert_secret_row(conn, account_id)
+            for field in (
+                "refresh_token",
+                "id_token",
+                "email",
+                "password",
+                "totp_secret",
+            ):
+                with self.subTest(field=field):
+                    insert_secret_row(conn, account_id, field=field)
 
             for field in ("session_key", "accessToken", ""):
                 with self.subTest(field=field):

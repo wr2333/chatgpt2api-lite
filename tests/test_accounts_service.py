@@ -256,6 +256,37 @@ class AccountServiceTests(unittest.TestCase):
                 with self.assertRaises(ValidationError):
                     candidate(quota_reset_at=timestamp)
 
+    def test_totp_secret_is_normalized_stored_and_hidden(self) -> None:
+        view = self.create(totp_secret="jbswy3dp ehpk3pxp")
+        self.assertIn("totp_secret", repository.secret_fields(self.conn, view.id))
+        self.assertEqual(
+            self.service.read_temporary_credentials(view.id, fields=["totp_secret"]),
+            {"totp_secret": "JBSWY3DPEHPK3PXP"},
+        )
+        self.assertNotIn("JBSWY3DP", repr(view))
+        self.assertFalse(hasattr(view, "totp_secret"))
+
+        for value in (None, ""):
+            with self.subTest(value=value):
+                self.assertIsNone(candidate(totp_secret=value).totp_secret)
+        self.assertEqual(
+            candidate(
+                totp_secret="otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP&issuer=x"
+            ).totp_secret,
+            "JBSWY3DPEHPK3PXP",
+        )
+        self.assertEqual(
+            candidate(totp_secret="mzxw-6ytb oi==").totp_secret, "MZXW6YTBOI"
+        )
+        for value in ("not base32!", 123, "ABC", ["JBSWY3DPEHPK3PXP"]):
+            with self.subTest(value=value):
+                with self.assertRaises(ValidationError) as ctx:
+                    candidate(totp_secret=value)
+                self.assertNotIn(str(value), str(ctx.exception))
+        with self.assertRaises(ValidationError) as ctx:
+            candidate(totp_secret="otpauth://totp/Example?issuer=x")
+        self.assertNotIn("issuer", str(ctx.exception))
+
     def test_candidate_repr_hides_sensitive_fields(self) -> None:
         item = candidate(
             refresh_token=FAKE_REFRESH_TOKEN,
@@ -571,6 +602,30 @@ class AccountServiceTests(unittest.TestCase):
                 (account.id,),
             ).fetchone()[0],
             2,
+        )
+
+    def test_update_totp_secret_replaces_and_empty_keeps_existing(self) -> None:
+        account = self.create(totp_secret="JBSWY3DPEHPK3PXP")
+        self.service.update_credentials(account.id, totp_secret="mzxw6ytboi")
+        self.assertEqual(
+            self.service.read_temporary_credentials(account.id, fields=["totp_secret"]),
+            {"totp_secret": "MZXW6YTBOI"},
+        )
+        # 空值等同未提供：即使同时更新其它字段也不清除旧 TOTP。
+        self.service.update_credentials(account.id, password="fake-new-password", totp_secret="")
+        self.assertEqual(
+            self.service.read_temporary_credentials(
+                account.id, fields=["totp_secret", "password"]
+            ),
+            {"totp_secret": "MZXW6YTBOI", "password": "fake-new-password"},
+        )
+        with self.assertRaises(ValidationError):
+            self.service.update_credentials(account.id, totp_secret="")
+        with self.assertRaises(ValidationError):
+            self.service.update_credentials(account.id, totp_secret="not base32!")
+        self.assertEqual(
+            self.service.read_temporary_credentials(account.id, fields=["totp_secret"]),
+            {"totp_secret": "MZXW6YTBOI"},
         )
 
     def test_update_email_recomputes_hash_and_rejects_conflict(self) -> None:

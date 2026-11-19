@@ -396,6 +396,7 @@ class ImportService:
             candidate.id_token or "",
             candidate.email or "",
             candidate.password or "",
+            candidate.totp_secret or "",
             candidate.account_id or "",
             candidate.plan_type or "",
             "1" if candidate.disabled else "0",

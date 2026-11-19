@@ -15,7 +15,8 @@ from typing import Any
 
 from app.config import Paths, Settings
 from app.db import connect
-from app.upstream.errors import UpstreamError
+from app.upstream.errors import UpstreamError, UpstreamInvalidAccount
+from app.upstream.relogin import attempt_relogin, automatic_targets
 from app.upstream.runtime import open_accounts
 
 __all__ = [
@@ -35,6 +36,14 @@ def open_maintenance(paths: Paths, settings: Settings):
         conn.close()
         raise
     return conn, accounts
+
+
+def _try_relogin(conn: Any, accounts: Any, account_id: str) -> None:
+    """按冷却/每日上限尝试一次自动重登；失败只记录状态，不阻塞维护线程。"""
+    try:
+        attempt_relogin(conn, accounts, account_id, automatic=True)
+    except Exception:
+        pass
 
 
 def refresh_accounts_once(
@@ -64,6 +73,8 @@ def refresh_accounts_once(
                 result["failed"] += 1
                 error_code = exc.code
                 accounts.record_failure(account_id, error_code=error_code)
+                if isinstance(exc, UpstreamInvalidAccount):
+                    _try_relogin(conn, accounts, account_id)
             except Exception:
                 result["failed"] += 1
                 error_code = "upstream_error"
@@ -200,6 +211,9 @@ class AccountWatcher:
                     return
                 try:
                     accounts.quota(account_id, max_age_seconds=0)
+                except UpstreamInvalidAccount as exc:
+                    accounts.record_failure(account_id, error_code=exc.code)
+                    _try_relogin(conn, accounts, account_id)
                 except UpstreamError as exc:
                     accounts.record_failure(account_id, error_code=exc.code)
                 except Exception:
@@ -212,9 +226,18 @@ class AccountWatcher:
                     return
                 try:
                     accounts.force_refresh(account_id)
+                except UpstreamInvalidAccount as exc:
+                    # 只有明确的 token 失效才当 auth 失败，网络类错误不打击账号。
+                    accounts.record_failure(account_id, error_code=exc.code)
+                    _try_relogin(conn, accounts, account_id)
+                except UpstreamError as exc:
+                    accounts.record_failure(account_id, error_code=exc.code)
                 except Exception:
-                    accounts.record_failure(
-                        account_id, error_code="upstream_auth_failed"
-                    )
+                    accounts.record_failure(account_id, error_code="upstream_error")
+            # 本轮额度/token 后处理自动重登候选（最久未尝试优先，单轮最多 3 个）。
+            for account_id in automatic_targets(conn, accounts):
+                if self._stop.is_set():
+                    return
+                _try_relogin(conn, accounts, account_id)
         finally:
             conn.close()

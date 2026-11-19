@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import re
 from collections.abc import Mapping
@@ -16,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 __all__ = [
     "ACCOUNT_REFRESH_APPLY",
@@ -46,6 +49,8 @@ __all__ = [
     "SECRET_FIELDS",
     "SecretAccessError",
     "SourceType",
+    "TOTP_SECRET_MAX_LENGTH",
+    "TOTP_SECRET_MIN_LENGTH",
     "ValidationError",
     "can_transition",
     "canonical_quota_snapshot",
@@ -54,6 +59,7 @@ __all__ = [
     "mask_local_id",
     "mask_email",
     "normalize_email",
+    "normalize_totp_secret",
     "optional_secret_text",
     "require_local_id",
     "require_secret_text",
@@ -69,6 +75,9 @@ MAX_JWT_SUB_LENGTH = 512
 MAX_PLAN_TYPE_LENGTH = 255
 MAX_EMAIL_LENGTH = 254
 MAX_IP_LENGTH = 45
+# TOTP secret 规范化后的 Base32 长度区间（8 字符起可解码，128 字符上限防滥用）。
+TOTP_SECRET_MIN_LENGTH = 8
+TOTP_SECRET_MAX_LENGTH = 128
 
 # 管理面只读列表：固定页面大小 25（不接受调用方自定义，避免一次扫描过多行）。
 ACCOUNT_LIST_PAGE_SIZE = 25
@@ -86,6 +95,7 @@ SECRET_FIELDS: tuple[str, ...] = (
     "id_token",
     "email",
     "password",
+    "totp_secret",
 )
 
 ACCOUNT_CREATE = "account.create"
@@ -293,6 +303,52 @@ def normalize_email(value: object) -> str:
     return normalized
 
 
+_OTPAUTH_PREFIX = "otpauth://"
+_TOTP_SECRET_ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+
+
+def _totp_secret_from_uri(value: str) -> str:
+    """只取 ``otpauth://`` URI 的 ``secret`` 参数；其余参数一律忽略。"""
+    try:
+        query = urlsplit(value).query
+    except ValueError:
+        raise ValidationError("totp_secret URI 格式非法") from None
+    for key, values in parse_qs(query, keep_blank_values=True).items():
+        if key.lower() == "secret":
+            return values[0]
+    raise ValidationError("totp_secret URI 缺少 secret 参数")
+
+
+def normalize_totp_secret(value: object) -> str | None:
+    """规范化 Base32 TOTP secret：``None``/空串 → ``None``。
+
+    去空白、去连字符、转大写，可接受 ``otpauth://`` URI 的 ``secret`` 参数；
+    只接受可解码的 Base32，长度受限。错误消息不含 secret 原文。
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValidationError("totp_secret 必须是字符串或 None")
+    text = value.strip()
+    if not text:
+        return None
+    if text.lower().startswith(_OTPAUTH_PREFIX):
+        text = _totp_secret_from_uri(text)
+    normalized = "".join(text.split()).replace("-", "").upper().rstrip("=")
+    if not normalized:
+        raise ValidationError("totp_secret 不能为空")
+    if not TOTP_SECRET_MIN_LENGTH <= len(normalized) <= TOTP_SECRET_MAX_LENGTH:
+        raise ValidationError("totp_secret 长度不在允许范围")
+    if any(ch not in _TOTP_SECRET_ALPHABET for ch in normalized):
+        raise ValidationError("totp_secret 必须是合法 Base32")
+    padded = normalized + "=" * (-len(normalized) % 8)
+    try:
+        base64.b32decode(padded, casefold=False)
+    except (binascii.Error, ValueError):
+        raise ValidationError("totp_secret 必须是合法 Base32") from None
+    return normalized
+
+
 def canonical_quota_snapshot(value: object) -> str | None:
     """校验并规范化额度快照：只接受 JSON object 或 None，最大 4 KiB。"""
     if value is None:
@@ -381,6 +437,7 @@ class AccountCandidate:
     id_token: str | None = field(default=None, repr=False)
     email: str | None = field(default=None, repr=False)
     password: str | None = field(default=None, repr=False)
+    totp_secret: str | None = field(default=None, repr=False)
     account_id: str | None = None
     plan_type: str | None = None
     quota_snapshot: Mapping[str, Any] | None = None
@@ -398,6 +455,9 @@ class AccountCandidate:
             )
         if self.email is not None:
             object.__setattr__(self, "email", normalize_email(self.email))
+        object.__setattr__(
+            self, "totp_secret", normalize_totp_secret(self.totp_secret)
+        )
         object.__setattr__(
             self,
             "account_id",

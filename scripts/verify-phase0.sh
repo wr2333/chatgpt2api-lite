@@ -20,7 +20,7 @@ files=(
   app/migrations/0005_admin.sql app/migrations/0006_images.sql
   app/migrations/0007_account_operations.sql app/migrations/0008_image_tags.sql
   app/migrations/0009_call_logs.sql app/migrations/0010_image_tasks.sql
-  app/migrations/0011_remote_sources.sql app/migrations/0012_remove_account_proxy.sql
+  app/migrations/0011_remote_sources.sql
 )
 for f in "${files[@]}"; do exists "$f"; done
 
@@ -35,10 +35,9 @@ expected='0001_init.sql
 0008_image_tags.sql
 0009_call_logs.sql
 0010_image_tasks.sql
-0011_remote_sources.sql
-0012_remove_account_proxy.sql'
+0011_remote_sources.sql'
 actual="$(cd app/migrations && printf '%s\n' *.sql | sort)"
-if [ "$actual" = "$(printf '%s\n' "$expected" | sort)" ]; then pass 'migrations are exactly 0001-0012'; else bad 'migration chain is not exactly 0001-0012'; fi
+if [ "$actual" = "$(printf '%s\n' "$expected" | sort)" ]; then pass 'migrations are exactly 0001-0011'; else bad 'migration chain is not exactly 0001-0011'; fi
 
 printf '\n== Removed Docker deployment ==\n'
 for f in Dockerfile .dockerignore compose.yaml .env.example deploy/Caddyfile deploy/docker-compose.yml scripts/entrypoint.sh scripts/ops.sh; do

@@ -113,6 +113,24 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.app_uid, 10_001)
         self.assertEqual(settings.app_gid, 10_001)
 
+    def test_refresh_account_interval_defaults(self) -> None:
+        env = {"PUBLIC_BASE_URL": "https://api.example.test", "APP_DATA_DIR": "/tmp/x"}
+        settings = Settings.from_environment(env)
+        self.assertEqual(settings.refresh_account_interval_minutes, 30)
+        # dataclass 默认保持关闭，方便测试直接构造。
+        defaults = {field.name: field.default for field in dataclasses.fields(Settings)}
+        self.assertEqual(defaults["refresh_account_interval_minutes"], 0)
+        zero = Settings.from_environment(
+            {**env, "REFRESH_ACCOUNT_INTERVAL_MINUTES": "0"}
+        )
+        self.assertEqual(zero.refresh_account_interval_minutes, 0)
+        for raw in ("1441", "-1"):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ConfigError):
+                    Settings.from_environment(
+                        {**env, "REFRESH_ACCOUNT_INTERVAL_MINUTES": raw}
+                    )
+
     def test_requires_public_base_url(self) -> None:
         with self.assertRaises(ConfigError):
             Settings.from_environment({"APP_DATA_DIR": "/tmp/x"})

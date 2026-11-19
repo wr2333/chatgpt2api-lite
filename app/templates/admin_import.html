@@ -161,7 +161,7 @@
 
 <section class="panel">
   <div class="panel__head">
-    <div><h2 class="panel__title">密码登录</h2><p class="panel__hint">使用上游邮箱和密码新增账号；MFA 账号会提示人工处理</p></div>
+    <div><h2 class="panel__title">邮箱 + 密码 + TOTP</h2><p class="panel__hint">使用上游邮箱和密码新增账号；已开启 2FA 的账号请同时填写 TOTP 密钥</p></div>
   </div>
   <form class="form" method="post" action="/admin/accounts/password-login">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
@@ -173,6 +173,10 @@
       <div class="field">
         <label class="label" for="login_password">密码</label>
         <input class="input" id="login_password" name="password" type="password" autocomplete="new-password" required>
+      </div>
+      <div class="field">
+        <label class="label" for="login_totp">TOTP 密钥（Base32，可选/有 2FA 填写）</label>
+        <input class="input" id="login_totp" name="totp_secret" type="password" autocomplete="off" spellcheck="false" placeholder="Base32 密钥">
       </div>
     </div>
     <div class="form-actions"><button class="button" type="submit">密码登录</button></div>

@@ -15,7 +15,8 @@ from __future__ import annotations
 import json
 import time
 import urllib.parse
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 from app.accounts.jwt import extract_jwt_client_id, extract_jwt_exp
@@ -26,7 +27,7 @@ from app.accounts.models import (
     SecretAccessError,
     ValidationError,
 )
-from app.accounts.repository import get_account
+from app.accounts.repository import get_account, update_metadata
 from app.accounts.service import AccountService, FieldCipherLike
 from app.upstream.client import (
     DEFAULT_CLIENT_BUILD_NUMBER,
@@ -40,6 +41,7 @@ __all__ = [
     "OAUTH_CLIENT_ID",
     "OAUTH_TOKEN_URL",
     "Credentials",
+    "PasswordCredentials",
     "UpstreamAccounts",
 ]
 
@@ -70,6 +72,24 @@ class Credentials:
 
     def __repr__(self) -> str:  # 不泄露 token
         return f"Credentials(account_id={self.account_id!r}, tokens=***)"
+
+
+@dataclass(frozen=True, slots=True)
+class PasswordCredentials:
+    """已保存的密码登录凭据（``repr`` 不含邮箱/密码/TOTP）。"""
+
+    account_id: str
+    email: str = field(default="", repr=False)
+    password: str = field(default="", repr=False)
+    totp_secret: str | None = field(default=None, repr=False)
+
+    def __repr__(self) -> str:
+        return f"PasswordCredentials(account_id={self.account_id!r}, secrets=***)"
+
+    @property
+    def complete(self) -> bool:
+        """邮箱 + 密码齐备才能尝试密码登录（TOTP 可选）。"""
+        return bool(self.email and self.password)
 
 
 def _now_iso() -> str:
@@ -227,6 +247,72 @@ class UpstreamAccounts:
         if not creds.refresh_token:
             return creds
         return self._refresh(account_id, creds)
+
+    def password_credentials(self, account_id: str) -> PasswordCredentials:
+        """读取已保存的邮箱/密码/TOTP（仅内存；缺字段时返回空值）。"""
+        data = self._service.read_temporary_credentials(
+            account_id, fields=("email", "password", "totp_secret")
+        )
+        totp_secret = str(data.get("totp_secret") or "").strip()
+        return PasswordCredentials(
+            account_id=account_id,
+            email=str(data.get("email") or "").strip(),
+            password=str(data.get("password") or ""),
+            totp_secret=totp_secret or None,
+        )
+
+    def store_login_result(
+        self, account_id: str, result: Mapping[str, Any]
+    ) -> None:
+        """密码登录成功后写入 token、恢复 active 并清零错误状态。"""
+        access_token = str(result.get("access_token") or "").strip()
+        if not access_token:
+            raise UpstreamInvalidAccount()
+        self._service.update_credentials(
+            account_id,
+            access_token=access_token,
+            refresh_token=str(result.get("refresh_token") or "").strip() or None,
+            id_token=str(result.get("id_token") or "").strip() or None,
+            actor="system",
+        )
+        view = get_account(self._conn, account_id)
+        if view is not None and view.status is AccountStatus.ERROR:
+            self._service.set_status(account_id, AccountStatus.ACTIVE, actor="system")
+        update_metadata(
+            self._conn,
+            account_id=account_id,
+            updates={"last_error": None, "consecutive_failures": 0},
+            updated_at=_now_iso(),
+        )
+        self._conn.commit()
+
+    def relogin_candidates(self, *, limit: int = 3) -> list[str]:
+        """自动重登候选：启用、auth 失败、已保存密码密文；最久未尝试优先。"""
+        rows = self._conn.execute(
+            """
+            SELECT a.id
+            FROM accounts a
+            LEFT JOIN account_relogin_state s ON s.account_id = a.id
+            WHERE a.disabled = 0
+              AND a.last_error = 'upstream_auth_failed'
+              AND EXISTS (
+                  SELECT 1 FROM account_secrets p
+                  WHERE p.account_id = a.id AND p.field = 'password'
+              )
+            ORDER BY COALESCE(s.last_attempt_at, '') ASC, a.id ASC
+            LIMIT ?
+            """,
+            (max(1, int(limit)),),
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def login_options(self) -> dict[str, Any]:
+        """密码登录用的代理/指纹/TLS 选项（与管理面配置一致）。"""
+        return {
+            "proxy": self._proxy,
+            "impersonate": self._impersonate,
+            "verify_tls": self._verify_tls,
+        }
 
     def force_refresh(self, account_id: str) -> Credentials:
         creds = self.credentials(account_id)

@@ -153,5 +153,12 @@ class HttpSession:
     def set_cookie(self, name: str, value: str, *, domain: str = "") -> None:
         self._session.cookies.set(name, value, domain=domain or None)
 
+    def cookie(self, name: str) -> str:
+        """读取会话 cookie 当前值（只读；调用方负责不记录返回值）。"""
+        try:
+            return str(self._session.cookies.get(name) or "")
+        except Exception:
+            return ""
+
     def close(self) -> None:
         self._session.close()

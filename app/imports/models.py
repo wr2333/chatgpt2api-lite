@@ -77,6 +77,7 @@ __all__ = [
     "WARNING_PLAN_TYPE_INVALID",
     "WARNING_REFRESH_TOKEN_INVALID",
     "WARNING_STATUS_IGNORED",
+    "WARNING_TOTP_SECRET_INVALID",
 ]
 
 # 定格上限（Phase 2）：8 MiB / 4 层容器 / 1000 个候选。
@@ -167,6 +168,7 @@ WARNING_DISABLED_NOT_BOOL: Final = "disabled_not_bool"
 WARNING_STATUS_IGNORED: Final = "status_ignored"
 WARNING_JWT_SUB_IGNORED: Final = "jwt_sub_ignored"
 WARNING_CREDENTIALS_IGNORED: Final = "credentials_ignored"
+WARNING_TOTP_SECRET_INVALID: Final = "totp_secret_invalid"
 
 WARNING_CODES: Final = frozenset(
     {
@@ -180,6 +182,7 @@ WARNING_CODES: Final = frozenset(
         WARNING_STATUS_IGNORED,
         WARNING_JWT_SUB_IGNORED,
         WARNING_CREDENTIALS_IGNORED,
+        WARNING_TOTP_SECRET_INVALID,
     }
 )
 

@@ -5,6 +5,7 @@
 * 根字段与 ``credentials{}``：``access_token``/``accessToken``、
   ``refresh_token``/``refreshToken``、``id_token``/``idToken``、
   ``account_id``/``chatgpt_account_id``、``email``、``password``、
+  ``totp_secret``/``totpSecret``/``2fa``/``mfa_secret``/``mfaSecret``、
   ``plan_type``、``disabled``；
 * ``credentials{}`` 覆盖同名字段的根值；``email`` 最后才 fallback
   ``extra.email``；
@@ -28,6 +29,7 @@ from app.accounts.models import (
     SourceType,
     ValidationError,
     normalize_email,
+    normalize_totp_secret,
 )
 from app.imports.extractor import decode_text, extract_json
 from app.imports.models import (
@@ -53,6 +55,7 @@ from app.imports.models import (
     WARNING_PLAN_TYPE_INVALID,
     WARNING_REFRESH_TOKEN_INVALID,
     WARNING_STATUS_IGNORED,
+    WARNING_TOTP_SECRET_INVALID,
 )
 
 __all__ = [
@@ -78,6 +81,7 @@ _FIELD_ALIASES: Final[dict[str, tuple[str, ...]]] = {
     "account_id": ("account_id", "chatgpt_account_id"),
     "email": ("email",),
     "password": ("password",),
+    "totp_secret": ("totp_secret", "totpSecret", "2fa", "mfa_secret", "mfaSecret"),
     "plan_type": ("plan_type",),
     "disabled": ("disabled",),
 }
@@ -99,7 +103,6 @@ _ROOT_DISCARDED: Final[dict[str, str]] = {
     "last_refresh": "last_refresh",
     "high_quota": "high_quota",
     "type": "type",
-    "2fa": "2fa",
     "email_client_id": "email_client_id",
     "email_refresh_token": "email_refresh_token",
     "name": "name",
@@ -323,6 +326,15 @@ def _normalize_record(
             raw_password, WARNING_PASSWORD_INVALID, warnings, MAX_SECRET_BYTES
         )
 
+    totp_secret = None
+    found, raw_totp = _resolve(credentials, root, extra, "totp_secret")
+    if found:
+        try:
+            totp_secret = normalize_totp_secret(raw_totp)
+        except (ValidationError, ValueError):
+            # 非法值只加固定 warning，不影响账号本身的有效性。
+            warnings.add(WARNING_TOTP_SECRET_INVALID)
+
     account_id = None
     found, raw_account_id = _resolve(credentials, root, extra, "account_id")
     if found:
@@ -385,6 +397,7 @@ def _normalize_record(
             id_token=id_token,
             email=email,
             password=password,
+            totp_secret=totp_secret,
             account_id=account_id,
             plan_type=plan_type,
             disabled=disabled,

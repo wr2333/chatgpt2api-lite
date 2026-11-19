@@ -126,6 +126,7 @@ from app.security.aead import FieldCipher
 from app.upstream.errors import UpstreamError
 from app.upstream.admin import refresh_account
 from app.upstream.password_login import PasswordLoginError, login_with_password
+from app.upstream.relogin import ReloginError, relogin_account
 from app.remote_sources import (
     SOURCE_CACHE,
     SOURCE_IMPORT_JOB,
@@ -1321,6 +1322,7 @@ def update_account_credentials(
     id_token: str = Form(""),
     email: str = Form(""),
     password: str = Form(""),
+    totp_secret: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
     """替换凭据/邮箱；空字段表示保持原值。"""
@@ -1343,6 +1345,7 @@ def update_account_credentials(
                     id_token=id_token or None,
                     email=email or None,
                     password=password or None,
+                    totp_secret=totp_secret or None,
                 )
             except AccountNotFound:
                 return _fixed(404, "未找到")
@@ -2043,6 +2046,7 @@ def _login_candidate(
     settings: object,
     email: str,
     password: str,
+    totp_secret: str | None = None,
 ):
     from app.accounts.models import AccountCandidate
     from app.accounts.models import SourceType
@@ -2050,6 +2054,7 @@ def _login_candidate(
     result = login_with_password(
         email,
         password,
+        totp_secret=totp_secret or None,
         proxy=getattr(settings, "upstream_proxy", None),
         impersonate=getattr(settings, "upstream_impersonate", "chrome110"),
         verify_tls=bool(getattr(settings, "upstream_verify_tls", True)),
@@ -2061,17 +2066,25 @@ def _login_candidate(
         id_token=result.get("id_token") or None,
         email=result.get("email") or email,
         password=password,
+        totp_secret=totp_secret or None,
     )
 
 
-def _login_error_response(exc: PasswordLoginError) -> Response:
-    if exc.code == "invalid_password":
+def _login_error_response(exc: PasswordLoginError | ReloginError) -> Response:
+    code = getattr(exc, "code", "")
+    if code == "no_credentials":
+        return _fixed(400, "账号未保存邮箱/密码")
+    if code == "account_not_found":
+        return _fixed(404, "未找到")
+    if code == "invalid_password":
         return _fixed(400, "邮箱或密码错误")
-    if exc.code == "need_verification_code":
-        return _fixed(400, "账号需要邮箱验证码，无法自动登录")
-    if exc.code == "rate_limited":
+    if code == "invalid_totp":
+        return _fixed(400, "2FA 验证码无效或已过期")
+    if code == "need_verification_code":
+        return _fixed(400, "账号需要 2FA 验证码；请先保存 TOTP 密钥")
+    if code in {"rate_limited", "relogin_cooldown", "relogin_limit"}:
         return _fixed(429, "上游限流，请稍后重试")
-    if exc.code == "unsupported_region":
+    if code == "unsupported_region":
         return _fixed(400, "当前出口地区不受支持")
     return _fixed(502, "登录失败")
 
@@ -2081,9 +2094,10 @@ def password_login_account(
     request: Request,
     email: str = Form(""),
     password: str = Form(""),
+    totp_secret: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
-    """邮箱 + 密码新增账号（失败不落库、不回显密码）。"""
+    """邮箱 + 密码（+ 可选 TOTP）新增账号（失败不落库、不回显密码）。"""
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
         return _redirect("/admin/login")
@@ -2100,7 +2114,7 @@ def password_login_account(
                 return _slide_session(_redirect("/admin/password"), token)
             try:
                 candidate = _login_candidate(
-                    settings, email.strip(), password
+                    settings, email.strip(), password, totp_secret.strip() or None
                 )
             except PasswordLoginError as exc:
                 return _login_error_response(exc)
@@ -2116,6 +2130,7 @@ def password_login_account(
                         id_token=candidate.id_token,
                         email=candidate.email,
                         password=candidate.password,
+                        totp_secret=candidate.totp_secret,
                     )
                 else:
                     accounts.create_accounts([candidate], actor="admin")
@@ -2134,7 +2149,7 @@ def password_relogin_account(
     account_id: str,
     csrf: str = Form(""),
 ) -> Response:
-    """用已保存的邮箱/密码重新登录并替换 token。"""
+    """用已保存的邮箱/密码/TOTP 重新登录并替换 token（手动按钮，绕过冷却）。"""
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
         return _redirect("/admin/login")
@@ -2142,7 +2157,7 @@ def password_relogin_account(
     if settings is None:
         return _fixed(500, "服务器错误")
     try:
-        with _services(request) as (admin, _api_keys, accounts, _runtime):
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
@@ -2150,33 +2165,13 @@ def password_relogin_account(
             if auth.must_change:
                 return _slide_session(_redirect("/admin/password"), token)
             try:
-                stored = accounts.read_temporary_credentials(
-                    account_id, fields=("email", "password")
+                relogin_account(
+                    settings.paths, settings, account_id, automatic=False
                 )
-            except (AccountNotFound, AccountError):
-                return _fixed(404, "未找到")
-            email = str(stored.get("email") or "").strip()
-            password = str(stored.get("password") or "")
-            if not email or not password:
-                return _fixed(400, "账号未保存邮箱/密码")
-            try:
-                candidate = _login_candidate(
-                    settings, email, password
-                )
-            except PasswordLoginError as exc:
+            except ReloginError as exc:
                 return _login_error_response(exc)
             except Exception:
                 return _fixed(502, "登录失败")
-            try:
-                accounts.update_credentials(
-                    account_id,
-                    access_token=candidate.access_token,
-                    refresh_token=candidate.refresh_token,
-                    id_token=candidate.id_token,
-                    email=candidate.email,
-                )
-            except (ValidationError, AccountError):
-                return _fixed(400, "请求无效")
     except AdminError:
         return _fixed(500, "服务器错误")
     except Exception:

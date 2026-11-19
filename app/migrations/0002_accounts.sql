@@ -87,7 +87,12 @@ CREATE TABLE IF NOT EXISTS account_secrets (
     PRIMARY KEY (account_id, field),
     FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
 
-    CHECK (field IN ('access_token', 'refresh_token', 'id_token', 'email', 'password')),
+    CHECK (
+        field IN (
+            'access_token', 'refresh_token', 'id_token', 'email', 'password',
+            'totp_secret'
+        )
+    ),
     CHECK (key_version >= 1),
     CHECK (typeof(nonce) = 'blob' AND length(nonce) = 12),
     CHECK (typeof(ciphertext) = 'blob' AND length(ciphertext) >= 16)
