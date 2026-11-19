@@ -207,7 +207,7 @@ class ConfigureLoggingTests(unittest.TestCase):
             level="TRACE",
             log_file=self.root / "trace.log",
             max_bytes=1_048_576,
-            backup_count=2,
+            file_count=2,
         )
         self.assertEqual(TRACE, 5)
         self.assertEqual(logging.getLevelName(TRACE), "TRACE")
@@ -219,16 +219,29 @@ class ConfigureLoggingTests(unittest.TestCase):
         env = {
             "LOG_LEVEL": "DEBUG",
             "LOG_FILE": str(log_path),
-            "LOG_FILE_MAX_BYTES": "2097152",
+            "LOG_FILE_MAX_MB": "3",
+            "LOG_FILE_COUNT": "4",
         }
         with mock.patch.dict(os.environ, env, clear=False):
             configure_logging()
         self.assertEqual(logging.getLogger().level, logging.DEBUG)
         handler = logging.getLogger().handlers[0]
         self.assertIsInstance(handler, logging.handlers.RotatingFileHandler)
-        self.assertEqual(handler.maxBytes, 2_097_152)
+        self.assertEqual(handler.maxBytes, 3 * 1024 * 1024)
+        self.assertEqual(handler.backupCount, 3)
         self.assertTrue(log_path.parent.is_dir())
         self.assertTrue(log_path.exists())
+
+    def test_defaults_to_ten_mb_and_five_files(self) -> None:
+        log_path = self.root / "defaults.log"
+        env = {"LOG_FILE": str(log_path)}
+        with mock.patch.dict(os.environ, env, clear=False):
+            for name in ("LOG_FILE_MAX_MB", "LOG_FILE_COUNT"):
+                os.environ.pop(name, None)
+            configure_logging()
+        handler = logging.getLogger().handlers[0]
+        self.assertEqual(handler.maxBytes, 10 * 1024 * 1024)
+        self.assertEqual(handler.backupCount, 4)
 
     def test_without_log_file_uses_stderr_and_creates_no_file(self) -> None:
         with mock.patch.dict(os.environ, {"LOG_FILE": ""}, clear=False):
@@ -244,7 +257,7 @@ class ConfigureLoggingTests(unittest.TestCase):
             level="debug",
             log_file=log_path,
             max_bytes=1024,
-            backup_count=2,
+            file_count=2,
         )
         logger = logging.getLogger("app.test.rotation")
         for index in range(200):
@@ -252,11 +265,28 @@ class ConfigureLoggingTests(unittest.TestCase):
         for handler in logging.getLogger().handlers:
             handler.flush()
         self.assertTrue(Path(f"{log_path}.1").exists())
+        self.assertFalse(Path(f"{log_path}.2").exists())
         self.assertLessEqual(log_path.stat().st_size, 1024)
+
+    def test_single_log_file_truncates_without_backups(self) -> None:
+        log_path = self.root / "single.log"
+        configure_logging(
+            level="debug",
+            log_file=log_path,
+            max_bytes=512,
+            file_count=1,
+        )
+        logger = logging.getLogger("app.test.single")
+        for index in range(100):
+            logger.info("single entry %03d %s", index, "y" * 40)
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+        self.assertFalse(Path(f"{log_path}.1").exists())
+        self.assertLessEqual(log_path.stat().st_size, 512)
 
     def test_file_logging_redacts_sensitive_values(self) -> None:
         log_path = self.root / "redacted.log"
-        configure_logging(level="info", log_file=log_path, backup_count=2)
+        configure_logging(level="info", log_file=log_path, file_count=2)
         logger = logging.getLogger("app.test.file_redaction")
         logger.info("login with password=%s", FAKE_PASSWORD)
         logger.info("Authorization: Bearer %s", FAKE_ACCESS)

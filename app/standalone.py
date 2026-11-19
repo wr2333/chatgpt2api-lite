@@ -11,9 +11,12 @@ from typing import Sequence
 
 from app.config import ConfigError, parse_public_base_url
 from app.logging import (
-    DEFAULT_LOG_FILE_MAX_BYTES,
-    LOG_FILE_MAX_LIMIT_BYTES,
-    LOG_FILE_MIN_LIMIT_BYTES,
+    DEFAULT_LOG_FILE_COUNT,
+    DEFAULT_LOG_FILE_MAX_MB,
+    LOG_FILE_COUNT_MAX,
+    LOG_FILE_COUNT_MIN,
+    LOG_FILE_MAX_MB_LIMIT,
+    LOG_FILE_MIN_MB_LIMIT,
 )
 
 
@@ -29,7 +32,8 @@ class StandaloneConfig:
     data_dir: Path
     upstream_proxy: str
     log_level: str
-    log_file_max_bytes: int
+    log_file_max_mb: int
+    log_file_count: int
 
 
 def executable_dir() -> Path:
@@ -65,7 +69,8 @@ def load_config(
         data = raw.get("data_dir", "data")
         proxy = raw.get("upstream_proxy", "")
         level = raw.get("log_level", "info")
-        max_bytes = raw.get("log_file_max_bytes", DEFAULT_LOG_FILE_MAX_BYTES)
+        max_bytes = raw.get("log_file_max_mb", DEFAULT_LOG_FILE_MAX_MB)
+        file_count = raw.get("log_file_count", DEFAULT_LOG_FILE_COUNT)
         if not isinstance(data, str) or not data.strip():
             raise StandaloneConfigError("Invalid data_dir")
         if not isinstance(proxy, str) or not isinstance(level, str):
@@ -75,9 +80,15 @@ def load_config(
         if (
             isinstance(max_bytes, bool)
             or not isinstance(max_bytes, int)
-            or not LOG_FILE_MIN_LIMIT_BYTES <= max_bytes <= LOG_FILE_MAX_LIMIT_BYTES
+            or not LOG_FILE_MIN_MB_LIMIT <= max_bytes <= LOG_FILE_MAX_MB_LIMIT
         ):
-            raise StandaloneConfigError("Invalid log_file_max_bytes")
+            raise StandaloneConfigError("Invalid log_file_max_mb")
+        if (
+            isinstance(file_count, bool)
+            or not isinstance(file_count, int)
+            or not LOG_FILE_COUNT_MIN <= file_count <= LOG_FILE_COUNT_MAX
+        ):
+            raise StandaloneConfigError("Invalid log_file_count")
         data_path = Path(data.strip())
         if not data_path.is_absolute():
             data_path = config_path.parent / data_path
@@ -89,6 +100,7 @@ def load_config(
             proxy.strip(),
             level.strip().lower(),
             max_bytes,
+            file_count,
         )
     except ConfigError:
         raise StandaloneConfigError("Invalid public_base_url (HTTPS required)") from None
@@ -100,7 +112,8 @@ def apply_environment(config: StandaloneConfig, environ: dict[str, str] | None =
     env.setdefault("PUBLIC_BASE_URL", config.public_base_url)
     env.setdefault("LOG_LEVEL", config.log_level)
     env.setdefault("LOG_FILE", str(config.data_dir / "app.log"))
-    env.setdefault("LOG_FILE_MAX_BYTES", str(config.log_file_max_bytes))
+    env.setdefault("LOG_FILE_MAX_MB", str(config.log_file_max_mb))
+    env.setdefault("LOG_FILE_COUNT", str(config.log_file_count))
     if config.upstream_proxy:
         env.setdefault("UPSTREAM_PROXY", config.upstream_proxy)
 

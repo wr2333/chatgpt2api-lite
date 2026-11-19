@@ -34,7 +34,8 @@ sudo apt install -y screen
 - `data_dir`：数据目录，默认 `data`，相对于 `config.json` 所在目录。
 - `upstream_proxy`：可选的全局上游 HTTP/SOCKS 代理地址；账号级代理已移除，导入账号中的 `proxy` 字段会被丢弃；不需要代理时留空。
 - `log_level`：日志级别，默认 `info`；可选 `critical`/`error`/`warning`/`info`/`debug`/`trace`（大小写不敏感），其中 `trace` 最详细。
-- `log_file_max_bytes`：`data/app.log` 单个文件的大小上限（字节），默认 `10485760`（10 MiB），允许范围 1 MiB..1 GiB。应用按大小轮转，固定保留 5 个备份（`.1`..`.5`），日志总占用约为上限的 6 倍。
+- `log_file_max_mb`：`data/app.log` 单个文件的上限（整数 MB），默认 `10`，允许范围 1..1024。
+- `log_file_count`：日志文件总个数（含当前文件），默认 `5`，允许范围 1..50。日志按大小轮转写入 `app.log`、`app.log.1` … `app.log.<count-1>`，日志总占用约为 `log_file_max_mb * log_file_count`；`log_file_count=1` 时只有一个文件，达到上限后截断重写。
 
 后台账号巡检默认每 30 分钟一次；如需调整，在启动前设置环境变量 `REFRESH_ACCOUNT_INTERVAL_MINUTES`（0 关闭，范围 0..1440）。该项不是 `config.json` 字段。
 
@@ -47,10 +48,10 @@ sudo apt install -y screen
 ```sh
 cd /opt/chatgpt2api-lite
 mkdir -p data
-screen -dmS chatgpt2api sh -c 'cd /opt/chatgpt2api-lite && ./chatgpt2api-lite 2> data/startup.log'
+screen -dmS chatgpt2api ./chatgpt2api-lite 2> data/startup.log
 ```
 
-应用日志由程序自己写入 `data/app.log`，按 `log_file_max_bytes` 轮转并保留 5 个备份；不再用 shell 的 `>>` 无限追加到 `app.log`。`data/startup.log` 每次启动覆盖，只保留本次启动前的 stderr 错误（例如配置无效导致无法启动）；正常运行时查看 `app.log` 即可。
+直接执行 `./chatgpt2api-lite` 即会读取同目录的 `config.json` 并把日志写入 `data/app.log`（目录不存在时自动创建），不依赖 shell 的 `>>`。应用日志由程序自己写入 `data/app.log`，按 `log_file_max_mb` 与 `log_file_count` 轮转；`data/startup.log` 每次启动覆盖，只保留启动前/启动失败时的 stderr 错误（例如配置无效导致无法启动）；正常运行时查看 `app.log` 即可。
 
 查看运行会话：
 

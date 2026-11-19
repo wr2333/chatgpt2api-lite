@@ -19,10 +19,12 @@ from pathlib import Path
 from typing import Any, Mapping, MutableMapping
 
 __all__ = [
-    "DEFAULT_LOG_FILE_MAX_BYTES",
-    "LOG_BACKUP_COUNT",
-    "LOG_FILE_MAX_LIMIT_BYTES",
-    "LOG_FILE_MIN_LIMIT_BYTES",
+    "DEFAULT_LOG_FILE_COUNT",
+    "DEFAULT_LOG_FILE_MAX_MB",
+    "LOG_FILE_COUNT_MAX",
+    "LOG_FILE_COUNT_MIN",
+    "LOG_FILE_MAX_MB_LIMIT",
+    "LOG_FILE_MIN_MB_LIMIT",
     "MASK",
     "SENSITIVE_KEYS",
     "TRACE",
@@ -39,10 +41,15 @@ MASK = "***"
 TRACE = 5
 logging.addLevelName(TRACE, "TRACE")
 
-DEFAULT_LOG_FILE_MAX_BYTES = 10_485_760
-LOG_FILE_MIN_LIMIT_BYTES = 1_048_576
-LOG_FILE_MAX_LIMIT_BYTES = 1_073_741_824
-LOG_BACKUP_COUNT = 5
+# 用户配置只暴露 MB：单文件上限（整数 MB）与日志文件总个数（含当前文件）。
+DEFAULT_LOG_FILE_MAX_MB = 10
+LOG_FILE_MIN_MB_LIMIT = 1
+LOG_FILE_MAX_MB_LIMIT = 1024
+DEFAULT_LOG_FILE_COUNT = 5
+LOG_FILE_COUNT_MIN = 1
+LOG_FILE_COUNT_MAX = 50
+
+_BYTES_PER_MB = 1024 * 1024
 
 _LOG_LEVELS: dict[str, int] = {
     "critical": logging.CRITICAL,
@@ -160,6 +167,26 @@ class RedactingFormatter(logging.Formatter):
         return redact_text(super().format(record))
 
 
+class _TruncatingRotatingFileHandler(RotatingFileHandler):
+    """``backupCount=0``（日志文件总数为 1）时到上限截断重写当前文件。
+
+    标准库在 ``backupCount=0`` 时只重开文件（仍是 append 模式），文件会继续
+    增长；这里显式清空当前文件，保证单文件模式也不超过上限且不产生备份。
+    """
+
+    def doRollover(self) -> None:
+        if self.backupCount > 0:
+            super().doRollover()
+            return
+        if self.stream:
+            self.stream.close()
+            self.stream = None
+        with open(self.baseFilename, "w", encoding=self.encoding, errors=self.errors):
+            pass
+        if not self.delay:
+            self.stream = self._open()
+
+
 def resolve_level(level: int | str) -> int:
     """把级别名（大小写不敏感）解析为数值；``trace`` 映射为 5。
 
@@ -174,16 +201,17 @@ def resolve_level(level: int | str) -> int:
     return logging.INFO
 
 
-def _env_max_bytes() -> int:
-    raw = os.environ.get("LOG_FILE_MAX_BYTES")
+def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    """读取范围内的整数环境变量；缺失/非法/越界一律回落默认值。"""
+    raw = os.environ.get(name)
     if raw is None or raw.strip() == "":
-        return DEFAULT_LOG_FILE_MAX_BYTES
+        return default
     try:
         value = int(raw.strip())
     except ValueError:
-        return DEFAULT_LOG_FILE_MAX_BYTES
-    if not LOG_FILE_MIN_LIMIT_BYTES <= value <= LOG_FILE_MAX_LIMIT_BYTES:
-        return DEFAULT_LOG_FILE_MAX_BYTES
+        return default
+    if not minimum <= value <= maximum:
+        return default
     return value
 
 
@@ -191,15 +219,18 @@ def configure_logging(
     level: int | str | None = None,
     log_file: str | Path | None = None,
     max_bytes: int | None = None,
-    backup_count: int = LOG_BACKUP_COUNT,
+    file_count: int | None = None,
 ) -> logging.Logger:
     """配置根 logger（幂等）。
 
     * 级别来自 ``LOG_LEVEL``（缺省 info），支持 6 个级别名与数值；
-    * ``LOG_FILE`` 非空时写入该文件（UTF-8、按大小轮转、保留 ``backup_count``
-      个备份），并自动创建父目录；否则保持 stderr 行为，避免测试/普通 uvicorn
-      在仓库中写入日志文件；
-    * ``LOG_FILE_MAX_BYTES`` 缺省 :data:`DEFAULT_LOG_FILE_MAX_BYTES`。
+    * ``LOG_FILE`` 非空时写入该文件（UTF-8、按大小轮转），并自动创建父目录；
+      否则保持 stderr 行为，避免测试/普通 uvicorn 在仓库中写入日志文件；
+    * ``LOG_FILE_MAX_MB`` 单个文件上限（MB，缺省
+      :data:`DEFAULT_LOG_FILE_MAX_MB`）；``LOG_FILE_COUNT`` 为日志文件总个数
+      （含当前文件，缺省 :data:`DEFAULT_LOG_FILE_COUNT`），内部换算为
+      ``backupCount = count - 1``；``count=1`` 时到上限直接截断重写；
+    * ``max_bytes`` / ``file_count`` 仅供测试显式覆盖，用户配置只暴露 MB/count。
     """
     if level is None:
         level = os.environ.get("LOG_LEVEL", "info")
@@ -208,7 +239,20 @@ def configure_logging(
     if log_file is None:
         log_file = os.environ.get("LOG_FILE", "").strip() or None
     if max_bytes is None:
-        max_bytes = _env_max_bytes()
+        max_bytes = _env_int(
+            "LOG_FILE_MAX_MB",
+            DEFAULT_LOG_FILE_MAX_MB,
+            LOG_FILE_MIN_MB_LIMIT,
+            LOG_FILE_MAX_MB_LIMIT,
+        ) * _BYTES_PER_MB
+    if file_count is None:
+        file_count = _env_int(
+            "LOG_FILE_COUNT",
+            DEFAULT_LOG_FILE_COUNT,
+            LOG_FILE_COUNT_MIN,
+            LOG_FILE_COUNT_MAX,
+        )
+    backup_count = max(file_count - 1, 0)
 
     formatter = RedactingFormatter("%(asctime)s %(levelname)s %(name)s %(message)s")
     if log_file is None:
@@ -216,7 +260,7 @@ def configure_logging(
     else:
         path = Path(log_file)
         path.parent.mkdir(parents=True, exist_ok=True)
-        handler = RotatingFileHandler(
+        handler = _TruncatingRotatingFileHandler(
             path,
             maxBytes=max_bytes,
             backupCount=backup_count,
