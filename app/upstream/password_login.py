@@ -217,9 +217,8 @@ def _totp_auth_code(
         f"{AUTH_BASE}/api/accounts/mfa/verify",
         headers=headers,
         json={
-            "intent": "validate",
-            "factor_id": factor_id,
-            "factor_type": "totp",
+            "type": "totp",
+            "id": factor_id,
             "code": code,
         },
         timeout=30,

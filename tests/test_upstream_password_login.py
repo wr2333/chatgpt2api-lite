@@ -211,9 +211,8 @@ class TotpTests(unittest.TestCase):
         self.assertEqual(
             verify[0][2],
             {
-                "intent": "validate",
-                "factor_id": "factor-1",
-                "factor_type": "totp",
+                "type": "totp",
+                "id": "factor-1",
                 "code": FAKE_CODE,
             },
         )
