@@ -59,7 +59,6 @@ class ImagesPackageBoundaryTests(unittest.TestCase):
                 "models.py",
                 "mask.py",
                 "queue.py",
-                "tokens.py",
             },
         )
 

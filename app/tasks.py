@@ -1,6 +1,6 @@
 """异步图片任务：持久化状态 + 后台线程执行 + 重启恢复。
 
-* 任务输入（prompt/图片）只保存在进程内，不落库；结果只保存媒体 ID 与 usage；
+* 任务输入（prompt/图片）只保存在进程内，不落库；结果只保存媒体 ID；
 * 状态：queued → running → success/error；重启时未完成任务统一标记 error；
 * 进度只保存固定步骤名（不含上游原文/凭据）；
 """
@@ -79,7 +79,6 @@ def _update(conn: sqlite3.Connection, task_id: str, **fields: Any) -> None:
     allowed = {
         "status",
         "image_ids",
-        "usage_json",
         "error_code",
         "progress",
         "account_id",
@@ -130,16 +129,11 @@ def _run(
             else gateway.edit(contract, progress=progress)
         )
         image_ids = [image.id for image in outcome.images]
-        usage = {
-            "image_count": len(outcome.images),
-            "bytes": sum(len(payload) for payload in outcome.payloads),
-        }
         _update(
             conn,
             task_id,
             status="success",
             image_ids=json.dumps(image_ids, separators=(",", ":")),
-            usage_json=json.dumps(usage, separators=(",", ":")),
             progress="completed",
             finished_at=_now(),
         )
@@ -226,12 +220,6 @@ def _row_to_item(row: sqlite3.Row, *, media: MediaService | None) -> dict[str, A
                 image_ids = [str(item) for item in value if isinstance(item, str)]
         except (ValueError, RecursionError):
             image_ids = []
-    usage = None
-    if row["usage_json"]:
-        try:
-            usage = json.loads(row["usage_json"])
-        except (ValueError, RecursionError):
-            usage = None
     data = []
     if media is not None:
         for image_id in image_ids:
@@ -251,8 +239,6 @@ def _row_to_item(row: sqlite3.Row, *, media: MediaService | None) -> dict[str, A
         "progress": row["progress"] or "",
         "data": data,
     }
-    if usage is not None:
-        item["usage"] = usage
     if row["error_code"]:
         item["error"] = {"code": str(row["error_code"])}
     return item
@@ -261,7 +247,7 @@ def _row_to_item(row: sqlite3.Row, *, media: MediaService | None) -> dict[str, A
 def _select_sql(where: str) -> str:
     return (
         "SELECT id, key_id, key_name, mode, status, model, size, quality, "
-        "response_format, image_ids, usage_json, error_code, progress, "
+        "response_format, image_ids, error_code, progress, "
         "account_id, conversation_id, created_at, updated_at "
         f"FROM image_tasks{where}"
     )

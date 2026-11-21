@@ -202,7 +202,6 @@ class ImageGateway:
                         pass
                 adapter = ChatGPTImageAdapter(
                     accounts,
-                    upstream_model=self._settings.upstream_model,
                     poll_timeout_seconds=self._settings.upstream_poll_timeout_seconds,
                     sse_cap_seconds=self._settings.upstream_timeout_seconds,
                     remove_conversation=self._settings.upstream_remove_conversation,

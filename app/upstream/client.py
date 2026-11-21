@@ -54,7 +54,6 @@ __all__ = [
 BASE_URL: Final = "https://chatgpt.com"
 DEFAULT_CLIENT_VERSION: Final = "prod-a194cd50d4416d3c0b47c740f206b12ce60f5887"
 DEFAULT_CLIENT_BUILD_NUMBER: Final = "6708908"
-DEFAULT_UPSTREAM_MODEL: Final = "auto"
 
 _POW_SCRIPT: Final = "https://chatgpt.com/backend-api/sentinel/sdk.js"
 _IMAGE_POLL_INITIAL_WAIT: Final = 8.0
@@ -95,14 +94,14 @@ def build_image_prompt(prompt: str, size: str | None, quality: str | None) -> st
     return f"{text}\n\n{''.join(hints)}" if hints else text
 
 
-def upstream_model_for(model: str, default: str = DEFAULT_UPSTREAM_MODEL) -> str:
-    """解析目录 ID 对应的实际上游模型；配置默认值仅用于空模型兜底。"""
+def upstream_model_for(model: str) -> str:
+    """解析目录 ID 对应的实际上游模型（去掉套餐前缀）。"""
     value = str(model or "").strip().lower()
     for prefix in ("plus-", "team-", "pro-"):
         if value.startswith(prefix):
             value = value[len(prefix) :]
             break
-    return value or default or DEFAULT_UPSTREAM_MODEL
+    return value
 
 
 @dataclass

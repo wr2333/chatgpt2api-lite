@@ -31,7 +31,6 @@ PACKAGE_DIR = ROOT / "app" / "runtime_settings"
 
 EXPECTED_KEYS = (
     "queue.max_concurrency",
-    "queue.capacity",
     "queue.max_wait_seconds",
     "queue.retry_after_seconds",
     "media.retention_days",
@@ -41,7 +40,6 @@ EXPECTED_KEYS = (
 
 DEFAULTS = {
     "queue.max_concurrency": 1,
-    "queue.capacity": 10,
     "queue.max_wait_seconds": 300,
     "queue.retry_after_seconds": 5,
     "media.retention_days": 30,
@@ -70,7 +68,7 @@ CREATE TABLE audit_log (
 
 
 def form_payload(**overrides: str) -> dict[str, str]:
-    """由内置默认构造 7 字段表单文本。"""
+    """由内置默认构造 6 字段表单文本。"""
     payload = {spec.form_name: str(spec.default) for spec in RUNTIME_SETTING_SPECS}
     payload.update(overrides)
     return payload
@@ -79,13 +77,12 @@ def form_payload(**overrides: str) -> dict[str, str]:
 class RuntimeSettingsModelTests(unittest.TestCase):
     def test_fixed_whitelist_keys_form_fields_and_defaults(self) -> None:
         self.assertEqual(RUNTIME_SETTING_KEYS, EXPECTED_KEYS)
-        self.assertEqual(len(RUNTIME_SETTING_KEYS), 7)
-        self.assertEqual(len(set(RUNTIME_SETTING_KEYS)), 7)
+        self.assertEqual(len(RUNTIME_SETTING_KEYS), 6)
+        self.assertEqual(len(set(RUNTIME_SETTING_KEYS)), 6)
         self.assertEqual(
             RUNTIME_FORM_FIELDS,
             (
                 "queue_max_concurrency",
-                "queue_capacity",
                 "queue_max_wait_seconds",
                 "queue_retry_after_seconds",
                 "media_retention_days",
@@ -99,7 +96,6 @@ class RuntimeSettingsModelTests(unittest.TestCase):
             [(s.minimum, s.maximum) for s in RUNTIME_SETTING_SPECS if s.kind == "int"],
             [
                 (1, 4),
-                (1, 10_000),
                 (1, 86_400),
                 (1, 3_600),
                 (1, 3_650),
@@ -128,19 +124,18 @@ class RuntimeSettingsModelTests(unittest.TestCase):
         snapshot = decode_runtime_settings(
             {
                 "unknown.key": "{not-json",
-                "queue.capacity": "42",
+                "queue.max_concurrency": "4",
                 "model.alias": '{"a":1}',
             }
         )
-        self.assertEqual(snapshot.values.queue_capacity, 42)
-        self.assertEqual(snapshot.values.queue_max_concurrency, 1)
-        self.assertEqual(snapshot.saved_keys, frozenset({"queue.capacity"}))
+        self.assertEqual(snapshot.values.queue_max_concurrency, 4)
+        self.assertEqual(snapshot.values.queue_max_wait_seconds, 300)
+        self.assertEqual(snapshot.saved_keys, frozenset({"queue.max_concurrency"}))
 
     def test_valid_overrides_decode_with_strict_types(self) -> None:
         snapshot = decode_runtime_settings(
             {
                 "queue.max_concurrency": "4",
-                "queue.capacity": "10000",
                 "queue.max_wait_seconds": "86400",
                 "queue.retry_after_seconds": "3600",
                 "media.retention_days": "3650",
@@ -149,7 +144,6 @@ class RuntimeSettingsModelTests(unittest.TestCase):
             }
         )
         self.assertEqual(snapshot.values.queue_max_concurrency, 4)
-        self.assertEqual(snapshot.values.queue_capacity, 10_000)
         self.assertEqual(snapshot.values.queue_max_wait_seconds, 86_400)
         self.assertEqual(snapshot.values.queue_retry_after_seconds, 3_600)
         self.assertEqual(snapshot.values.media_retention_days, 3_650)
@@ -207,14 +201,12 @@ class RuntimeSettingsModelTests(unittest.TestCase):
         values = parse_form_settings(
             form_payload(
                 queue_max_concurrency="4",
-                queue_capacity="0010",
                 queue_max_wait_seconds="86400",
                 queue_retry_after_seconds="1",
                 media_retention_days="3650",
             )
         )
         self.assertEqual(values.queue_max_concurrency, 4)
-        self.assertEqual(values.queue_capacity, 10)
         self.assertEqual(values.media_retention_days, 3_650)
         self.assertEqual(parse_form_settings(form_payload(refresh_interval_minutes="0")).refresh_interval_minutes, 0)
         self.assertEqual(parse_form_settings(form_payload(refresh_interval_minutes="1440")).refresh_interval_minutes, 1440)
@@ -244,7 +236,7 @@ class RuntimeSettingsModelTests(unittest.TestCase):
         for raw in bad_values:
             with self.subTest(raw=raw):
                 with self.assertRaises(RuntimeSettingsError) as caught:
-                    parse_form_settings(form_payload(queue_capacity=raw))
+                    parse_form_settings(form_payload(queue_max_concurrency=raw))
                 self.assertNotIn(raw or "<empty>", str(caught.exception))
 
     def test_ui_parser_requires_all_fields_and_rejects_unknown(self) -> None:
@@ -259,20 +251,20 @@ class RuntimeSettingsModelTests(unittest.TestCase):
         extra["queue.arbitrary"] = "1"
         with self.assertRaises(RuntimeSettingsError):
             parse_form_settings(extra)
-        not_mapping: object = [("queue_capacity", "1")]
+        not_mapping: object = [("queue_max_concurrency", "1")]
         with self.assertRaises(RuntimeSettingsError):
             parse_form_settings(not_mapping)  # type: ignore[arg-type]
         with self.assertRaises(RuntimeSettingsError):
-            parse_form_settings({**payload, "queue_capacity": 10})  # type: ignore[dict-item]
+            parse_form_settings({**payload, "queue_max_concurrency": 10})  # type: ignore[dict-item]
 
     def test_serialization_is_canonical_json_numbers(self) -> None:
-        self.assertEqual(encode_runtime_value("queue.capacity", 10), "10")
+        self.assertEqual(encode_runtime_value("queue.max_wait_seconds", 10), "10")
         self.assertEqual(
             encode_runtime_value("media.retention_days", 3_650),
             "3650",
         )
         with self.assertRaises(RuntimeSettingsError):
-            encode_runtime_value("queue.capacity", True)
+            encode_runtime_value("queue.max_wait_seconds", True)
         with self.assertRaises(RuntimeSettingsError):
             encode_runtime_value("unknown.key", 1)
         values = parse_form_settings(form_payload())
@@ -317,13 +309,13 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.assertEqual(self.service.resolve(), snapshot.values)
         self.assertFalse(self.conn.in_transaction)
 
-    def test_update_writes_exactly_fixed_five_rows(self) -> None:
-        values = self.service.update(form_payload(queue_capacity="42"))
-        self.assertEqual(values.queue_capacity, 42)
+    def test_update_writes_exactly_fixed_rows(self) -> None:
+        values = self.service.update(form_payload(queue_max_wait_seconds="42"))
+        self.assertEqual(values.queue_max_wait_seconds, 42)
         rows = self._rows()
         self.assertEqual(tuple(sorted(rows)), tuple(sorted(EXPECTED_KEYS)))
-        self.assertEqual(len(rows), 7)
-        self.assertEqual(rows["queue.capacity"], "42")
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows["queue.max_wait_seconds"], "42")
         self.assertEqual(rows["media.retention_days"], "30")
         self.assertEqual(self._audit_count(), 0)
         self.assertFalse(self.conn.in_transaction)
@@ -335,19 +327,19 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.assertRegex(timestamps.pop(), r"^\d{4}-\d{2}-\d{2}T.+Z$")
 
     def test_update_replaces_existing_saved_values(self) -> None:
-        self.service.update(form_payload(queue_capacity="7"))
-        self.service.update(form_payload(queue_capacity="8"))
-        self.assertEqual(self._rows()["queue.capacity"], "8")
-        self.assertEqual(len(self._rows()), 7)
+        self.service.update(form_payload(queue_max_wait_seconds="7"))
+        self.service.update(form_payload(queue_max_wait_seconds="8"))
+        self.assertEqual(self._rows()["queue.max_wait_seconds"], "8")
+        self.assertEqual(len(self._rows()), 6)
         self.assertFalse(self.conn.in_transaction)
 
     def test_invalid_input_writes_nothing_and_keeps_previous_rows(self) -> None:
         self.service.update(form_payload())
         before = self._rows()
-        for raw in ("", "x", "10001", " 5", "-1"):
+        for raw in ("", "x", "86401", " 5", "-1"):
             with self.subTest(raw=raw):
                 with self.assertRaises(RuntimeSettingsError):
-                    self.service.update(form_payload(queue_capacity=raw))
+                    self.service.update(form_payload(queue_max_wait_seconds=raw))
                 self.assertEqual(self._rows(), before)
         # 缺字段与未知字段同样在开启事务前失败。
         payload = form_payload()
@@ -375,8 +367,8 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
 
     def test_nested_update_uses_savepoint_and_outer_rollback_wins(self) -> None:
         self.conn.execute("BEGIN")
-        self.service.update(form_payload(queue_capacity="3"))
-        self.assertEqual(len(self._rows()), 7)
+        self.service.update(form_payload(queue_max_wait_seconds="3"))
+        self.assertEqual(len(self._rows()), 6)
         self.conn.execute("ROLLBACK")
         self.assertEqual(self._rows(), {})
         self.assertFalse(self.conn.in_transaction)
@@ -391,7 +383,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.assertIn("COMMIT", upper)
         self.assertNotIn("ROLLBACK", upper)
         self.assertEqual(
-            sum(1 for text in upper if text.startswith("INSERT INTO SETTINGS")), 7
+            sum(1 for text in upper if text.startswith("INSERT INTO SETTINGS")), 6
         )
 
     def test_invalid_saved_rows_fail_closed_for_every_key(self) -> None:

@@ -1,6 +1,7 @@
 # memory
 
 ## 当前基线
+- 2026-11-21 清理验证：已移除未接入的 queue.capacity、OAuthSettings/OAuthService 假接口、Settings.app_uid/gid、UPSTREAM_MODEL 与 token usage；真实账号测试表明 web conversation 不接受 quality/size/response_format/stream 硬参数，暂保留 prompt/本地语义；全量 `Ran 1142 tests, OK (skipped=16)`。
 - 2026-11-21 收尾验证：账号巡检间隔支持动态配置（默认 30 分钟、0 禁用、最大 1440）；adapter 将 `contract.entry.id` 映射为实际上游模型，generate/edit 均通过 `prepare` 与 `start_image_generation`；新增零间隔不执行 `_cycle` 定向测试。完整测试 `Ran 1216 tests, OK (skipped=16)`，`bash scripts/verify-phase0.sh` PASS。
 - 项目当前基线为 Debian 12 / 独立程序 / screen（Python 3.12、标准库 unittest），**真实 ChatGPT 图片服务可用**：同步/异步生成与编辑、`url`（稳定地址）/`b64_json`、`quality`、`mask`（只合入第一张图）、JSON 图片 URL/base64、SSE、动态模型目录。
 - 管理面 48 条路由：初始 admin/admin（强制改密，可改用户名+密码）、单管理员/会话/CSRF、API Key、账号列表/启停/删除/批量/刷新/凭据编辑（含 TOTP）/密码登录与自动/手动重登/掩码邮箱/成功失败统计/导出/本地上传与 CPA/Sub2API 持久化来源、浏览器/文本导入、OAuth 授权码登录、图片库（缩略图/日期筛选/ZIP/统计/压缩/单删批量删）、调用日志、运行参数。
@@ -15,7 +16,7 @@
 - 网络只在 `app/upstream`；`app/api` 只做鉴权/契约/线程池/固定错误/日志。
 - 凭据按单账号临时解密；密码登录的密码只内存使用并加密入库；日志不含 prompt/token。
 - 图片模型白名单静态（`gpt-image-2` 系），`/v1/models` 每次查上游模型目录（无缓存）；adapter 使用 contract entry ID 解析上游实际模型（例如 `plus-gpt-image-2` → `gpt-image-2`，`gpt-image-2.6-flare` 保持原值）。
-- 媒体 URL 稳定（随机 ID），不再依赖 TTL/签名；运行参数为队列四项、结果保留天数、账号巡检间隔与路由策略；磁盘最小可用空间固定 1 GiB。
+- 媒体 URL 稳定（随机 ID），不再依赖 TTL/签名；运行参数为队列三项、结果保留、账号巡检间隔与路由策略（queue.capacity 已移除）；磁盘最小可用空间固定 1 GiB。
 - 账号/媒体后台任务首轮延迟一个周期，避免启动与测试写盘/上游竞争。
 - 异步任务输入只驻内存；结果保存媒体 ID；重启未完成任务标记 `error/service_restarted`；不提供续轮询。
 - 密码登录：Auth0 + sentinel；支持邮箱+密码+TOTP（Base32 secret，账号有 2FA 时必填）；邮箱 OTP、短信、passkey 固定返回 `need_verification_code`（不自动取码）。密码重登仅对保存邮箱+密码的账号有效，TOTP 存在时才能通过 2FA；OAuth/导入账号没有密码/TOTP，需在账号编辑页补录，refresh token 失效时仍需重新导入。

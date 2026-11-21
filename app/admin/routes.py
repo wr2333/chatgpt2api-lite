@@ -787,7 +787,6 @@ def revoke_api_key(
 def update_runtime_settings(
     request: Request,
     queue_max_concurrency: str = Form(""),
-    queue_capacity: str = Form(""),
     queue_max_wait_seconds: str = Form(""),
     queue_retry_after_seconds: str = Form(""),
     media_retention_days: str = Form(""),
@@ -795,7 +794,7 @@ def update_runtime_settings(
     routing_strategy: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
-    """固定 7 字段运行参数更新：认证 → CSRF → must_change → 全字段校验/原子写。
+    """固定 6 字段运行参数更新：认证 → CSRF → must_change → 全字段校验/原子写。
 
     非法输入固定 400 重新渲染设置页（不回显任何提交值），成功 303 回固定
     ``/admin/settings``；不新增审计动作、不写审计、不接受任意键。
@@ -805,7 +804,6 @@ def update_runtime_settings(
         return _redirect("/admin/login")
     payload: dict[str, object] = {
         "queue_max_concurrency": queue_max_concurrency,
-        "queue_capacity": queue_capacity,
         "queue_max_wait_seconds": queue_max_wait_seconds,
         "queue_retry_after_seconds": queue_retry_after_seconds,
         "media_retention_days": media_retention_days,

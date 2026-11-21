@@ -174,7 +174,7 @@ class MaintenanceReloginTests(unittest.TestCase):
         from app.runtime_settings.models import RuntimeSettings, RuntimeSettingsSnapshot
         watcher = self.maint.AccountWatcher(SimpleNamespace(db_path=":memory:"), self.settings)
         snapshot = RuntimeSettingsSnapshot(
-            values=RuntimeSettings(1, 10, 300, 5, 30, 7, "round_robin"),
+            values=RuntimeSettings(1, 300, 5, 30, 7, "round_robin"),
             saved_keys=frozenset({"accounts.refresh_interval_minutes"}),
         )
         conn = mock.Mock()

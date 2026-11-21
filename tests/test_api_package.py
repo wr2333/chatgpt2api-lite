@@ -69,7 +69,6 @@ ROUTE_ALLOWED_MODULES = frozenset(
         "app.images.catalog",
         "app.logs",
         "app.images.models",
-        "app.images.tokens",
         "app.media.models",
         "app.security.aead",
         "app.upstream.errors",

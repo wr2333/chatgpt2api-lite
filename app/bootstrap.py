@@ -7,10 +7,10 @@
 
 迁移完成后（安全时点）依次：fail-closed 解析运行参数 → 过期/已消费下载令牌
 清理一次 → 过期媒体清理一次 → 崩溃遗留媒体清理一次（严格 ``.tmp-*`` 与无 DB
-记录的孤儿文件）→ OAuth 会话安全 purge → 管理员会话清理 → 管理员初始化，最后
+记录的孤儿文件）→ 管理员会话清理 → 管理员初始化，最后
 做导入暂存清理
 ``LocalImportStaging.purge()``：任一失败即 ``BootstrapError``，不静默启动。
-本阶段**没有** OAuth/导入/媒体定时后台任务，媒体清理时机只有“启动一次 +
+本阶段没有导入/媒体定时后台任务，媒体清理时机只有“启动一次 +
 （未来 adapter）每次 ``store_result`` 前”。
 
 ``allow_non_posix=True`` 仅为本机（Windows）fake-data 单测显式放宽非 POSIX 主机
@@ -35,8 +35,6 @@ from app.logging import get_logger
 from app.media.models import MediaStorageError
 from app.media.models import utc_now as media_utc_now
 from app.media.service import purge_expired_images
-from app.oauth import repository as oauth_repository
-from app.oauth.models import utc_now as oauth_utc_now
 from app.runtime_settings.models import RuntimeSettingsError
 from app.runtime_settings.service import RuntimeSettingsService
 from app.security import aead as field_crypto
@@ -139,14 +137,6 @@ def bootstrap(
         except (MediaStorageError, sqlite3.Error, OSError):
             raise BootstrapError(
                 "媒体清理失败：无法完成启动前的过期/遗留媒体清理"
-            ) from None
-        # 迁移完成后清理一次过期/已消费 OAuth 会话（无需 OAuth 已配置）。
-        # 本阶段仍无 OAuth 后台调度；失败一律 fail-fast 阻止启动。
-        try:
-            oauth_repository.purge_sessions(conn, now=oauth_utc_now())
-        except sqlite3.Error:
-            raise BootstrapError(
-                "OAuth 会话清理失败：无法完成启动前的过期会话清理"
             ) from None
         # Phase 4C：登录前/启动时的管理员会话安全清理，再确保唯一管理员。
         try:

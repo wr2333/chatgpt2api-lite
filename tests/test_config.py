@@ -101,8 +101,6 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(settings.base_url, "https://api.example.test")
             self.assertEqual(settings.max_body_bytes, 1024)
             self.assertEqual(settings.result_max_bytes, 512)
-            self.assertEqual(settings.app_uid, 10001)
-            self.assertEqual(settings.app_gid, 10001)
             self.assertEqual(settings.paths.data_dir, Path(tmp) / "data")
 
     def test_defaults_for_limits_and_ids(self) -> None:
@@ -110,8 +108,6 @@ class SettingsTests(unittest.TestCase):
         settings = Settings.from_environment(env)
         self.assertEqual(settings.max_body_bytes, 26_214_400)
         self.assertEqual(settings.result_max_bytes, 8_388_608)
-        self.assertEqual(settings.app_uid, 10_001)
-        self.assertEqual(settings.app_gid, 10_001)
 
     def test_refresh_account_interval_defaults(self) -> None:
         env = {"PUBLIC_BASE_URL": "https://api.example.test", "APP_DATA_DIR": "/tmp/x"}
@@ -150,12 +146,9 @@ class SettingsTests(unittest.TestCase):
                 "base_url",
                 "max_body_bytes",
                 "result_max_bytes",
-                "app_uid",
-                "app_gid",
                 "paths",
                 "upstream_proxy",
                 "upstream_impersonate",
-                "upstream_model",
                 "upstream_timeout_seconds",
                 "upstream_poll_timeout_seconds",
                 "upstream_max_attempts",

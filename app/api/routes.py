@@ -42,12 +42,6 @@ from app.db import connect
 from app.logs import record_call_for_paths
 from app.images import models as image_models
 from app.images.catalog import ResolvedEdit, ResolvedGeneration
-from app.images.tokens import (
-    count_image_inputs_tokens,
-    count_image_output_items_tokens,
-    estimate_text_tokens,
-    image_usage,
-)
 from app.media.models import DISK_LOW, MediaStorageError
 from app.security.aead import FieldCipher
 from app.upstream.errors import UpstreamError, api_error_code
@@ -372,21 +366,7 @@ def _images_payload(
             item["url"] = url
         item["revised_prompt"] = contract.prompt
         data.append(item)
-    inputs: object = ()
-    if isinstance(contract, ResolvedEdit):
-        inputs = tuple(image.data for image in contract.images)
-        if contract.mask is not None:
-            inputs = (*inputs, contract.mask.data)
-    usage = image_usage(
-        input_text_tokens=estimate_text_tokens(contract.prompt),
-        input_image_tokens=count_image_inputs_tokens(inputs),
-        output_tokens=count_image_output_items_tokens(
-            [{"_bytes": payload} for payload in outcome.payloads],
-            contract.size,
-            contract.quality or "auto",
-        ),
-    )
-    return {"created": created, "data": data, "usage": usage}
+    return {"created": created, "data": data}
 
 
 def _images_response(

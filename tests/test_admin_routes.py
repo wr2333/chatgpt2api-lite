@@ -25,7 +25,6 @@ ROUTE_DECORATOR_RE = re.compile(r'^@router\.(get|post)\("([^"]+)"\)$', re.MULTIL
 
 RUNTIME_FIELDS = (
     "queue_max_concurrency",
-    "queue_capacity",
     "queue_max_wait_seconds",
     "queue_retry_after_seconds",
     "media_retention_days",
@@ -1018,7 +1017,7 @@ class AdminTemplateRenderTests(unittest.TestCase):
             format_runtime_values,
         )
 
-        snapshot = decode_runtime_settings({"queue.capacity": "42"})
+        snapshot = decode_runtime_settings({"queue.max_wait_seconds": "42"})
         html = self._render(
             "admin_settings.html",
             csrf_token="c" * 64,
@@ -1596,7 +1595,6 @@ class AdminHttpFlowTests(unittest.TestCase):
     def _runtime_form(self, csrf: str, **overrides: str) -> dict[str, str]:
         data = {
             "queue_max_concurrency": "1",
-            "queue_capacity": "10",
             "queue_max_wait_seconds": "300",
             "queue_retry_after_seconds": "5",
             "media_retention_days": "30",
@@ -1644,14 +1642,14 @@ class AdminHttpFlowTests(unittest.TestCase):
         # CSRF 失败固定 403，不写入。
         denied = self.client.post(
             "/admin/settings/runtime",
-            data=self._runtime_form("0" * 64, queue_capacity="42"),
+            data=self._runtime_form("0" * 64, queue_max_wait_seconds="42"),
         )
         self.assertEqual(denied.status_code, 403)
 
         # 合法更新：303 固定回设置页 + 滑动 cookie + 落库。
         updated = self.client.post(
             "/admin/settings/runtime",
-            data=self._runtime_form(csrf, queue_capacity="42", refresh_interval_minutes="0"),
+            data=self._runtime_form(csrf, queue_max_wait_seconds="42", refresh_interval_minutes="0"),
         )
         self.assertEqual(updated.status_code, 303)
         self.assertEqual(updated.headers["location"], "/admin/settings")
@@ -1667,22 +1665,22 @@ class AdminHttpFlowTests(unittest.TestCase):
         # 非法输入固定 400 设置页，不回显提交值，且不落库。
         invalid = self.client.post(
             "/admin/settings/runtime",
-            data=self._runtime_form(self._csrf(page), queue_capacity="10001"),
+            data=self._runtime_form(self._csrf(page), queue_max_wait_seconds="86401"),
         )
         self.assertEqual(invalid.status_code, 400)
         self.assertIn("设置值无效", invalid.text)
-        self.assertNotIn("10001", invalid.text)
+        self.assertNotIn("86401", invalid.text)
         self._assert_slide_cookie(invalid, token)
         after = self.client.get("/admin/settings")
         self.assertIn('value="42"', after.text)
-        self.assertNotIn('value="10001"', after.text)
+        self.assertNotIn('value="86401"', after.text)
 
         # 已存在的非法已保存值 fail-closed 为固定 500，不渲染原始值。
         conn = connect(self.settings.paths.db_path)
         try:
             conn.execute(
                 "UPDATE settings SET value_json = ? WHERE key = ?",
-                ("{broken", "queue.capacity"),
+                ("{broken", "queue.max_wait_seconds"),
             )
             conn.commit()
         finally:

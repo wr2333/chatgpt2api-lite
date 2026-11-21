@@ -18,12 +18,11 @@ __all__ = [
     "upsert_runtime_row",
 ]
 
-# 固定 SELECT：只读取白名单 7 键，未知行不会返回。
+# 固定 SELECT：只读取白名单 6 键，未知行不会返回。
 _SELECT_SQL = """
 SELECT key, value_json FROM settings
 WHERE key IN (
     'queue.max_concurrency',
-    'queue.capacity',
     'queue.max_wait_seconds',
     'queue.retry_after_seconds',
     'media.retention_days',
@@ -45,7 +44,7 @@ _KEYS = frozenset(RUNTIME_SETTING_KEYS)
 
 
 def read_runtime_rows(conn: sqlite3.Connection) -> dict[str, str]:
-    """只读取固定白名单 7 键的原始 ``value_json`` 文本。"""
+    """只读取固定白名单 6 键的原始 ``value_json`` 文本。"""
     rows = conn.execute(_SELECT_SQL).fetchall()
     return {str(row[0]): str(row[1]) for row in rows}
 

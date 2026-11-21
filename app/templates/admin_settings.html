@@ -35,11 +35,6 @@
         <span class="hint">{% if "queue_max_concurrency" in saved_fields %}已保存{% else %}默认{% endif %}</span>
       </div>
       <div class="field">
-        <label class="label" for="queue_capacity">队列容量</label>
-        <input class="input" id="queue_capacity" name="queue_capacity" type="text" value="{{ runtime_text.queue_capacity }}" inputmode="numeric" autocomplete="off" required>
-        <span class="hint">{% if "queue_capacity" in saved_fields %}已保存{% else %}默认{% endif %}</span>
-      </div>
-      <div class="field">
         <label class="label" for="queue_max_wait_seconds">最大等待（秒）</label>
         <input class="input" id="queue_max_wait_seconds" name="queue_max_wait_seconds" type="text" value="{{ runtime_text.queue_max_wait_seconds }}" inputmode="numeric" autocomplete="off" required>
         <span class="hint">{% if "queue_max_wait_seconds" in saved_fields %}已保存{% else %}默认{% endif %}</span>
