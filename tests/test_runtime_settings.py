@@ -35,6 +35,7 @@ EXPECTED_KEYS = (
     "queue.max_wait_seconds",
     "queue.retry_after_seconds",
     "media.retention_days",
+    "routing.strategy",
 )
 
 DEFAULTS = {
@@ -43,6 +44,7 @@ DEFAULTS = {
     "queue.max_wait_seconds": 300,
     "queue.retry_after_seconds": 5,
     "media.retention_days": 30,
+    "routing.strategy": "round_robin",
 }
 
 CREATE_SETTINGS = """
@@ -75,8 +77,8 @@ def form_payload(**overrides: str) -> dict[str, str]:
 class RuntimeSettingsModelTests(unittest.TestCase):
     def test_fixed_whitelist_keys_form_fields_and_defaults(self) -> None:
         self.assertEqual(RUNTIME_SETTING_KEYS, EXPECTED_KEYS)
-        self.assertEqual(len(RUNTIME_SETTING_KEYS), 5)
-        self.assertEqual(len(set(RUNTIME_SETTING_KEYS)), 5)
+        self.assertEqual(len(RUNTIME_SETTING_KEYS), 6)
+        self.assertEqual(len(set(RUNTIME_SETTING_KEYS)), 6)
         self.assertEqual(
             RUNTIME_FORM_FIELDS,
             (
@@ -85,12 +87,13 @@ class RuntimeSettingsModelTests(unittest.TestCase):
                 "queue_max_wait_seconds",
                 "queue_retry_after_seconds",
                 "media_retention_days",
+                "routing_strategy",
             ),
         )
         for spec in RUNTIME_SETTING_SPECS:
             self.assertEqual(spec.default, DEFAULTS[spec.key], msg=spec.key)
         self.assertEqual(
-            [(s.minimum, s.maximum) for s in RUNTIME_SETTING_SPECS],
+            [(s.minimum, s.maximum) for s in RUNTIME_SETTING_SPECS if s.kind == "int"],
             [
                 (1, 4),
                 (1, 10_000),
@@ -100,6 +103,14 @@ class RuntimeSettingsModelTests(unittest.TestCase):
             ],
         )
         self.assertEqual(INVALID_RUNTIME_SETTINGS, "设置值无效")
+        self.assertEqual(parse_form_settings(form_payload()).routing_strategy, "round_robin")
+        self.assertEqual(decode_runtime_settings({"routing.strategy": '"fill"'}).values.routing_strategy, "fill")
+        for invalid in ('"bad"', "1", "true", "null", "{}"):
+            with self.assertRaises(RuntimeSettingsError):
+                decode_runtime_settings({"routing.strategy": invalid})
+        with self.assertRaises(RuntimeSettingsError):
+            parse_form_settings(form_payload(routing_strategy="invalid"))
+        self.assertEqual(encode_runtime_value("routing.strategy", "fill"), '"fill"')
 
     def test_missing_rows_fall_back_to_defaults(self) -> None:
         snapshot = decode_runtime_settings({})
@@ -129,6 +140,7 @@ class RuntimeSettingsModelTests(unittest.TestCase):
                 "queue.max_wait_seconds": "86400",
                 "queue.retry_after_seconds": "3600",
                 "media.retention_days": "3650",
+                "routing.strategy": '"fill"',
             }
         )
         self.assertEqual(snapshot.values.queue_max_concurrency, 4)
@@ -136,6 +148,7 @@ class RuntimeSettingsModelTests(unittest.TestCase):
         self.assertEqual(snapshot.values.queue_max_wait_seconds, 86_400)
         self.assertEqual(snapshot.values.queue_retry_after_seconds, 3_600)
         self.assertEqual(snapshot.values.media_retention_days, 3_650)
+        self.assertEqual(snapshot.values.routing_strategy, "fill")
         self.assertEqual(snapshot.saved_keys, frozenset(EXPECTED_KEYS))
 
     def test_every_int_key_rejects_non_int_json_and_bool(self) -> None:
@@ -304,7 +317,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.assertEqual(values.queue_capacity, 42)
         rows = self._rows()
         self.assertEqual(tuple(sorted(rows)), tuple(sorted(EXPECTED_KEYS)))
-        self.assertEqual(len(rows), 5)
+        self.assertEqual(len(rows), 6)
         self.assertEqual(rows["queue.capacity"], "42")
         self.assertEqual(rows["media.retention_days"], "30")
         self.assertEqual(self._audit_count(), 0)
@@ -320,7 +333,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.service.update(form_payload(queue_capacity="7"))
         self.service.update(form_payload(queue_capacity="8"))
         self.assertEqual(self._rows()["queue.capacity"], "8")
-        self.assertEqual(len(self._rows()), 5)
+        self.assertEqual(len(self._rows()), 6)
         self.assertFalse(self.conn.in_transaction)
 
     def test_invalid_input_writes_nothing_and_keeps_previous_rows(self) -> None:
@@ -358,7 +371,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
     def test_nested_update_uses_savepoint_and_outer_rollback_wins(self) -> None:
         self.conn.execute("BEGIN")
         self.service.update(form_payload(queue_capacity="3"))
-        self.assertEqual(len(self._rows()), 5)
+        self.assertEqual(len(self._rows()), 6)
         self.conn.execute("ROLLBACK")
         self.assertEqual(self._rows(), {})
         self.assertFalse(self.conn.in_transaction)
@@ -373,7 +386,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.assertIn("COMMIT", upper)
         self.assertNotIn("ROLLBACK", upper)
         self.assertEqual(
-            sum(1 for text in upper if text.startswith("INSERT INTO SETTINGS")), 5
+            sum(1 for text in upper if text.startswith("INSERT INTO SETTINGS")), 6
         )
 
     def test_invalid_saved_rows_fail_closed_for_every_key(self) -> None:

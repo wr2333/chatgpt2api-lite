@@ -50,6 +50,7 @@ _METADATA_COLUMNS = frozenset(
         "jwt_sub",
         "email_hash",
         "email_hint",
+        "source_type",
         "plan_type",
         "quota_snapshot",
         "quota_reset_at",

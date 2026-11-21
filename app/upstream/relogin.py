@@ -220,6 +220,10 @@ def attempt_relogin(
         _record_failure(accounts, local_id, "network_error")
         raise ReloginError("login_failed") from None
     accounts.store_login_result(local_id, result)
+    try:
+        accounts.quota(local_id, max_age_seconds=0)
+    except Exception:
+        pass
     clear_state(conn, local_id)
 
 

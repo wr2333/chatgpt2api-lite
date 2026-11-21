@@ -54,6 +54,14 @@
         <input class="input" id="media_retention_days" name="media_retention_days" type="text" value="{{ runtime_text.media_retention_days }}" inputmode="numeric" autocomplete="off" required>
         <span class="hint">{% if "media_retention_days" in saved_fields %}已保存{% else %}默认{% endif %}</span>
       </div>
+      <div class="field">
+        <label class="label" for="routing_strategy">路由策略</label>
+        <select class="input" id="routing_strategy" name="routing_strategy" required>
+          <option value="round_robin"{% if runtime_text.routing_strategy == "round_robin" %} selected{% endif %}>轮询</option>
+          <option value="fill"{% if runtime_text.routing_strategy == "fill" %} selected{% endif %}>填充</option>
+        </select>
+        <span class="hint">{% if "routing_strategy" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      </div>
     </div>
     <div class="form-actions">
       <button class="button" type="submit">保存运行参数</button>

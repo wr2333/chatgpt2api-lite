@@ -7,6 +7,7 @@
 - 对外：`/v1/models`、`/v1/images/generations`、`/v1/images/edits`；`/api/image-tasks` 4 条；公开媒体 `GET /media/images/{id}`（随机 ID 即能力凭据，不接受 query）。
 - 当前为 demo 目标 schema：迁移当前 `0011_remote_sources.sql`（0001–0011 连续，无 0012）；`accounts.proxy` 不存在；密码/TOTP 等凭据只存 `account_secrets` 密文（白名单含 `totp_secret`），无明文列。不保留旧库兼容，部署/升级必须使用全新空 `data/`（旧 data 不要直接升级，备份后清空/重建）。
 - 后台线程：账号巡检默认 30 分钟（`REFRESH_ACCOUNT_INTERVAL_MINUTES`，0 禁用，范围 0..1440，首轮延迟）；保活候选按 `account_secrets.refresh_token.updated_at` 是否超过 3 天判断（不按 `last_refresh_at`）；生成请求仍会惰性刷新 token；媒体清理（默认 30 分钟，首轮延迟）；无 broker/多 worker。账号编辑/密码登录/导入页无代理输入，导入的 `proxy`/`proxy_url`/`proxyUrl` 静默丢弃；上游 HTTP/OAuth/密码登录/远端拉号/图片输入使用全局 `settings.upstream_proxy`（`UPSTREAM_PROXY`，默认留空）。
+- 账号来源：密码+TOTP 登录标记为 TOTP（已有账号登录后也会更新）；OAuth callback 仍为 OAuth。登录/重登/成功生成后尽力刷新额度，账号页无需手动刷新。设置页路由策略：`round_robin` 轮询（默认）或 `fill` 填充（固定最早 active 账号，耗尽后切下一个）。
 - 自动重登：仅针对明确 auth/token 失效（refresh token/401），由后台巡检触发，不因额度耗尽、内容策略或普通网络错误触发；失败冷却 30 分钟、24 小时最多 3 次，成功清零并恢复 active；手动按钮绕过冷却但同样记录状态。需要已保存邮箱+密码；TOTP 存在时才能过 2FA，邮箱 OTP/短信/passkey 不自动处理。
 
 ## 已定决策
@@ -27,7 +28,7 @@
 - 密码登录：真实邮箱+密码+TOTP 已实测成功（`mfa_challenge` → issue_challenge → TOTP verify → token 兑换），随后 user info 返回 plan free、quota 5。
 - refresh token 轮换已实测；自动重登服务路径已用临时库真实登录验证并恢复 active，后台巡检定时触发时序未单独实测。
 - 浏览器/文本导入页 200；OAuth 开始页生成 authorize URL；Token 文本导入生成预览；远端来源添加/列表 303/200。
-- 全量 `python -m unittest discover -s tests -t .` = `Ran 1197 tests, OK (skipped=16)`；`bash scripts/verify-phase0.sh` = PASS。
+- 全量 `python -m unittest discover -s tests -t .` = `Ran 1211 tests, OK (skipped=16)`；`bash scripts/verify-phase0.sh` = PASS。
 
 ## 外部验证（不是待开发功能）
 - 独立程序已在 Debian 12 实测运行；Caddy/HTTPS 反代与 GitHub Actions 首次真实构建仍待验证。
@@ -40,4 +41,4 @@
 - 必要开发 = 无；等待 Master 指定（候选：文本对话、Codex 图片模型、真实远端服务器导入验证）。
 
 ## 最新定向验证
-- `python -m compileall -q app tests scripts` OK；全量 unittest `Ran 1197 tests, OK (skipped=16)`；`bash scripts/verify-phase0.sh` PASS；`scripts/smoke_features.py` 真实验证任务/SSE/mask/媒体库；`.smoke-data/` 已忽略。
+- `python -m compileall -q app tests scripts` OK；全量 unittest `Ran 1211 tests, OK (skipped=16)`；`bash scripts/verify-phase0.sh` PASS；`scripts/smoke_features.py` 真实验证任务/SSE/mask/媒体库；`.smoke-data/` 已忽略。

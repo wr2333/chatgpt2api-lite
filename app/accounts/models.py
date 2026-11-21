@@ -152,6 +152,7 @@ class SecretAccessError(AccountError):
 
 
 class SourceType(str, Enum):
+    TOTP = "totp"
     CPA = "cpa"
     SUB2API = "sub2api"
     GENERIC_JSON = "generic_json"

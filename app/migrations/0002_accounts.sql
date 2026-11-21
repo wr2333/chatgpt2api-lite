@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
     CHECK (
         source_type IN (
-            'cpa', 'sub2api', 'generic_json', 'txt', 'session', 'codex', 'oauth'
+            'cpa', 'sub2api', 'generic_json', 'txt', 'session', 'codex', 'oauth', 'totp'
         )
     ),
     CHECK (

@@ -448,6 +448,7 @@ class AccountService:
         email: str | None = None,
         password: str | None = None,
         totp_secret: str | None = None,
+        source_type: SourceType | None = None,
         actor: str = "admin",
         ip: str | None = None,
     ) -> AccountView:
@@ -488,6 +489,8 @@ class AccountService:
                     raise AccountNotFound("账号不存在")
 
                 metadata: dict[str, object] = {}
+                if source_type is not None:
+                    metadata["source_type"] = SourceType.parse(source_type).value
                 if "email" in updates:
                     assert updates["email"] is not None
                     new_hash = self._email_hash(updates["email"])

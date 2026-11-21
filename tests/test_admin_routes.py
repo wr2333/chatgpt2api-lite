@@ -29,6 +29,7 @@ RUNTIME_FIELDS = (
     "queue_max_wait_seconds",
     "queue_retry_after_seconds",
     "media_retention_days",
+    "routing_strategy",
 )
 EXPECTED_ROUTES = {
     ("get", "/"),
@@ -1598,6 +1599,7 @@ class AdminHttpFlowTests(unittest.TestCase):
             "queue_max_wait_seconds": "300",
             "queue_retry_after_seconds": "5",
             "media_retention_days": "30",
+            "routing_strategy": "round_robin",
             "csrf": csrf,
         }
         data.update(overrides)
@@ -1625,12 +1627,14 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertEqual(changed.status_code, 303)
         self.assertEqual(self._login(NEW_PASSWORD).status_code, 303)
 
-        # 设置页渲染 5 个默认值输入 + CSRF。
+        # 设置页渲染运行参数 + CSRF。
         settings_page = self.client.get("/admin/settings")
         self.assertEqual(settings_page.status_code, 200)
         self.assertIn('name="csrf"', settings_page.text)
         for name in RUNTIME_FIELDS:
             self.assertIn(f'name="{name}"', settings_page.text)
+        self.assertIn('<option value="round_robin" selected>轮询</option>', settings_page.text)
+        self.assertIn('<option value="fill">填充</option>', settings_page.text)
         self.assertIn('value="1"', settings_page.text)
         self.assertIn('value="30"', settings_page.text)
         csrf = self._csrf(settings_page)

@@ -1,7 +1,7 @@
-"""运行参数（Phase 5A）固定白名单模型：8 键、严格类型、固定安全错误。
+"""运行参数（Phase 5A）固定白名单模型：6 键、严格类型、固定安全错误。
 
 边界（本模块零 I/O）：
-* 只有固定 8 个键，**不接受任意 key**、任意 JSON 结构或模型目录；
+* 只有固定 6 个键，**不接受任意 key**、任意 JSON 结构或模型目录；
 * 内置默认值即 Phase 5A 定格值，缺失行回落到默认；
 * 已保存值按严格 JSON 类型解析：整型键只接受真实 JSON int（``bool`` 拒绝），
   比例键只接受有限 JSON number（解析为 ``Decimal``；``bool``/字符串/``null``/
@@ -55,10 +55,11 @@ class RuntimeSettingSpec:
     key: str
     form_name: str
     label: str
-    kind: str  # "int" | "decimal"
-    default: int | Decimal
-    minimum: int | Decimal
-    maximum: int | Decimal
+    kind: str  # "int" | "decimal" | "enum"
+    default: int | Decimal | str
+    minimum: int | Decimal | None = None
+    maximum: int | Decimal | None = None
+    choices: tuple[str, ...] = ()
 
 
 RUNTIME_SETTING_SPECS: tuple[RuntimeSettingSpec, ...] = (
@@ -107,6 +108,14 @@ RUNTIME_SETTING_SPECS: tuple[RuntimeSettingSpec, ...] = (
         minimum=1,
         maximum=3_650,
     ),
+    RuntimeSettingSpec(
+        key="routing.strategy",
+        form_name="routing_strategy",
+        label="路由策略",
+        kind="enum",
+        default="round_robin",
+        choices=("round_robin", "fill"),
+    ),
 )
 
 RUNTIME_SETTING_KEYS: tuple[str, ...] = tuple(spec.key for spec in RUNTIME_SETTING_SPECS)
@@ -131,6 +140,7 @@ class RuntimeSettings:
     queue_max_wait_seconds: int
     queue_retry_after_seconds: int
     media_retention_days: int
+    routing_strategy: str = "round_robin"
 
     def __repr__(self) -> str:  # pragma: no cover - 仅用于隐藏值
         return "RuntimeSettings()"
@@ -175,7 +185,11 @@ def _reject_constant(_token: str) -> Any:
     raise ValueError("non-finite number")
 
 
-def _coerce_json_value(spec: RuntimeSettingSpec, value: object) -> int | Decimal:
+def _coerce_json_value(spec: RuntimeSettingSpec, value: object) -> int | Decimal | str:
+    if spec.kind == "enum":
+        if not isinstance(value, str) or value not in spec.choices:
+            raise _fail()
+        return value
     if spec.kind == "int":
         # 严格类型：bool 是 int 子类，必须先排除；float/字符串等同样拒绝。
         if type(value) is not int:
@@ -237,6 +251,10 @@ def encode_runtime_value(key: str, value: object) -> str:
     spec = _SPECS_BY_KEY.get(key)
     if spec is None:
         raise _fail()
+    if spec.kind == "enum":
+        if not isinstance(value, str) or value not in spec.choices:
+            raise _fail()
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     if spec.kind == "int":
         if type(value) is not int:
             raise _fail()
@@ -247,7 +265,7 @@ def encode_runtime_value(key: str, value: object) -> str:
 
 
 def encode_runtime_settings(values: RuntimeSettings) -> dict[str, str]:
-    """把 8 个值编码为 ``settings.key -> value_json``（键顺序固定）。"""
+    """把 6 个值编码为 ``settings.key -> value_json``（键顺序固定）。"""
     if not isinstance(values, RuntimeSettings):
         raise _fail()
     return {
@@ -257,9 +275,16 @@ def encode_runtime_settings(values: RuntimeSettings) -> dict[str, str]:
 
 
 def format_runtime_values(values: RuntimeSettings) -> dict[str, str]:
-    """把 8 个值格式化为规范化文本（用于 UI 回显，与 JSON 数字一致）。"""
+    """把 6 个值格式化为规范化文本（用于 UI 回显，与 JSON 数字一致）。"""
     encoded = encode_runtime_settings(values)
-    return {spec.form_name: encoded[spec.key] for spec in RUNTIME_SETTING_SPECS}
+    return {
+        spec.form_name: (
+            str(getattr(values, spec.form_name))
+            if spec.kind == "enum"
+            else encoded[spec.key]
+        )
+        for spec in RUNTIME_SETTING_SPECS
+    }
 
 
 def _parse_int_text(spec: RuntimeSettingSpec, raw: str) -> int:
@@ -279,7 +304,7 @@ def _parse_decimal_text(spec: RuntimeSettingSpec, raw: str) -> Decimal:
 
 
 def parse_form_settings(payload: Mapping[str, object]) -> RuntimeSettings:
-    """严格解析管理表单的 8 个文本字段（先全字段校验，再由 service 写库）。
+    """严格解析管理表单的 6 个文本字段（先全字段校验，再由 service 写库）。
 
     缺字段、未知字段、非字符串值、空白/符号/指数/非 ASCII 数字、越界与非有限
     比例一律 :class:`RuntimeSettingsError`，绝不回显输入。
@@ -296,7 +321,11 @@ def parse_form_settings(payload: Mapping[str, object]) -> RuntimeSettings:
         raw = payload[spec.form_name]
         if not isinstance(raw, str):
             raise _fail()
-        if spec.kind == "int":
+        if spec.kind == "enum":
+            if raw not in spec.choices:
+                raise _fail()
+            values[spec.form_name] = raw
+        elif spec.kind == "int":
             values[spec.form_name] = _parse_int_text(spec, raw)
         else:
             values[spec.form_name] = _parse_decimal_text(spec, raw)

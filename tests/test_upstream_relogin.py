@@ -113,11 +113,14 @@ class ReloginStateTests(unittest.TestCase):
                 "email": "user1@example.test",
             }
         )
-        with mock.patch.object(relogin_module, "login_with_password", fake):
+        with mock.patch.object(relogin_module, "login_with_password", fake), mock.patch.object(
+            self.accounts, "quota", wraps=self.accounts.quota
+        ) as quota:
             result = attempt_relogin(
                 self.conn, self.accounts, account_id, automatic=False, now=self.now
             )
         self.assertIsNone(result)
+        quota.assert_called_once_with(account_id, max_age_seconds=0)
         view = get_account(self.conn, account_id)
         self.assertIs(view.status, AccountStatus.ACTIVE)
         self.assertIsNone(view.last_error)

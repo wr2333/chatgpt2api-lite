@@ -245,6 +245,7 @@ STATUS_LABELS = {
     AccountStatus.DISABLED.value: "已禁用",
 }
 SOURCE_LABELS = {
+    SourceType.TOTP.value: "TOTP",
     SourceType.CPA.value: "CPA",
     SourceType.SUB2API.value: "Sub2API",
     SourceType.GENERIC_JSON.value: "通用 JSON",
@@ -790,9 +791,10 @@ def update_runtime_settings(
     queue_max_wait_seconds: str = Form(""),
     queue_retry_after_seconds: str = Form(""),
     media_retention_days: str = Form(""),
+    routing_strategy: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
-    """固定 8 字段运行参数更新：认证 → CSRF → must_change → 全字段校验/原子写。
+    """固定 6 字段运行参数更新：认证 → CSRF → must_change → 全字段校验/原子写。
 
     非法输入固定 400 重新渲染设置页（不回显任何提交值），成功 303 回固定
     ``/admin/settings``；不新增审计动作、不写审计、不接受任意键。
@@ -806,6 +808,7 @@ def update_runtime_settings(
         "queue_max_wait_seconds": queue_max_wait_seconds,
         "queue_retry_after_seconds": queue_retry_after_seconds,
         "media_retention_days": media_retention_days,
+        "routing_strategy": routing_strategy,
     }
     if tuple(payload) != RUNTIME_FORM_FIELDS:  # pragma: no cover - 防御性
         return _fixed(500, "服务器错误")
@@ -2060,7 +2063,7 @@ def _login_candidate(
         verify_tls=bool(getattr(settings, "upstream_verify_tls", True)),
     )
     return AccountCandidate(
-        source_type=SourceType.OAUTH,
+        source_type=SourceType.TOTP,
         access_token=result["access_token"],
         refresh_token=result.get("refresh_token") or None,
         id_token=result.get("id_token") or None,
@@ -2121,6 +2124,7 @@ def password_login_account(
             except Exception:
                 return _fixed(502, "登录失败")
             existing = accounts.find_id_by_email(candidate.email) if candidate.email else None
+            local_id = existing
             try:
                 if existing:
                     accounts.update_credentials(
@@ -2131,15 +2135,21 @@ def password_login_account(
                         email=candidate.email,
                         password=candidate.password,
                         totp_secret=candidate.totp_secret,
+                        source_type=SourceType.TOTP,
                     )
                 else:
-                    accounts.create_accounts([candidate], actor="admin")
+                    local_id = accounts.create_accounts([candidate], actor="admin")[0]
             except (ValidationError, AccountError):
                 return _fixed(400, "请求无效")
     except AdminError:
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
+    if local_id:
+        try:
+            refresh_account(settings.paths, settings, local_id)
+        except Exception:
+            pass
     return _slide_session(_redirect(ACCOUNTS_PATH), token)
 
 

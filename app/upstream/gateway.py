@@ -126,7 +126,9 @@ class ImageGateway:
             accounts = self._accounts(conn)
             runtime = RuntimeSettingsService(conn).resolve()
             plan_type = plan_type_for_model(contract.entry.id)
-            candidates = accounts.candidate_ids(plan_type=plan_type)
+            candidates = accounts.candidate_ids(
+                plan_type=plan_type, strategy=runtime.routing_strategy
+            )
             if not candidates:
                 raise UpstreamUnavailable()
             limit = runtime.queue_max_concurrency
@@ -218,6 +220,10 @@ class ImageGateway:
                 )
                 urls = tuple(media.build_public_url(item.id) for item in stored)
                 accounts.record_success(account_id)
+                try:
+                    accounts.quota(account_id, max_age_seconds=0)
+                except Exception:
+                    pass
                 return (
                     GenerationOutcome(
                         images=stored,

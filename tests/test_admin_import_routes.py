@@ -72,6 +72,15 @@ class ImportRouteStaticTests(unittest.TestCase):
             path.rsplit("/", 1)[-1] for _method, path in actual
         })
 
+    def test_password_login_refreshes_account_best_effort_and_marks_totp(self) -> None:
+        body = function_source("password_login_account")
+        self.assertIn("source_type=SourceType.TOTP", body)
+        self.assertIn("accounts.create_accounts([candidate], actor=\"admin\")[0]", body)
+        self.assertIn("refresh_account(settings.paths, settings, local_id)", body)
+        self.assertIn("except Exception:", body[body.index("refresh_account("):])
+        self.assertIn("return _slide_session(_redirect(ACCOUNTS_PATH), token)", body)
+        self.assertIn("source_type=SourceType.TOTP", function_source("_login_candidate"))
+
     def test_oauth_finish_refreshes_created_or_updated_account_best_effort(self) -> None:
         body = function_source("oauth_login_finish")
         self.assertIn("local_id", body)

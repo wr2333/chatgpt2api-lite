@@ -141,15 +141,26 @@ class UpstreamAccounts:
         self._oauth_client_id = oauth_client_id or OAUTH_CLIENT_ID
 
     # ---------------------------------------------------------------- 候选
-    def candidate_ids(self, *, plan_type: str | None = None) -> list[str]:
-        """可参与调度的本地账号 ID（启用 + active/quota_exhausted + 套餐匹配）。"""
-        rows = self._conn.execute(
-            """
-            SELECT id, plan_type FROM accounts
-            WHERE disabled = 0 AND status IN ('active', 'quota_exhausted')
-            ORDER BY COALESCE(last_refresh_at, '') ASC, id ASC
-            """
-        ).fetchall()
+    def candidate_ids(
+        self, *, plan_type: str | None = None, strategy: str = "round_robin"
+    ) -> list[str]:
+        """可参与调度的本地账号 ID（套餐匹配）。"""
+        if strategy == "fill":
+            rows = self._conn.execute(
+                """
+                SELECT id, plan_type FROM accounts
+                WHERE disabled = 0 AND status = 'active'
+                ORDER BY created_at ASC, id ASC
+                """
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT id, plan_type FROM accounts
+                WHERE disabled = 0 AND status IN ('active', 'quota_exhausted')
+                ORDER BY COALESCE(last_refresh_at, '') ASC, id ASC
+                """
+            ).fetchall()
         wanted = str(plan_type or "").strip().lower()
         result: list[str] = []
         for row in rows:
