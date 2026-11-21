@@ -1,7 +1,7 @@
-"""运行参数（Phase 5A）固定白名单模型：6 键、严格类型、固定安全错误。
+"""运行参数（Phase 5A）固定白名单模型：7 键、严格类型、固定安全错误。
 
 边界（本模块零 I/O）：
-* 只有固定 6 个键，**不接受任意 key**、任意 JSON 结构或模型目录；
+* 只有固定 7 个键，**不接受任意 key**、任意 JSON 结构或模型目录；
 * 内置默认值即 Phase 5A 定格值，缺失行回落到默认；
 * 已保存值按严格 JSON 类型解析：整型键只接受真实 JSON int（``bool`` 拒绝），
   比例键只接受有限 JSON number（解析为 ``Decimal``；``bool``/字符串/``null``/
@@ -109,6 +109,15 @@ RUNTIME_SETTING_SPECS: tuple[RuntimeSettingSpec, ...] = (
         maximum=3_650,
     ),
     RuntimeSettingSpec(
+        key="accounts.refresh_interval_minutes",
+        form_name="refresh_interval_minutes",
+        label="账号巡检间隔（分钟）",
+        kind="int",
+        default=30,
+        minimum=0,
+        maximum=1440,
+    ),
+    RuntimeSettingSpec(
         key="routing.strategy",
         form_name="routing_strategy",
         label="路由策略",
@@ -140,6 +149,7 @@ class RuntimeSettings:
     queue_max_wait_seconds: int
     queue_retry_after_seconds: int
     media_retention_days: int
+    refresh_interval_minutes: int = 30
     routing_strategy: str = "round_robin"
 
     def __repr__(self) -> str:  # pragma: no cover - 仅用于隐藏值
@@ -265,7 +275,7 @@ def encode_runtime_value(key: str, value: object) -> str:
 
 
 def encode_runtime_settings(values: RuntimeSettings) -> dict[str, str]:
-    """把 6 个值编码为 ``settings.key -> value_json``（键顺序固定）。"""
+    """把 7 个值编码为 ``settings.key -> value_json``（键顺序固定）。"""
     if not isinstance(values, RuntimeSettings):
         raise _fail()
     return {
@@ -275,7 +285,7 @@ def encode_runtime_settings(values: RuntimeSettings) -> dict[str, str]:
 
 
 def format_runtime_values(values: RuntimeSettings) -> dict[str, str]:
-    """把 6 个值格式化为规范化文本（用于 UI 回显，与 JSON 数字一致）。"""
+    """把 7 个值格式化为规范化文本（用于 UI 回显，与 JSON 数字一致）。"""
     encoded = encode_runtime_settings(values)
     return {
         spec.form_name: (
@@ -304,7 +314,7 @@ def _parse_decimal_text(spec: RuntimeSettingSpec, raw: str) -> Decimal:
 
 
 def parse_form_settings(payload: Mapping[str, object]) -> RuntimeSettings:
-    """严格解析管理表单的 6 个文本字段（先全字段校验，再由 service 写库）。
+    """严格解析管理表单的 7 个文本字段（先全字段校验，再由 service 写库）。
 
     缺字段、未知字段、非字符串值、空白/符号/指数/非 ASCII 数字、越界与非有限
     比例一律 :class:`RuntimeSettingsError`，绝不回显输入。

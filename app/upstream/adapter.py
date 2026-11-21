@@ -3,6 +3,7 @@
 * 只依赖 :class:`app.upstream.accounts.UpstreamAccounts` 拿凭据与客户端；
 * 生成/编辑共用同一条链路：上传引用图 → sentinel/conduit → SSE → 轮询 → 下载；
 * ``mask`` 作为额外的引用图上传，并在提示词中说明用途（上游没有独立 mask 参数）；
+* 构造配置的 ``upstream_model`` 仅在当前目录模型 ID 为空时作为兜底；
 * 返回 :class:`app.images.models.ImageResult`（只有 bytes 与可选 revised_prompt），
   落盘与稳定媒体 URL 由 :mod:`app.upstream.gateway` 交给媒体服务处理；
 * 所有失败折叠成 :mod:`app.upstream.errors` 的固定分类，不上抛上游原文。
@@ -21,6 +22,7 @@ from app.upstream.client import (
     build_image_prompt,
     is_content_policy_message,
     is_model_text_reply,
+    upstream_model_for,
 )
 from app.upstream.errors import (
     UpstreamContentPolicy,
@@ -80,7 +82,13 @@ class ChatGPTImageAdapter:
         images: list[bytes] = []
         for _ in range(wanted):
             payloads = self._render(
-                prompt, (), account_id=account_id, timeout=timeout
+                prompt,
+                (),
+                account_id=account_id,
+                timeout=timeout,
+                upstream_model=upstream_model_for(
+                    contract.entry.id, self._upstream_model
+                ),
             )
             images.extend(payloads)
             if len(images) >= wanted:
@@ -113,7 +121,13 @@ class ChatGPTImageAdapter:
         images: list[bytes] = []
         for _ in range(wanted):
             payloads = self._render(
-                prompt, tuple(inputs), account_id=account_id, timeout=timeout
+                prompt,
+                tuple(inputs),
+                account_id=account_id,
+                timeout=timeout,
+                upstream_model=upstream_model_for(
+                    contract.entry.id, self._upstream_model
+                ),
             )
             images.extend(payloads)
             if len(images) >= wanted:
@@ -128,6 +142,7 @@ class ChatGPTImageAdapter:
         *,
         account_id: str,
         timeout: float,
+        upstream_model: str,
     ) -> list[bytes]:
         deadline = time.monotonic() + max(_MIN_BUDGET_SECONDS, float(timeout))
         creds = self._accounts.ensure_fresh(account_id)
@@ -142,14 +157,14 @@ class ChatGPTImageAdapter:
                 references.append(client.upload_image(item.data, filename))
             self._report("bootstrapping")
             _, conduit_token = client.prepare(
-                upstream_model=self._upstream_model, prompt=prompt
+                upstream_model=upstream_model, prompt=prompt
             )
             if _remaining(deadline) <= _MIN_BUDGET_SECONDS:
                 raise UpstreamTimeout()
             self._report("generating")
             response = client.start_image_generation(
                 prompt,
-                upstream_model=self._upstream_model,
+                upstream_model=upstream_model,
                 references=references,  # type: ignore[arg-type]
                 conduit_token=conduit_token,
             )

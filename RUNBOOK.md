@@ -37,7 +37,7 @@ sudo apt install -y screen
 - `log_file_max_mb`：`data/app.log` 单个文件的上限（整数 MB），默认 `10`，允许范围 1..1024。
 - `log_file_count`：日志文件总个数（含当前文件），默认 `5`，允许范围 1..50。日志按大小轮转写入 `app.log`、`app.log.1` … `app.log.<count-1>`，日志总占用约为 `log_file_max_mb * log_file_count`；`log_file_count=1` 时只有一个文件，达到上限后截断重写。
 
-后台账号巡检默认每 30 分钟一次；如需调整，在启动前设置环境变量 `REFRESH_ACCOUNT_INTERVAL_MINUTES`（0 关闭，范围 0..1440）。该项不是 `config.json` 字段。
+后台账号巡检默认每 30 分钟一次；可在管理页「设置 → 账号巡检间隔（分钟）」修改，保存后动态生效（0 关闭，范围 0..1440）。未保存该项时回退环境变量 `REFRESH_ACCOUNT_INTERVAL_MINUTES`（0 关闭，范围 0..1440）；该项不是 `config.json` 字段。
 
 首次启动的管理员用户名和密码均为 `admin`。首次登录后立即修改密码。请不要将部署配置、密钥或数据备份提交到仓库。
 

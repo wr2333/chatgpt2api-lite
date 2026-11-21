@@ -55,6 +55,11 @@
         <span class="hint">{% if "media_retention_days" in saved_fields %}已保存{% else %}默认{% endif %}</span>
       </div>
       <div class="field">
+        <label class="label" for="refresh_interval_minutes">账号巡检间隔（分钟）</label>
+        <input class="input" id="refresh_interval_minutes" name="refresh_interval_minutes" type="text" value="{{ runtime_text.refresh_interval_minutes }}" inputmode="numeric" autocomplete="off" required>
+        <span class="hint">{% if "refresh_interval_minutes" in saved_fields %}已保存{% else %}默认{% endif %}</span>
+      </div>
+      <div class="field">
         <label class="label" for="routing_strategy">路由策略</label>
         <select class="input" id="routing_strategy" name="routing_strategy" required>
           <option value="round_robin"{% if runtime_text.routing_strategy == "round_robin" %} selected{% endif %}>轮询</option>

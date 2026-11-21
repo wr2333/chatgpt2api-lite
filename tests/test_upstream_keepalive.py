@@ -170,6 +170,24 @@ class MaintenanceReloginTests(unittest.TestCase):
         ), mock.patch.object(self.maint, "attempt_relogin", fake_attempt):
             self.maint.AccountWatcher(SimpleNamespace(), self.settings)._cycle()
 
+    def test_dynamic_interval_prefers_saved_runtime_setting(self) -> None:
+        from app.runtime_settings.models import RuntimeSettings, RuntimeSettingsSnapshot
+        watcher = self.maint.AccountWatcher(SimpleNamespace(db_path=":memory:"), self.settings)
+        snapshot = RuntimeSettingsSnapshot(
+            values=RuntimeSettings(1, 10, 300, 5, 30, 7, "round_robin"),
+            saved_keys=frozenset({"accounts.refresh_interval_minutes"}),
+        )
+        conn = mock.Mock()
+        with mock.patch.object(self.maint, "connect", return_value=conn), \
+             mock.patch.object(self.maint.RuntimeSettingsService, "snapshot", return_value=snapshot):
+            self.assertEqual(watcher._interval_minutes(), 7)
+        conn.close.assert_called_once()
+
+    def test_dynamic_interval_falls_back_to_environment_setting(self) -> None:
+        watcher = self.maint.AccountWatcher(SimpleNamespace(db_path=":memory:"), self.settings)
+        with mock.patch.object(self.maint, "connect", side_effect=OSError):
+            self.assertEqual(watcher._interval_minutes(), 30)
+
     def test_invalid_account_from_quota_triggers_automatic_relogin(self) -> None:
         self._run_cycle(quota_error=UpstreamInvalidAccount())
         self.assertEqual(self.relogin_calls, [(self.account_id, True)])

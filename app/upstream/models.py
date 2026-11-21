@@ -3,7 +3,8 @@
 * 目录条目显式声明尺寸策略、``max_n``、编辑能力与默认响应格式；
 * 尺寸交给上游按自然语言提示解释，因此 ``allow_any_size=True``（仍受
   ``MAX_SIZE_CHARS`` 限长与去空白校验）；
-* 计划前缀（``plus-`` / ``team-`` / ``pro-``）只用于挑选账号套餐，不改上游模型。
+* 目录 ID 就是实际上游模型 ID；计划前缀（``plus-`` / ``team-`` / ``pro-``）
+  只用于挑选账号套餐，并在发送上游请求前剥离。
 """
 
 from __future__ import annotations

@@ -1,0 +1,93 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from app.images.catalog import ModelEntry, ResolvedEdit, ResolvedGeneration
+from app.images.models import ImageInput
+from app.upstream.adapter import ChatGPTImageAdapter
+from app.upstream.maintenance import AccountWatcher
+
+
+class FakeClient:
+    def __init__(self):
+        self.models = []
+
+    def prepare(self, *, upstream_model, prompt):
+        self.models.append(upstream_model)
+        return "conversation", "conduit"
+
+    def start_image_generation(self, prompt, *, upstream_model, references, conduit_token):
+        self.models.append(upstream_model)
+        return object()
+
+    def scan_stream(self, response, *, hard_cap_seconds):
+        return SimpleNamespace(conversation_id="", file_ids=["file"], sediment_ids=[], blocked=False, message="")
+
+    def resolve_image_urls(self, conversation_id, file_ids, sediment_ids):
+        return ["image"]
+
+    def download_image_bytes(self, urls):
+        return [b"image"]
+
+    def close(self):
+        pass
+
+    def upload_image(self, data, filename):
+        return {"id": "reference"}
+
+
+class FakeAccounts:
+    def __init__(self, client):
+        self._client = client
+
+    def ensure_fresh(self, account_id):
+        return SimpleNamespace(access_token="token")
+
+    def client(self, token, *, account_id):
+        return self._client
+
+
+class UpstreamAdapterModelTests(unittest.TestCase):
+    def setUp(self):
+        self.entry = ModelEntry(
+            id="gpt-image-2.6-flare", allowed_sizes=("1024x1024",),
+            default_response_format="b64_json", supports_edit=True,
+        )
+
+    def _run(self, operation, model_id):
+        client = FakeClient()
+        adapter = ChatGPTImageAdapter(FakeAccounts(client))
+        entry = ModelEntry(
+            id=model_id, allowed_sizes=("1024x1024",),
+            default_response_format="b64_json", supports_edit=True,
+        )
+        if operation == "generate":
+            contract = ResolvedGeneration(entry, "prompt", 1, "1024x1024", "b64_json")
+            adapter.generate(contract, account_id="account", timeout=30)
+        else:
+            contract = ResolvedEdit(
+                entry, "prompt", (ImageInput(data=b"input", filename="input.png", mime="image/png"),),
+                "b64_json", size="1024x1024",
+            )
+            adapter.edit(contract, account_id="account", timeout=30)
+        return client.models
+
+    def test_generate_passes_resolved_model_to_prepare_and_start(self):
+        self.assertEqual(self._run("generate", "gpt-image-2.6-flare"), ["gpt-image-2.6-flare"] * 2)
+        self.assertEqual(self._run("generate", "plus-gpt-image-2"), ["gpt-image-2"] * 2)
+
+    def test_edit_passes_resolved_model_to_prepare_and_start(self):
+        self.assertEqual(self._run("edit", "gpt-image-2.6-flare"), ["gpt-image-2.6-flare"] * 2)
+        self.assertEqual(self._run("edit", "plus-gpt-image-2"), ["gpt-image-2"] * 2)
+
+    def test_watcher_interval_zero_does_not_run_cycle(self):
+        watcher = AccountWatcher(None, None)
+        watcher._interval_minutes = Mock(return_value=0)
+        watcher._stop.wait = Mock(return_value=True)
+        watcher._cycle = Mock()
+        watcher._run()
+        watcher._cycle.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

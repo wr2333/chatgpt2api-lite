@@ -18,6 +18,7 @@ from app.db import connect
 from app.upstream.errors import UpstreamError, UpstreamInvalidAccount
 from app.upstream.relogin import attempt_relogin, automatic_targets
 from app.upstream.runtime import open_accounts
+from app.runtime_settings.service import RuntimeSettingsService
 
 __all__ = [
     "AccountWatcher",
@@ -173,8 +174,6 @@ class AccountWatcher:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        if self._settings.refresh_account_interval_minutes <= 0:
-            return
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
@@ -189,16 +188,38 @@ class AccountWatcher:
             self._thread.join(timeout=2.0)
             self._thread = None
 
+    def _interval_minutes(self) -> int:
+        conn = None
+        try:
+            conn = connect(self._paths.db_path)
+            snapshot = RuntimeSettingsService(conn).snapshot()
+            if "accounts.refresh_interval_minutes" in snapshot.saved_keys:
+                return snapshot.values.refresh_interval_minutes
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+        return int(self._settings.refresh_account_interval_minutes)
+
     def _run(self) -> None:
-        interval = max(1, int(self._settings.refresh_account_interval_minutes)) * 60
+        # 首轮仍等待完整周期；每分钟重读配置以便设置变化及时生效。
+        interval = max(0, self._interval_minutes()) * 60
+        deadline = time.monotonic() + interval
         while not self._stop.is_set():
-            # 首轮延迟一个周期，避免启动即打上游；生成路径本身会惰性刷新。
-            if self._stop.wait(interval):
+            current = max(0, self._interval_minutes()) * 60
+            if current != interval:
+                interval = current
+                deadline = time.monotonic() + interval
+            remaining = max(0.0, deadline - time.monotonic())
+            if self._stop.wait(min(60.0, remaining) if interval > 0 else 60.0):
                 return
-            try:
-                self._cycle()
-            except Exception:
-                pass
+            if interval > 0 and time.monotonic() >= deadline:
+                try:
+                    self._cycle()
+                except Exception:
+                    pass
+                deadline = time.monotonic() + interval
 
     def _cycle(self) -> None:
         conn, accounts = open_maintenance(self._paths, self._settings)

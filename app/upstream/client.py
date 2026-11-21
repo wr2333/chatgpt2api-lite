@@ -96,15 +96,13 @@ def build_image_prompt(prompt: str, size: str | None, quality: str | None) -> st
 
 
 def upstream_model_for(model: str, default: str = DEFAULT_UPSTREAM_MODEL) -> str:
-    """把对外模型名映射成上游 conversation 模型（不认识的模型用默认值）。"""
+    """解析目录 ID 对应的实际上游模型；配置默认值仅用于空模型兜底。"""
     value = str(model or "").strip().lower()
     for prefix in ("plus-", "team-", "pro-"):
         if value.startswith(prefix):
             value = value[len(prefix) :]
             break
-    if value in {"gpt-image-2", "gpt-image-1", "gpt-image-1-mini", "dall-e-3"}:
-        return default or DEFAULT_UPSTREAM_MODEL
-    return default or DEFAULT_UPSTREAM_MODEL
+    return value or default or DEFAULT_UPSTREAM_MODEL
 
 
 @dataclass

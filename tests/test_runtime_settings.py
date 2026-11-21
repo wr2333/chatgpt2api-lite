@@ -35,6 +35,7 @@ EXPECTED_KEYS = (
     "queue.max_wait_seconds",
     "queue.retry_after_seconds",
     "media.retention_days",
+    "accounts.refresh_interval_minutes",
     "routing.strategy",
 )
 
@@ -44,6 +45,7 @@ DEFAULTS = {
     "queue.max_wait_seconds": 300,
     "queue.retry_after_seconds": 5,
     "media.retention_days": 30,
+    "accounts.refresh_interval_minutes": 30,
     "routing.strategy": "round_robin",
 }
 
@@ -68,7 +70,7 @@ CREATE TABLE audit_log (
 
 
 def form_payload(**overrides: str) -> dict[str, str]:
-    """由内置默认构造 5 字段表单文本。"""
+    """由内置默认构造 7 字段表单文本。"""
     payload = {spec.form_name: str(spec.default) for spec in RUNTIME_SETTING_SPECS}
     payload.update(overrides)
     return payload
@@ -77,8 +79,8 @@ def form_payload(**overrides: str) -> dict[str, str]:
 class RuntimeSettingsModelTests(unittest.TestCase):
     def test_fixed_whitelist_keys_form_fields_and_defaults(self) -> None:
         self.assertEqual(RUNTIME_SETTING_KEYS, EXPECTED_KEYS)
-        self.assertEqual(len(RUNTIME_SETTING_KEYS), 6)
-        self.assertEqual(len(set(RUNTIME_SETTING_KEYS)), 6)
+        self.assertEqual(len(RUNTIME_SETTING_KEYS), 7)
+        self.assertEqual(len(set(RUNTIME_SETTING_KEYS)), 7)
         self.assertEqual(
             RUNTIME_FORM_FIELDS,
             (
@@ -87,6 +89,7 @@ class RuntimeSettingsModelTests(unittest.TestCase):
                 "queue_max_wait_seconds",
                 "queue_retry_after_seconds",
                 "media_retention_days",
+                "refresh_interval_minutes",
                 "routing_strategy",
             ),
         )
@@ -100,6 +103,7 @@ class RuntimeSettingsModelTests(unittest.TestCase):
                 (1, 86_400),
                 (1, 3_600),
                 (1, 3_650),
+                (0, 1_440),
             ],
         )
         self.assertEqual(INVALID_RUNTIME_SETTINGS, "设置值无效")
@@ -140,6 +144,7 @@ class RuntimeSettingsModelTests(unittest.TestCase):
                 "queue.max_wait_seconds": "86400",
                 "queue.retry_after_seconds": "3600",
                 "media.retention_days": "3650",
+                "accounts.refresh_interval_minutes": "1440",
                 "routing.strategy": '"fill"',
             }
         )
@@ -191,8 +196,6 @@ class RuntimeSettingsModelTests(unittest.TestCase):
             for raw in (
                 str(spec.minimum - 1),
                 str(spec.maximum + 1),
-                "-1",
-                "0",
                 "{",
                 "",
             ):
@@ -213,6 +216,8 @@ class RuntimeSettingsModelTests(unittest.TestCase):
         self.assertEqual(values.queue_max_concurrency, 4)
         self.assertEqual(values.queue_capacity, 10)
         self.assertEqual(values.media_retention_days, 3_650)
+        self.assertEqual(parse_form_settings(form_payload(refresh_interval_minutes="0")).refresh_interval_minutes, 0)
+        self.assertEqual(parse_form_settings(form_payload(refresh_interval_minutes="1440")).refresh_interval_minutes, 1440)
 
     def test_ui_parser_rejects_whitespace_sign_exponent_and_symbols(self) -> None:
         bad_values = (
@@ -317,7 +322,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.assertEqual(values.queue_capacity, 42)
         rows = self._rows()
         self.assertEqual(tuple(sorted(rows)), tuple(sorted(EXPECTED_KEYS)))
-        self.assertEqual(len(rows), 6)
+        self.assertEqual(len(rows), 7)
         self.assertEqual(rows["queue.capacity"], "42")
         self.assertEqual(rows["media.retention_days"], "30")
         self.assertEqual(self._audit_count(), 0)
@@ -333,7 +338,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.service.update(form_payload(queue_capacity="7"))
         self.service.update(form_payload(queue_capacity="8"))
         self.assertEqual(self._rows()["queue.capacity"], "8")
-        self.assertEqual(len(self._rows()), 6)
+        self.assertEqual(len(self._rows()), 7)
         self.assertFalse(self.conn.in_transaction)
 
     def test_invalid_input_writes_nothing_and_keeps_previous_rows(self) -> None:
@@ -371,7 +376,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
     def test_nested_update_uses_savepoint_and_outer_rollback_wins(self) -> None:
         self.conn.execute("BEGIN")
         self.service.update(form_payload(queue_capacity="3"))
-        self.assertEqual(len(self._rows()), 6)
+        self.assertEqual(len(self._rows()), 7)
         self.conn.execute("ROLLBACK")
         self.assertEqual(self._rows(), {})
         self.assertFalse(self.conn.in_transaction)
@@ -386,7 +391,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.assertIn("COMMIT", upper)
         self.assertNotIn("ROLLBACK", upper)
         self.assertEqual(
-            sum(1 for text in upper if text.startswith("INSERT INTO SETTINGS")), 6
+            sum(1 for text in upper if text.startswith("INSERT INTO SETTINGS")), 7
         )
 
     def test_invalid_saved_rows_fail_closed_for_every_key(self) -> None:

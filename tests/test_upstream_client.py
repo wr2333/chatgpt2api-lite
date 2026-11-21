@@ -220,9 +220,11 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(upstream_client.build_image_prompt(" a cat ", None, "auto"), "a cat")
 
     def test_upstream_model_strips_plan_prefix(self) -> None:
-        self.assertEqual(upstream_client.upstream_model_for("plus-gpt-image-2", "auto"), "auto")
-        self.assertEqual(upstream_client.upstream_model_for("gpt-image-2", "auto"), "auto")
-        self.assertEqual(upstream_client.upstream_model_for("dall-e-3", "m"), "m")
+        self.assertEqual(upstream_client.upstream_model_for("plus-gpt-image-2", "auto"), "gpt-image-2")
+        self.assertEqual(upstream_client.upstream_model_for("gpt-image-2", "auto"), "gpt-image-2")
+        self.assertEqual(upstream_client.upstream_model_for("gpt-image-2.6-flare", "auto"), "gpt-image-2.6-flare")
+        self.assertEqual(upstream_client.upstream_model_for("gpt-image-2.6", "auto"), "gpt-image-2.6")
+        self.assertEqual(upstream_client.upstream_model_for("", "m"), "m")
 
     def test_content_policy_detection(self) -> None:
         self.assertTrue(upstream_client.is_content_policy_message("抱歉，我不能生成这个"))

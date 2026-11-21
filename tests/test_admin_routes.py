@@ -29,6 +29,7 @@ RUNTIME_FIELDS = (
     "queue_max_wait_seconds",
     "queue_retry_after_seconds",
     "media_retention_days",
+    "refresh_interval_minutes",
     "routing_strategy",
 )
 EXPECTED_ROUTES = {
@@ -1599,6 +1600,7 @@ class AdminHttpFlowTests(unittest.TestCase):
             "queue_max_wait_seconds": "300",
             "queue_retry_after_seconds": "5",
             "media_retention_days": "30",
+            "refresh_interval_minutes": "30",
             "routing_strategy": "round_robin",
             "csrf": csrf,
         }
@@ -1649,7 +1651,7 @@ class AdminHttpFlowTests(unittest.TestCase):
         # 合法更新：303 固定回设置页 + 滑动 cookie + 落库。
         updated = self.client.post(
             "/admin/settings/runtime",
-            data=self._runtime_form(csrf, queue_capacity="42"),
+            data=self._runtime_form(csrf, queue_capacity="42", refresh_interval_minutes="0"),
         )
         self.assertEqual(updated.status_code, 303)
         self.assertEqual(updated.headers["location"], "/admin/settings")
@@ -1658,6 +1660,7 @@ class AdminHttpFlowTests(unittest.TestCase):
         self._assert_slide_cookie(updated, token)
         page = self.client.get("/admin/settings")
         self.assertIn('value="42"', page.text)
+        self.assertIn('value="0"', page.text)
         self.assertIn("已保存", page.text)
         self.assertEqual(self._audit_actions(), [])
 
