@@ -222,10 +222,10 @@ class ChatGPTImageAdapter:
 def _to_result(images: list[bytes], prompt: str) -> ImageResult:
     if not images:
         raise UpstreamNoImage()
-    generated = tuple(
-        GeneratedImage(data=data, revised_prompt=prompt or None) for data in images
-    )
     try:
+        generated = tuple(
+            GeneratedImage(data=data, revised_prompt=prompt or None) for data in images
+        )
         return ImageResult(images=generated)
     except Exception:
         raise UpstreamError() from None

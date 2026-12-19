@@ -9,8 +9,9 @@ from app.upstream.maintenance import AccountWatcher
 
 
 class FakeClient:
-    def __init__(self):
+    def __init__(self, image_bytes=b"image"):
         self.models = []
+        self.image_bytes = image_bytes
 
     def prepare(self, *, upstream_model, prompt):
         self.models.append(upstream_model)
@@ -27,7 +28,7 @@ class FakeClient:
         return ["image"]
 
     def download_image_bytes(self, urls):
-        return [b"image"]
+        return [self.image_bytes]
 
     def close(self):
         pass
@@ -79,6 +80,54 @@ class UpstreamAdapterModelTests(unittest.TestCase):
     def test_edit_passes_resolved_model_to_prepare_and_start(self):
         self.assertEqual(self._run("edit", "gpt-image-2.6-flare"), ["gpt-image-2.6-flare"] * 2)
         self.assertEqual(self._run("edit", "plus-gpt-image-2"), ["gpt-image-2"] * 2)
+
+    def test_generate_and_edit_accept_multiline_prompts(self):
+        prompt = "first line\nsecond\tline"
+        for operation in ("generate", "edit"):
+            with self.subTest(operation=operation):
+                client = FakeClient()
+                adapter = ChatGPTImageAdapter(FakeAccounts(client))
+                if operation == "generate":
+                    contract = ResolvedGeneration(
+                        self.entry, prompt, 1, "1024x1024", "b64_json"
+                    )
+                    result = adapter.generate(
+                        contract, account_id="account", timeout=30
+                    )
+                else:
+                    contract = ResolvedEdit(
+                        self.entry,
+                        prompt,
+                        (ImageInput(data=b"input", filename="input.png"),),
+                        "b64_json",
+                        size="1024x1024",
+                    )
+                    result = adapter.edit(contract, account_id="account", timeout=30)
+                self.assertEqual(result.images[0].revised_prompt, prompt)
+
+    def test_generate_and_edit_accept_results_over_8_mib(self):
+        image_bytes = b"x" * (8 * 1024 * 1024 + 1)
+        for operation in ("generate", "edit"):
+            with self.subTest(operation=operation):
+                client = FakeClient(image_bytes)
+                adapter = ChatGPTImageAdapter(FakeAccounts(client))
+                if operation == "generate":
+                    contract = ResolvedGeneration(
+                        self.entry, "prompt", 1, "1024x1024", "b64_json"
+                    )
+                    result = adapter.generate(
+                        contract, account_id="account", timeout=30
+                    )
+                else:
+                    contract = ResolvedEdit(
+                        self.entry,
+                        "prompt",
+                        (ImageInput(data=b"input", filename="input.png"),),
+                        "b64_json",
+                        size="1024x1024",
+                    )
+                    result = adapter.edit(contract, account_id="account", timeout=30)
+                self.assertEqual(result.images[0].data, image_bytes)
 
     def test_watcher_interval_zero_does_not_run_cycle(self):
         watcher = AccountWatcher(None, None)

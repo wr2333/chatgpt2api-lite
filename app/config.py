@@ -29,7 +29,7 @@ __all__ = [
 
 DEFAULT_DATA_DIR = "/data"
 DEFAULT_MAX_BODY_BYTES = 26_214_400  # 与 deploy/standalone/config.example.json / 独立程序默认值一致
-DEFAULT_RESULT_MAX_BYTES = 8_388_608
+DEFAULT_RESULT_MAX_BYTES = 26_214_400
 DEFAULT_APP_UID = 10_001
 DEFAULT_APP_GID = 10_001
 

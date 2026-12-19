@@ -293,6 +293,26 @@ class ImageResultTests(unittest.TestCase):
                 with self.assertRaises(models.ImageContractError):
                     models.GeneratedImage(data=b"x", revised_prompt=prompt)
 
+    def test_revised_prompt_accepts_multiline_whitespace(self) -> None:
+        prompt = "first line\nsecond line\rthird\tline"
+        item = models.GeneratedImage(data=b"x", revised_prompt=prompt)
+        self.assertEqual(item.revised_prompt, prompt)
+
+    def test_revised_prompt_rejects_disallowed_control_chars(self) -> None:
+        for control in ("\x00", "\x1f", "\x7f"):
+            with self.subTest(control=repr(control)):
+                with self.assertRaises(models.ImageContractError) as caught:
+                    models.GeneratedImage(data=b"x", revised_prompt=f"a{control}b")
+                self.assertEqual(caught.exception.code, "invalid_result")
+
+    def test_result_payload_uses_result_size_limit(self) -> None:
+        self.assertEqual(models.MAX_RESULT_IMAGE_BYTES, 26_214_400)
+        models.GeneratedImage(data=b"x" * (models.MAX_IMAGE_BYTES + 1))
+        models.GeneratedImage(data=b"x" * models.MAX_RESULT_IMAGE_BYTES)
+        with self.assertRaises(models.ImageContractError) as caught:
+            models.GeneratedImage(data=b"x" * (models.MAX_RESULT_IMAGE_BYTES + 1))
+        self.assertEqual(caught.exception.code, "invalid_result")
+
     def test_result_count_is_bounded(self) -> None:
         item = models.GeneratedImage(data=b"x")
         for images in ((), [item] * 5, [b"x"], (b"x",)):

@@ -46,6 +46,7 @@ __all__ = [
     "MAX_N",
     "MAX_PROMPT_CHARS",
     "MAX_QUALITY_CHARS",
+    "MAX_RESULT_IMAGE_BYTES",
     "MAX_REVISED_PROMPT_CHARS",
     "MAX_SIZE_CHARS",
     "MODEL_NOT_FOUND",
@@ -74,6 +75,7 @@ MAX_QUALITY_CHARS: Final = 32
 MAX_N: Final = 4
 MAX_EDIT_IMAGES: Final = 16
 MAX_IMAGE_BYTES: Final = 8 * 1024 * 1024
+MAX_RESULT_IMAGE_BYTES: Final = 25 * 1024 * 1024
 MAX_FILENAME_CHARS: Final = 128
 MAX_MIME_CHARS: Final = 64
 MAX_REVISED_PROMPT_CHARS: Final = 4000
@@ -372,7 +374,7 @@ class GeneratedImage:
     def __post_init__(self) -> None:
         if type(self.data) is not bytes:
             raise ImageContractError(INVALID_RESULT)
-        if not 1 <= len(self.data) <= MAX_IMAGE_BYTES:
+        if not 1 <= len(self.data) <= MAX_RESULT_IMAGE_BYTES:
             raise ImageContractError(INVALID_RESULT)
         if self.revised_prompt is not None:
             object.__setattr__(
@@ -382,6 +384,7 @@ class GeneratedImage:
                     self.revised_prompt,
                     code=INVALID_RESULT,
                     max_chars=MAX_REVISED_PROMPT_CHARS,
+                    allow_newlines=True,
                 ),
             )
 

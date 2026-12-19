@@ -107,7 +107,7 @@ class SettingsTests(unittest.TestCase):
         env = {"PUBLIC_BASE_URL": "https://api.example.test", "APP_DATA_DIR": "/tmp/x"}
         settings = Settings.from_environment(env)
         self.assertEqual(settings.max_body_bytes, 26_214_400)
-        self.assertEqual(settings.result_max_bytes, 8_388_608)
+        self.assertEqual(settings.result_max_bytes, 26_214_400)
 
     def test_refresh_account_interval_defaults(self) -> None:
         env = {"PUBLIC_BASE_URL": "https://api.example.test", "APP_DATA_DIR": "/tmp/x"}
