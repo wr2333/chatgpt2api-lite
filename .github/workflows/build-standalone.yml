@@ -1,14 +1,17 @@
-# 在 GitHub Actions 上构建并发布 Linux 独立程序 artifact。
+# 手动构建 Linux 独立程序并发布到 GitHub Release。
 name: Build standalone
 
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release 标签名（留空则默认覆盖更新 latest）"
+        required: false
+        default: "latest"
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   standalone:
@@ -50,8 +53,19 @@ jobs:
           cp deploy/standalone/config.example.json standalone-bundle/config.json
           tar -C standalone-bundle -czf chatgpt2api-lite-linux-amd64.tar.gz .
 
-      - name: 上传 artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: chatgpt2api-lite-linux-amd64
-          path: chatgpt2api-lite-linux-amd64.tar.gz
+      - name: 发布到 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="$(printf '%s' "$INPUT_TAG" | xargs)"
+          TAG="${TAG:-latest}"
+          NOTES="Built from commit ${GITHUB_SHA::7} (${GITHUB_REF_NAME})"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            git tag -f "$TAG" "$GITHUB_SHA"
+            git push --force origin "refs/tags/$TAG"
+            gh release edit "$TAG" --title "$TAG" --notes "$NOTES"
+            gh release upload "$TAG" chatgpt2api-lite-linux-amd64.tar.gz --clobber
+          else
+            gh release create "$TAG" chatgpt2api-lite-linux-amd64.tar.gz --target "$GITHUB_SHA" --title "$TAG" --notes "$NOTES"
+          fi

@@ -13,7 +13,7 @@ hasnt() { if grep -Eqi -- "$1" "$2"; then bad "$3"; else pass "$3"; fi; }
 printf '== Required files ==\n'
 files=(
   app/main.py app/standalone.py deploy/standalone/config.example.json RUNBOOK.md
-  .github/workflows/build-standalone.yml .github/workflows/ci.yml
+  .github/workflows/build-standalone.yml
   app/templates/base.html app/templates/login.html app/templates/admin_import.html app/static/app.css
   app/migrations/0001_init.sql app/migrations/0002_accounts.sql
   app/migrations/0003_oauth_sessions.sql app/migrations/0004_api_keys.sql
@@ -129,13 +129,11 @@ hasnt 'admin_image_delete\.html|admin_image_batch_delete\.html' scripts/verify-p
 
 printf '\n== Workflows ==\n'
 workflow_count="$(ls -1 .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null | grep -c .)"
-if [ "$workflow_count" = 2 ]; then pass 'exactly two workflows'; else bad "expected two workflows, found $workflow_count"; fi
+if [ "$workflow_count" = 1 ]; then pass 'exactly one workflow'; else bad "expected one workflow, found $workflow_count"; fi
 build=.github/workflows/build-standalone.yml
-for term in 'ubuntu-22\.04' 'pyinstaller' '\-\-add-data' '\-\-check' 'upload-artifact'; do has "$term" "$build" "build workflow contains $term"; done
+for term in 'ubuntu-22\.04' 'pyinstaller' '\-\-add-data' '\-\-check' 'gh release'; do has "$term" "$build" "build workflow contains $term"; done
+hasnt 'upload-artifact' "$build" 'standalone workflow does not use upload-artifact'
 hasnt 'docker|ghcr|login|docker/build-push|push: true' "$build" 'standalone workflow has no Docker/GHCR/login/push references'
-ci=.github/workflows/ci.yml
-has 'verify' "$ci" 'ci workflow runs verify'
-hasnt 'build:|docker|ghcr|publish|upload-artifact' "$ci" 'ci workflow only verifies'
 
 printf '\n== Runbook and standalone constraints ==\n'
 for term in artifact screen config\.json data 更新 卸载; do has "$term" RUNBOOK.md "RUNBOOK contains $term"; done
