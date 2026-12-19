@@ -25,6 +25,8 @@ __all__ = [
     "AdminSessionInvalid",
     "AdminUsernamePolicyError",
     "LoginResult",
+    "LOGIN_LOCKOUT_SECONDS",
+    "LOGIN_MAX_FAILED_ATTEMPTS",
     "DEFAULT_ADMIN_PASSWORD",
     "DEFAULT_ADMIN_USERNAME",
     "MAX_PASSWORD_BYTES",
@@ -55,9 +57,11 @@ ADMIN_PRELOGIN_CSRF_LABEL = "admin.prelogin_csrf"
 # 初始密码文件位于密钥卷内；文件名是代码常量，不随环境变化。
 ADMIN_INITIAL_PASSWORD_FILENAME = "admin-initial-password.txt"
 
-# 会话：闲置 30 分钟滑动，绝对 12 小时上限。
-SESSION_IDLE_TTL_SECONDS = 1_800
-SESSION_ABSOLUTE_TTL_SECONDS = 43_200
+# 会话：闲置与绝对有效期均为 30 天，管理员登录默认持久化。
+SESSION_IDLE_TTL_SECONDS = 30 * 24 * 3600
+SESSION_ABSOLUTE_TTL_SECONDS = 30 * 24 * 3600
+LOGIN_MAX_FAILED_ATTEMPTS = 5
+LOGIN_LOCKOUT_SECONDS = 900
 SESSION_TOKEN_BYTES = 32
 SESSION_TOKEN_MIN_LENGTH = 32
 SESSION_TOKEN_MAX_LENGTH = 128

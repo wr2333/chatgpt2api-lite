@@ -49,7 +49,7 @@ def _sources() -> dict[str, str]:
 
 class ImagesPackageBoundaryTests(unittest.TestCase):
     def test_package_has_expected_modules(self) -> None:
-        # 严格枚举：不允许任意新增文件，queue.py 是已定格的内部状态机。
+        # 严格枚举：不允许任意新增文件；旧 queue 状态机已归档。
         self.assertEqual(
             set(_sources()),
             {
@@ -58,7 +58,6 @@ class ImagesPackageBoundaryTests(unittest.TestCase):
                 "catalog.py",
                 "models.py",
                 "mask.py",
-                "queue.py",
             },
         )
 

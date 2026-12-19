@@ -112,12 +112,12 @@ class AdminServiceTests(unittest.TestCase):
                     self.service.login(username, INITIAL_PASSWORD)
                 messages.add(str(ctx.exception))
         self.assertEqual(messages, {"管理员认证失败"})
-        # 用户名错误一律不建会话，也不改凭据行。
+        # 用户名错误一律不建会话，并累计登录失败。
         self.assertEqual(self._count("admin_sessions"), 0)
         self.assertEqual(credential_row(self.conn)["username"], "admin")
-        self.assertEqual(credential_row(self.conn)["failed_attempts"], 0)
+        self.assertEqual(credential_row(self.conn)["failed_attempts"], 5)
 
-    def test_failed_logins_have_identical_error_and_no_lockout_state(self) -> None:
+    def test_failed_logins_have_uniform_error_and_increment_attempts(self) -> None:
         messages = set()
         for password in ("wrong-password-012345", "", "x" * 300, None):
             with self.subTest(password=password):
@@ -125,18 +125,25 @@ class AdminServiceTests(unittest.TestCase):
                     self.service.login("admin", password)
                 messages.add(str(ctx.exception))
         self.assertEqual(messages, {"管理员认证失败"})
-        # 登录已无失败计数/锁定：失败一律不写 failed_attempts/locked_until。
-        self.assertEqual(credential_row(self.conn)["failed_attempts"], 0)
+        self.assertEqual(credential_row(self.conn)["failed_attempts"], 4)
         self.assertIsNone(credential_row(self.conn)["locked_until"])
 
-    def test_repeated_failures_do_not_lock_or_backoff(self) -> None:
-        for _ in range(10):
+    def test_five_failures_lock_login_until_expiry_and_success_resets(self) -> None:
+        start = self.clock.value
+        for _ in range(models.LOGIN_MAX_FAILED_ATTEMPTS):
             with self.assertRaises(AdminAuthenticationError):
                 self.service.login("admin", "wrong-password-012345")
-            row = credential_row(self.conn)
-            self.assertEqual(row["failed_attempts"], 0)
-            self.assertIsNone(row["locked_until"])
-        # 连续失败后正确密码立即生效（无锁定、无退避、无计数字段写入）。
+        row = credential_row(self.conn)
+        self.assertEqual(row["failed_attempts"], models.LOGIN_MAX_FAILED_ATTEMPTS)
+        self.assertEqual(
+            row["locked_until"],
+            models.add_seconds(models.LOGIN_LOCKOUT_SECONDS, base=start),
+        )
+        # 锁定期间即使密码正确也使用统一错误，且仍执行验证路径。
+        with self.assertRaises(AdminAuthenticationError):
+            self.service.login("admin", INITIAL_PASSWORD)
+        self.assertEqual(credential_row(self.conn)["failed_attempts"], 5)
+        self.clock.advance(models.LOGIN_LOCKOUT_SECONDS)
         result = self.service.login("admin", INITIAL_PASSWORD)
         self.assertTrue(result.must_change)
         row = credential_row(self.conn)
@@ -153,20 +160,10 @@ class AdminServiceTests(unittest.TestCase):
         self.service.authenticate(result.session_token)
         row = session_rows(self.conn)[0]
         self.assertEqual(row["last_seen_at"], self.clock.value)
-        self.assertEqual(
-            row["idle_expires_at"],
-            models.add_seconds(models.SESSION_IDLE_TTL_SECONDS, base=self.clock.value),
-        )
-
-        # 接近绝对上限前持续滑动，续期被钳制在绝对过期时间。
-        for _ in range(42):
-            self.clock.advance(1_000)
-            self.service.authenticate(result.session_token)
-        self.assertEqual(self.clock.value, models.add_seconds(43_000, base=start))
-        row = session_rows(self.conn)[0]
         self.assertEqual(row["idle_expires_at"], absolute)
-        self.assertLessEqual(row["idle_expires_at"], absolute)
+        self.assertEqual(row["absolute_expires_at"], absolute)
 
+        # 闲置与绝对 TTL 均为 30 天，续期不能越过绝对过期时刻。
         self.clock.set(absolute)
         with self.assertRaises(AdminSessionInvalid):
             self.service.authenticate(result.session_token)
@@ -289,16 +286,8 @@ class AdminServiceTests(unittest.TestCase):
         )
         row = session_rows(self.conn)[0]
         self.assertEqual(row["last_seen_at"], self.clock.value)
-        self.assertEqual(
-            row["idle_expires_at"],
-            models.add_seconds(models.SESSION_IDLE_TTL_SECONDS, base=self.clock.value),
-        )
-        self.assertEqual(row["absolute_expires_at"], absolute)
-        for _ in range(42):
-            self.clock.advance(1_000)
-            self.service.authenticate_csrf(result.session_token, auth.csrf_token)
-        row = session_rows(self.conn)[0]
         self.assertEqual(row["idle_expires_at"], absolute)
+        self.assertEqual(row["absolute_expires_at"], absolute)
         self.assertLessEqual(row["last_seen_at"], absolute)
         self.clock.set(absolute)
         with self.assertRaises(AdminAuthenticationError):
@@ -515,8 +504,8 @@ class AdminServiceTests(unittest.TestCase):
             self.service.login("admin", "wrong-password-012345")
         self.conn.execute("COMMIT")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0], 1)
-        # 失败登录不再写入失败计数。
-        self.assertEqual(credential_row(self.conn)["failed_attempts"], 0)
+        # 登录失败计数写入外层事务，随外层提交保留。
+        self.assertEqual(credential_row(self.conn)["failed_attempts"], 1)
 
     def test_all_session_and_csrf_values_absent_from_database_text(self) -> None:
         result = self.service.login("admin", INITIAL_PASSWORD)

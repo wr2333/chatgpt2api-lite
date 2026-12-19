@@ -16,7 +16,13 @@ __all__ = ["compose_mask"]
 
 
 def compose_mask(first_image: bytes, mask: bytes) -> bytes:
-    """把 ``mask`` 的 alpha 合入 ``first_image``，返回 PNG bytes。"""
+    """把 mask 合入首图并返回 PNG bytes。
+
+    RGBA masks use their alpha channel (transparent means editable). Other
+    Pillow-readable modes use luminance as the mask (black/low means editable,
+    white/high means preserved). The mask is resized to the first image; its
+    RGB channels are ignored when an alpha channel is present.
+    """
     try:
         from PIL import Image
     except Exception:  # pragma: no cover - 生产依赖缺失

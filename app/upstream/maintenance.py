@@ -184,9 +184,11 @@ class AccountWatcher:
 
     def stop(self) -> None:
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
-            self._thread = None
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=2.0)
+            if not thread.is_alive():
+                self._thread = None
 
     def _interval_minutes(self) -> int:
         conn = None

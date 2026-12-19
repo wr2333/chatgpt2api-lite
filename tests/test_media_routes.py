@@ -248,6 +248,18 @@ class MediaHttpTests(unittest.TestCase):
                 client.get(f"/media/images/{image_id}").status_code, 404
             )
 
+    @unittest.skipUnless(os.name == "posix", "POSIX 符号链接语义")
+    def test_symlink_target_is_rejected(self) -> None:
+        with TestClient(self.app) as client:
+            image_id = self._seed()
+            target = self.settings.paths.media_dir / f"images/{image_id}.png"
+            outside = Path(self._tmp.name) / "outside.png"
+            outside.write_bytes(PNG)
+            target.unlink()
+            target.symlink_to(outside)
+            response = client.get(f"/media/images/{image_id}")
+            self.assertEqual(response.status_code, 404)
+
     def test_no_api_key_required(self) -> None:
         with TestClient(self.app) as client:
             image_id = self._seed()

@@ -47,6 +47,7 @@ __all__ = [
     "disk_allows",
     "disk_usage_snapshot",
     "image_dir",
+    "open_read_target",
     "prepare_root",
     "resolve_image_path",
     "verify_read_target",
@@ -171,13 +172,41 @@ def _discard(temp: Path, target: Path | None) -> None:
             pass
 
 
+def open_read_target(
+    media_dir: str | os.PathLike[str], relative: object
+) -> int:
+    """以经过 lstat/fstat 校验的只读描述符打开媒体文件。"""
+    target = resolve_image_path(media_dir, relative)
+    try:
+        root = Path(media_dir)
+        _lstat_dir(root, NOT_FOUND)
+        _lstat_dir(root / IMAGE_DIRNAME, NOT_FOUND)
+        info = os.lstat(target)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise media_error(NOT_FOUND)
+        flags = os.O_RDONLY | _BINARY_FLAG | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(target, flags)
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            os.close(fd)
+            raise media_error(NOT_FOUND)
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            os.close(fd)
+            raise media_error(NOT_FOUND)
+        return fd
+    except MediaStorageError:
+        raise
+    except OSError:
+        raise media_error(NOT_FOUND) from None
+
+
 def verify_read_target(
     media_dir: str | os.PathLike[str], relative: object
 ) -> Path:
-    """读取用途的绝对路径；仅校验固定相对路径与文件存在。"""
+    """读取用途的绝对路径；拒绝链接/非普通文件并校验打开描述符。"""
     target = resolve_image_path(media_dir, relative)
-    if not target.is_file():
-        raise media_error(NOT_FOUND)
+    fd = open_read_target(media_dir, relative)
+    os.close(fd)
     return target
 
 
@@ -248,14 +277,13 @@ def write_thumbnail(
     if not isinstance(data, (bytes, bytearray)) or not data:
         raise media_error(WRITE_FAILED)
     target = thumbnail_path(media_dir, image_id)
-    tmp = target.with_name(target.name + ".tmp")
+    tmp = target.with_name(f".tmp-{secrets.token_hex(8)}")
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _BINARY_FLAG, FILE_MODE)
-        try:
-            os.write(fd, bytes(data))
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BINARY_FLAG, FILE_MODE)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, target)
     except OSError:
         try:

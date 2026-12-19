@@ -8,9 +8,9 @@
   关闭；不把连接、密钥或 token 放入 ``app.state``；
 * 登录前 CSRF 使用独立 ``__Host-`` cookie 的随机 seed + 域隔离摘要，
   登录后 CSRF 由会话服务派生；所有非 GET 都校验 CSRF；
-* 服务端闲置窗口（30 分钟）滑动后，只在管理员会话校验成功的非清 cookie
-  响应上重发同名 ``__Host-`` session cookie（``Max-Age=1800``），避免浏览器
-  cookie 先于服务端闲置窗口过期；绝对 12 小时仍由数据库拒绝，绝不写入或
+* 管理员会话默认持久化 30 天；只在管理员会话校验成功的非清 cookie
+  响应上重发同名 ``__Host-`` session cookie（``Max-Age=2592000``），避免浏览器
+  cookie 先于服务端会话过期；绝对 30 天仍由数据库拒绝，绝不写入或
   延长；登出/改密成功、认证或 CSRF 失败、未认证请求、登录前 cookie 路径
   一律不重发；
 * 响应（含错误）统一 ``no-store`` / ``no-referrer`` / ``DENY``；
@@ -77,6 +77,7 @@ from app.admin.models import (
     AdminUsernamePolicyError,
     AdminSessionInvalid,
     SessionAuth,
+    SESSION_IDLE_TTL_SECONDS,
 )
 from app.admin.service import AdminService
 from app.api_keys.models import (
@@ -215,7 +216,7 @@ templates.env.filters["remaining"] = _format_remaining
 
 SESSION_COOKIE = "__Host-admin_session"
 PRELOGIN_COOKIE = "__Host-admin_login"
-SESSION_COOKIE_MAX_AGE_SECONDS = 1_800
+SESSION_COOKIE_MAX_AGE_SECONDS = SESSION_IDLE_TTL_SECONDS
 PRELOGIN_MAX_AGE_SECONDS = 600
 _FORM_CSRF = "csrf"
 
@@ -1438,7 +1439,7 @@ def start_refresh_accounts(
                 return _slide_session(_redirect("/admin/password"), token)
             try:
                 ids = (
-                    accounts.list_ids(limit=1000, only_enabled=True)
+                    accounts.list_ids(limit=None, only_enabled=True)
                     if all_accounts
                     else _selected_ids(selected)
                 )
@@ -1495,7 +1496,7 @@ def export_accounts(
                 return _slide_session(_redirect("/admin/password"), token)
             try:
                 ids = (
-                    accounts.list_ids(limit=1000, only_enabled=True)
+                    accounts.list_ids(limit=None, only_enabled=False)
                     if all_accounts
                     else _selected_ids(selected)
                 )

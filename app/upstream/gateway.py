@@ -152,24 +152,46 @@ class ImageGateway:
             if account_id is None:
                 error = UpstreamError(QUEUE_FULL, retry_after=retry_after)
                 raise error
+            held_account_id: str | None = account_id
             try:
                 attempts = min(
                     len(candidates), max(1, int(self._settings.upstream_max_attempts))
                 )
+                tried: set[str] = set()
                 last_error: BaseException | None = None
-                for candidate in candidates[:attempts]:
+                for index in range(attempts):
+                    candidate = held_account_id
+                    if candidate is None:
+                        raise UpstreamError(QUEUE_FULL, retry_after=retry_after)
+                    tried.add(candidate)
                     outcome, last_error = self._try_account(
                         accounts, media, mode, contract, candidate, progress
                     )
                     if outcome is not None:
                         return outcome
+                    if index + 1 < attempts:
+                        GATE.release(held_account_id)
+                        held_account_id = None
+                        remaining = [item for item in candidates if item not in tried]
+                        acquired = GATE.acquire(
+                            remaining,
+                            limit=limit,
+                            wait_seconds=wait_seconds,
+                            per_account_limit=max(
+                                1, int(self._settings.image_account_concurrency)
+                            ),
+                        )
+                        if acquired is None:
+                            raise UpstreamError(QUEUE_FULL, retry_after=retry_after)
+                        held_account_id = acquired
                 if isinstance(last_error, UpstreamContentPolicy):
                     raise last_error
                 if isinstance(last_error, UpstreamError):
                     raise last_error
                 raise UpstreamUnavailable()
             finally:
-                GATE.release(account_id)
+                if held_account_id is not None:
+                    GATE.release(held_account_id)
         finally:
             conn.close()
 
@@ -186,7 +208,13 @@ class ImageGateway:
         last_error: BaseException | None = None
         for refresh_attempt in (0, 1):
             try:
-                snapshot = accounts.quota(account_id)
+                try:
+                    snapshot = accounts.quota(account_id)
+                except UpstreamError:
+                    raise
+                except Exception:
+                    accounts.record_failure(account_id, error_code="upstream_error")
+                    return None, UpstreamError()
                 quota = int(snapshot.get("quota") or 0)
                 if quota == 0:
                     accounts.record_failure(

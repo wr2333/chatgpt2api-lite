@@ -820,6 +820,31 @@ class AdminAccountListTests(unittest.TestCase):
         self.assertFalse(page.has_previous)
         self.assertFalse(page.has_next)
 
+    def test_non_numeric_quota_snapshot_is_unknown(self) -> None:
+        local_id = self.insert("d" * 32, quota_snapshot='{"quota":"unknown"}')
+        item = self.service.get_account_summary(local_id)
+        self.assertIsNotNone(item)
+        self.assertTrue(item.has_quota_snapshot)
+        self.assertIsNone(item.quota_remaining)
+
+    def test_list_ids_is_unbounded_and_can_filter_disabled(self) -> None:
+        for index in range(1001):
+            self.insert(
+                f"{index:032x}",
+                disabled=1 if index == 0 else 0,
+                status="disabled" if index == 0 else "active",
+            )
+        all_ids = self.service.list_ids()
+        enabled_ids = self.service.list_ids(only_enabled=True)
+        self.assertEqual(len(all_ids), 1001)
+        self.assertEqual(len(enabled_ids), 1000)
+        self.assertNotIn("0" * 32, enabled_ids)
+        self.assertEqual(len(self.service.list_ids(limit=7)), 7)
+        for invalid in (0, -1, True, 1.0, "2"):
+            with self.subTest(limit=invalid):
+                with self.assertRaises(ValueError):
+                    repository.list_account_ids(self.conn, limit=invalid)  # type: ignore[arg-type]
+
     def test_list_item_exposes_only_safe_fields_and_masked_id(self) -> None:
         local_id = self.insert(
             "b" * 32,

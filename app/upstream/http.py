@@ -15,10 +15,14 @@ from typing import Any, Iterator, Mapping
 
 from curl_cffi import requests as _curl_requests
 
-__all__ = ["HttpSession", "Response"]
+__all__ = ["HttpSession", "Response", "ResponseTooLargeError"]
 
 _DEFAULT_TIMEOUT = 60.0
 _MAX_BODY_BYTES = 64 * 1024 * 1024
+
+
+class ResponseTooLargeError(ValueError):
+    """Response body exceeded the configured safe read limit."""
 
 
 class Response:
@@ -62,19 +66,58 @@ class Response:
                 else bytes(line)
             )
 
-    def read_all(self) -> bytes:
-        stream = getattr(self._raw, "stream", None)
-        if stream is not None and not self.content:
-            chunks: list[bytes] = []
+    def read_all(self, *, max_bytes: int | None = None) -> bytes:
+        limit = _MAX_BODY_BYTES if max_bytes is None else int(max_bytes)
+        if limit < 0:
+            raise ValueError("max_bytes must be non-negative")
+        content_length = None
+        try:
+            headers = self.headers
+            raw_length = next(
+                (value for key, value in headers.items() if str(key).lower() == "content-length"),
+                None,
+            )
+            if raw_length is not None:
+                content_length = int(raw_length)
+        except (TypeError, ValueError):
+            content_length = None
+        if content_length is not None and content_length > limit:
+            self.close()
+            raise ResponseTooLargeError("response body exceeds max_bytes")
+
+        def checked(chunks: Iterator[Any]) -> bytes:
+            pieces: list[bytes] = []
             total = 0
-            for chunk in stream:
+            for chunk in chunks:
                 piece = chunk.encode("utf-8") if isinstance(chunk, str) else bytes(chunk)
                 total += len(piece)
-                if total > _MAX_BODY_BYTES:
-                    break
-                chunks.append(piece)
-            return b"".join(chunks)
-        return self.content
+                if total > limit:
+                    self.close()
+                    raise ResponseTooLargeError("response body exceeds max_bytes")
+                pieces.append(piece)
+            return b"".join(pieces)
+
+        iter_content = getattr(self._raw, "iter_content", None)
+        stream = getattr(self._raw, "stream", None)
+        if callable(iter_content):
+            try:
+                return checked(iter_content())
+            except TypeError:
+                return checked(iter_content(chunk_size=64 * 1024))
+        if stream is not None:
+            return checked(iter(stream) if not callable(stream) else stream())
+        payload = self.content
+        if len(payload) > limit:
+            self.close()
+            raise ResponseTooLargeError("response body exceeds max_bytes")
+        return payload
+
+    def __enter__(self) -> "Response":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        self.close()
+        return False
 
     def close(self) -> None:
         try:

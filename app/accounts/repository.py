@@ -88,8 +88,9 @@ _LIST_COLUMNS = (
     "CASE WHEN quota_snapshot IS NULL THEN 0 ELSE 1 END AS has_quota_snapshot",
     (
         "CASE WHEN quota_snapshot IS NULL OR NOT json_valid(quota_snapshot) THEN NULL "
-        "ELSE CAST(json_extract(quota_snapshot, '$.quota') AS INTEGER) END "
-        "AS quota_remaining"
+        "WHEN json_type(quota_snapshot, '$.quota') IN ('integer', 'real') "
+        "THEN CAST(json_extract(quota_snapshot, '$.quota') AS INTEGER) "
+        "ELSE NULL END AS quota_remaining"
     ),
 )
 _LIST_SELECT = ", ".join(_LIST_COLUMNS)
@@ -189,16 +190,18 @@ def count_accounts(
 
 
 def list_account_ids(
-    conn: sqlite3.Connection, *, limit: int = 1000, only_enabled: bool = False
+    conn: sqlite3.Connection, *, limit: int | None = None, only_enabled: bool = False
 ) -> tuple[str, ...]:
     """只读账号 ID 列表（批量刷新/导出用）；不读凭据、不解密。"""
-    if type(limit) is not int or not 1 <= limit <= 5000:
-        raise ValueError("limit 必须是 1..5000 的整数")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("limit 必须是正整数或 None")
     where = " WHERE disabled = 0" if only_enabled else ""
-    rows = conn.execute(
-        f"SELECT id FROM accounts{where} ORDER BY created_at DESC, id DESC LIMIT ?",
-        (limit,),
-    ).fetchall()
+    sql = f"SELECT id FROM accounts{where} ORDER BY created_at DESC, id DESC"
+    params: tuple[int, ...] = ()
+    if limit is not None:
+        sql += " LIMIT ?"
+        params = (limit,)
+    rows = conn.execute(sql, params).fetchall()
     return tuple(str(row[0]) for row in rows)
 
 

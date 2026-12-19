@@ -33,10 +33,14 @@ def connect(db_path: str | Path, *, read_only: bool = False) -> sqlite3.Connecti
         check_same_thread=True,
     )
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("PRAGMA synchronous=NORMAL")
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA synchronous=NORMAL")
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -58,7 +62,11 @@ def _connect_read_only(path: Path) -> sqlite3.Connection:
         read_only_uri(path), uri=True, timeout=DB_TIMEOUT_SECONDS, isolation_level=None
     )
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000")
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 

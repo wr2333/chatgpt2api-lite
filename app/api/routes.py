@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import threading
 import time
 from contextlib import contextmanager
@@ -52,6 +53,8 @@ from app.upstream.models import IMAGE_CATALOG
 __all__ = ["router"]
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+_SSE_HEARTBEAT_SECONDS = 15.0
 
 _IMAGE_FIELDS: Final = frozenset({"image", "image[]"})
 _MASK_FIELD: Final = "mask"
@@ -305,6 +308,24 @@ def _error_code_of(exc: BaseException) -> str:
     return api_errors.INTERNAL_ERROR
 
 
+def _log_unexpected_exception(endpoint: str, code: str, exc: BaseException) -> None:
+    if code not in {api_errors.INTERNAL_ERROR, api_errors.INVALID_RESULT}:
+        return
+    frame = exc.__traceback__
+    while frame is not None and frame.tb_next is not None:
+        frame = frame.tb_next
+    filename = frame.tb_frame.f_code.co_filename if frame is not None else "unknown"
+    lineno = frame.tb_lineno if frame is not None else 0
+    logger.warning(
+        "unexpected API exception endpoint=%s code=%s exception=%s frame=%s:%d",
+        endpoint,
+        code,
+        type(exc).__name__,
+        filename,
+        lineno,
+    )
+
+
 async def _log_call(
     request: Request,
     key_view: object,
@@ -387,9 +408,15 @@ def _stream_images(
     settings = _resolved_settings(request)
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
+    cancel_event = threading.Event()
 
     def put(kind: str, payload: object) -> None:
-        loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
+        if cancel_event.is_set():
+            return
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
+        except RuntimeError:
+            return
 
     endpoint = (
         "/v1/images/generations" if mode == "generate" else "/v1/images/edits"
@@ -421,6 +448,7 @@ def _stream_images(
             put("result", outcome)
         except Exception as exc:
             code = _error_code_of(exc)
+            _log_unexpected_exception(endpoint, code, exc)
             record_call_for_paths(
                 paths.db_path,
                 key_id=str(getattr(key_view, "id", "") or "") or None,
@@ -439,7 +467,13 @@ def _stream_images(
         thread.start()
         try:
             while True:
-                kind, payload = await queue.get()
+                try:
+                    kind, payload = await asyncio.wait_for(
+                        queue.get(), timeout=_SSE_HEARTBEAT_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
                 if kind == "progress":
                     chunk = {
                         "object": "image.generation.chunk",
@@ -451,13 +485,15 @@ def _stream_images(
                     body = _images_payload(payload, contract)
                     body["object"] = "image.generation.result"
                     yield "data: " + json.dumps(body, ensure_ascii=False) + nl
+                    yield "data: [DONE]" + nl
                     break
                 spec = api_errors.error_spec(payload)
                 error_body = api_errors.error_body(spec.code).to_dict()
                 yield "data: " + json.dumps(error_body, ensure_ascii=False) + nl
+                yield "data: [DONE]" + nl
                 break
         finally:
-            yield "data: [DONE]" + nl
+            cancel_event.set()
     response = StreamingResponse(events(), media_type="text/event-stream")
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -516,6 +552,7 @@ async def create_image_generation(request: Request) -> Response:
     try:
         outcome = await run_in_threadpool(_run_gateway, request, "generate", contract)
     except Exception as exc:  # 统一折叠成固定错误体
+        _log_unexpected_exception("/v1/images/generations", _error_code_of(exc), exc)
         await _log_call(
             request,
             key_view,
@@ -570,6 +607,7 @@ async def create_image_edit(request: Request) -> Response:
     try:
         outcome = await run_in_threadpool(_run_gateway, request, "edit", contract)
     except Exception as exc:
+        _log_unexpected_exception("/v1/images/edits", _error_code_of(exc), exc)
         await _log_call(
             request,
             key_view,

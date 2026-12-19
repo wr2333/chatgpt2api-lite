@@ -13,9 +13,12 @@ import os
 import re
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from app.api.multipart import FormPart, MultipartError, parse_multipart
@@ -76,7 +79,6 @@ FORBIDDEN_SOURCE_MARKERS = (
     "media_tmp_dir",
     "write_bytes",
     "write_text",
-    "logging",
     "print(",
 )
 
@@ -800,6 +802,7 @@ class ApiHttpTests(unittest.TestCase):
                 pass
 
             def generate(self, contract, *, progress=None):
+                time.sleep(0.05)
                 if progress is not None:
                     progress("generating")
                 return self._fake_outcome()
@@ -808,21 +811,67 @@ class ApiHttpTests(unittest.TestCase):
                 return ApiHttpTests._fake_outcome(self)
 
         fake = FakeGateway()
-        with mock.patch.object(api_routes, "ImageGateway", lambda *a, **k: fake):
-            response = self._post_json(
-                "/v1/images/generations",
+        with mock.patch.object(api_routes, "_SSE_HEARTBEAT_SECONDS", 0.005):
+            with mock.patch.object(api_routes, "ImageGateway", lambda *a, **k: fake):
+                response = self._post_json(
+                    "/v1/images/generations",
                 {
                     "prompt": "a cat",
                     "model": "gpt-image-2",
                     "stream": True,
                     "response_format": "url",
-                },
-            )
+                    },
+                )
         self.assertEqual(response.status_code, 200, msg=response.text)
         self.assertIn("text/event-stream", response.headers.get("content-type", ""))
+        self.assertIn(": keepalive", response.text)
         self.assertIn("image.generation.chunk", response.text)
         self.assertIn("image.generation.result", response.text)
         self.assertIn("[DONE]", response.text)
+
+    def test_stream_generator_close_cancels_worker_without_runtime_error(self) -> None:
+        from app.api import routes as api_routes
+
+        contract = api_routes.IMAGE_CATALOG.resolve_generation(
+            image_models.build_generation_request(
+                prompt="a cat", model="gpt-image-2", stream=True, response_format="url"
+            )
+        )
+        request = mock.Mock()
+        request.app.state.settings = self.settings
+        cancelled = threading.Event()
+        release = threading.Event()
+
+        class SlowGateway:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def generate(self, contract, *, progress=None):
+                release.wait(2)
+                raise RuntimeError("private prompt/token/url")
+
+        async def exercise():
+            with mock.patch.object(api_routes, "_SSE_HEARTBEAT_SECONDS", 0.001):
+                with mock.patch.object(api_routes, "ImageGateway", SlowGateway):
+                    with mock.patch.object(api_routes.threading, "Event", return_value=cancelled):
+                        response = api_routes._stream_images(
+                            request, "generate", contract, SimpleNamespace(id="id", name="name")
+                        )
+                        iterator = response.body_iterator
+                        first = await anext(iterator)
+                        self.assertIn(": keepalive", first)
+                        await iterator.aclose()
+                        self.assertTrue(cancelled.is_set())
+            release.set()
+            # Let the daemon worker finish its best-effort call-log write before
+            # the test's temporary database directory is removed.
+            time.sleep(0.1)
+
+        with self.assertLogs(api_routes.logger, level="WARNING") as captured:
+            asyncio.run(exercise())
+        self.assertIn("/v1/images/generations", captured.output[0])
+        self.assertIn("RuntimeError", captured.output[0])
+        self.assertNotIn("private prompt/token/url", captured.output[0])
 
     def test_generations_upstream_errors_are_fixed(self) -> None:
         from app.media.models import DISK_LOW, MediaStorageError
@@ -845,6 +894,34 @@ class ApiHttpTests(unittest.TestCase):
                     )
                 self._assert_error(response, status, code)
                 self.assertNotIn("raw upstream text", response.text)
+
+    def test_unexpected_route_errors_log_only_redacted_metadata(self) -> None:
+        secret = "prompt-token-url-secret"
+        for path, body, content_type in (
+            ("/v1/images/generations", {"prompt": secret, "model": "gpt-image-2"}, "application/json"),
+            ("/v1/images/edits", None, _content_type()),
+        ):
+            with self.subTest(path=path):
+                fake = mock.Mock(side_effect=RuntimeError(secret))
+                with self.assertLogs(self.routes_module.logger, level="WARNING") as captured:
+                    with mock.patch.object(self.routes_module, "_run_gateway", fake):
+                        if body is not None:
+                            response = self._post_json(path, body)
+                        else:
+                            response = self.client.post(
+                                path,
+                                content=_multipart(
+                                    _part("prompt", data=secret.encode()),
+                                    _part("model", data=b"gpt-image-2"),
+                                    _part("image", data=b"\\x89PNG\\r\\n\\x1a\\n", filename="x.png", mime="image/png"),
+                                ),
+                                headers={**self._auth_headers(), "Content-Type": content_type},
+                            )
+                self._assert_error(response, 500, "internal_error")
+                line = captured.output[0]
+                self.assertIn(path, line)
+                self.assertIn("RuntimeError", line)
+                self.assertNotIn(secret, line)
 
     def test_insufficient_quota_sets_retry_after(self) -> None:
         from app.upstream.errors import UpstreamNoQuota

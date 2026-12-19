@@ -313,6 +313,8 @@ class ImportTemplateStaticTests(unittest.TestCase):
             self.template.count('action="/admin/accounts/import/browser"'), 4
         )
         self.assertEqual(self.template.count('name="content"'), 4)
+        self.assertEqual(self.template.count(">预览导入</button>"), 4)
+        self.assertNotIn("预览并导入", self.template)
         self.assertIn('action="/admin/accounts/import/oauth/start"', self.template)
         self.assertIn('action="/admin/accounts/import/oauth/finish"', self.template)
         self.assertIn('action="/admin/accounts/password-login"', self.template)

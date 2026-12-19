@@ -7,7 +7,7 @@
   授权必须走公共入口 :meth:`AdminService.authenticate_csrf`（单事务：先验证
   有效会话，再恒时校验派生值；CSRF 匹配成功才 touch/滑动），不得单独依赖
   ``verify_csrf``；
-* 闲置 30 分钟滑动续期，绝不越过 12 小时绝对上限；验证时拒绝并删除过期会话；
+* 闲置与绝对有效期均为 30 天；验证时拒绝并删除过期会话；
 * 用户名 + 密码登录；任何失败统一 :class:`AdminAuthenticationError`；
 * 改密：已认证会话 + 当前密码 + 合规新密码；更新 verifier、清除
   ``must_change``、删除全部会话，成功后安全删除初始密码文件；
@@ -31,6 +31,8 @@ from app.admin.models import (
     ADMIN_PRELOGIN_CSRF_LABEL,
     ADMIN_SESSION_DIGEST_LABEL,
     MAX_PASSWORD_BYTES,
+    LOGIN_LOCKOUT_SECONDS,
+    LOGIN_MAX_FAILED_ATTEMPTS,
     SESSION_ABSOLUTE_TTL_SECONDS,
     SESSION_IDLE_TTL_SECONDS,
     SESSION_TOKEN_BYTES,
@@ -46,6 +48,7 @@ from app.admin.models import (
     add_seconds,
     is_digest,
     min_utc,
+    parse_utc,
     require_password,
     require_session_token,
     require_username,
@@ -109,16 +112,35 @@ class AdminService:
                 if credentials is None:
                     failure = True
                 else:
+                    locked = (
+                        credentials.locked_until is not None
+                        and parse_utc(credentials.locked_until) > parse_utc(moment)
+                    )
                     username_ok = (
                         text_username is not None
                         and hmac.compare_digest(credentials.username, text_username)
                     )
-                    # 用户名错误时也执行一次 PBKDF2，避免登录耗时泄露账号是否存在。
-                    password_ok = text_password is not None and self._hasher.verify(
-                        text_password, credentials.password_verifier
-                    )
-                    if not (username_ok and password_ok):
+                    # 即使用户名错误或锁定也运行 PBKDF2，统一认证耗时。
+                    password_ok = self._hasher.verify(
+                        text_password if text_password is not None else "",
+                        credentials.password_verifier,
+                    ) and text_password is not None
+                    if locked:
                         failure = True
+                    elif not (username_ok and password_ok):
+                        failure = True
+                        new_attempts = credentials.failed_attempts + 1
+                        locked_until = (
+                            add_seconds(LOGIN_LOCKOUT_SECONDS, base=moment)
+                            if new_attempts >= LOGIN_MAX_FAILED_ATTEMPTS
+                            else None
+                        )
+                        repository.record_login_failure(
+                            self._conn,
+                            failed_attempts=new_attempts,
+                            locked_until=locked_until,
+                            updated_at=moment,
+                        )
                     else:
                         repository.reset_login_failures(
                             self._conn, updated_at=moment

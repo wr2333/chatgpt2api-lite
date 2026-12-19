@@ -358,7 +358,7 @@ class AccountService:
             return None
         return repository.find_by(self._conn, "email_hash", digest)
 
-    def list_ids(self, *, limit: int = 1000, only_enabled: bool = False) -> tuple[str, ...]:
+    def list_ids(self, *, limit: int | None = None, only_enabled: bool = False) -> tuple[str, ...]:
         """只读本地账号 ID 列表（批量刷新/导出）；不读凭据、不解密。"""
         return repository.list_account_ids(
             self._conn, limit=limit, only_enabled=only_enabled

@@ -226,7 +226,10 @@ class AdminRouteStaticTests(unittest.TestCase):
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         self.assertIn('SESSION_COOKIE = "__Host-admin_session"', source)
         self.assertIn('PRELOGIN_COOKIE = "__Host-admin_login"', source)
-        self.assertIn("SESSION_COOKIE_MAX_AGE_SECONDS = 1_800", source)
+        self.assertIn("SESSION_COOKIE_MAX_AGE_SECONDS = SESSION_IDLE_TTL_SECONDS", source)
+        from app.admin.models import SESSION_ABSOLUTE_TTL_SECONDS, SESSION_IDLE_TTL_SECONDS
+        self.assertEqual(SESSION_IDLE_TTL_SECONDS, 2_592_000)
+        self.assertEqual(SESSION_ABSOLUTE_TTL_SECONDS, 2_592_000)
         self.assertIn("PRELOGIN_MAX_AGE_SECONDS = 600", source)
         self.assertIn("secure=True", source)
         self.assertIn("httponly=True", source)
@@ -249,7 +252,7 @@ class AdminRouteStaticTests(unittest.TestCase):
         slider = function_source("_slide_session")
         self.assertIn("_set_session_cookie(response, token)", slider)
         self.assertNotIn("set_cookie(", slider)
-        # 绝对 12 小时上限只由数据库拒绝；路由层绝不写入/延长。
+        # 服务端绝对 30 天上限只由数据库拒绝；路由层绝不写入/延长。
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         self.assertNotIn("ABSOLUTE", source)
         self.assertNotIn("12 * 3600", source)
@@ -426,7 +429,13 @@ class AdminRouteStaticTests(unittest.TestCase):
         self.assertIn('id="batch-disable"', listing)
         self.assertIn('id="batch-export"', listing)
         self.assertIn('id="batch-export-all"', listing)
+        self.assertIn("刷新全部启用账号", listing)
+        self.assertIn("导出全部", listing)
         self.assertNotIn("button--small", toolbar)
+        refresh_route = function_source("start_refresh_accounts")
+        export_route = function_source("export_accounts")
+        self.assertIn("accounts.list_ids(limit=None, only_enabled=True)", refresh_route)
+        self.assertIn("accounts.list_ids(limit=None, only_enabled=False)", export_route)
 
     def test_runtime_settings_form_and_route_are_fixed(self) -> None:
         settings = (TEMPLATES / "admin_settings.html").read_text(encoding="utf-8")
@@ -1291,7 +1300,7 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertEqual(len(headers), 1, msg=str(response.headers))
         header = headers[0]
         self.assertIn(f"{SESSION_COOKIE}={token}", header)
-        for attr in ("Secure", "HttpOnly", "SameSite=lax", "Path=/", "Max-Age=1800"):
+        for attr in ("Secure", "HttpOnly", "SameSite=lax", "Path=/", "Max-Age=2592000"):
             self.assertIn(attr, header)
         # 服务端 token 只出现在 Set-Cookie，绝不进 HTML。
         self.assertNotIn(token, response.text)
@@ -1432,7 +1441,7 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertIn("HttpOnly", session_cookie)
         self.assertIn("SameSite=lax", session_cookie)
         self.assertIn("Path=/", session_cookie)
-        self.assertIn("Max-Age=1800", session_cookie)
+        self.assertIn("Max-Age=2592000", session_cookie)
 
         # 强制改密期间禁止设置页与写操作。
         self.assertEqual(

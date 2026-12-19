@@ -20,6 +20,7 @@ __all__ = [
     "StoredAdminCredentials",
     "StoredAdminSession",
     "count_sessions",
+    "record_login_failure",
     "delete_all_sessions",
     "delete_session",
     "delete_session_by_token_hash",
@@ -185,6 +186,24 @@ def update_credentials(
         WHERE id = 1
         """,
         (username, password_verifier, updated_at),
+    )
+    return cursor.rowcount == 1
+
+
+def record_login_failure(
+    conn: sqlite3.Connection,
+    *,
+    failed_attempts: int,
+    locked_until: str | None,
+    updated_at: str,
+) -> bool:
+    cursor = conn.execute(
+        """
+        UPDATE admin_credentials
+        SET failed_attempts = ?, locked_until = ?, updated_at = ?
+        WHERE id = 1
+        """,
+        (failed_attempts, locked_until, updated_at),
     )
     return cursor.rowcount == 1
 

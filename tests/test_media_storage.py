@@ -76,7 +76,7 @@ class MediaStorageTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "write_failed")
         self.assertEqual(self._files(), [])
 
-    def test_write_does_not_fsync(self) -> None:
+    def test_write_image_does_not_fsync(self) -> None:
         with mock.patch.object(storage.os, "fsync") as fsync:
             storage.write_image(
                 self.media_dir, image_id="3" * 32, format="png", data=PNG
@@ -130,6 +130,26 @@ class MediaStorageTests(unittest.TestCase):
         link.symlink_to(real, target_is_directory=True)
         with self.assertRaises(MediaStorageError):
             storage.prepare_root(link)
+
+    def test_thumbnail_uses_unique_temp_and_writes_full_payload(self) -> None:
+        payload = b"thumbnail-payload" * 1000
+        seen: list[str] = []
+        real_replace = storage.os.replace
+
+        def inspect_replace(source, target):
+            seen.append(Path(source).name)
+            return real_replace(source, target)
+
+        with mock.patch.object(storage.secrets, "token_hex", side_effect=("a" * 16, "b" * 16)):
+            with mock.patch.object(storage.os, "replace", side_effect=inspect_replace):
+                with mock.patch.object(storage.os, "fsync", wraps=storage.os.fsync) as fsync:
+                    target = storage.write_thumbnail(self.media_dir, "9" * 32, payload)
+                    storage.write_thumbnail(self.media_dir, "8" * 32, payload)
+        self.assertEqual(fsync.call_count, 2)
+        self.assertFalse(hasattr(storage.os, "write_partial"))
+        self.assertEqual(target.read_bytes(), payload)
+        self.assertEqual(seen, [".tmp-" + "a" * 16, ".tmp-" + "b" * 16])
+        self.assertNotEqual(*seen)
 
     def test_disk_usage_snapshot_returns_ints(self) -> None:
         usage = SimpleNamespace(free=123, total=456, used=333)
@@ -199,6 +219,23 @@ class MediaReadPathSafetyTests(unittest.TestCase):
         resolved = storage.verify_read_target(self.media_dir, self.relative)
         self.assertEqual(resolved, self.target)
         self.assertEqual(resolved.read_bytes(), PNG)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX 符号链接语义")
+    def test_read_rejects_symlink_target(self) -> None:
+        outside = Path(self._tmp.name) / "outside.png"
+        outside.write_bytes(PNG)
+        self.target.unlink()
+        self.target.symlink_to(outside)
+        with self.assertRaises(MediaStorageError) as ctx:
+            storage.verify_read_target(self.media_dir, self.relative)
+        self.assertEqual(ctx.exception.code, "not_found")
+
+    def test_descriptor_open_reads_verified_regular_file(self) -> None:
+        fd = storage.open_read_target(self.media_dir, self.relative)
+        try:
+            self.assertEqual(os.read(fd, len(PNG)), PNG)
+        finally:
+            os.close(fd)
 
     def test_missing_or_non_regular_target_is_not_found(self) -> None:
         image_id = "b" * 32

@@ -11,11 +11,19 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from typing import Callable, Final
 
 from app.images.catalog import ResolvedEdit, ResolvedGeneration
 from app.images.mask import compose_mask
-from app.images.models import GeneratedImage, ImageInput, ImageResult
+from app.images.models import (
+    INVALID_IMAGE,
+    MAX_RESULT_IMAGE_BYTES,
+    GeneratedImage,
+    ImageContractError,
+    ImageInput,
+    ImageResult,
+)
 from app.upstream.accounts import UpstreamAccounts
 from app.upstream.client import (
     build_image_prompt,
@@ -103,11 +111,15 @@ class ChatGPTImageAdapter:
         if contract.mask is not None:
             first = inputs[0]
             composed = compose_mask(first.data, contract.mask.data)
-            inputs[0] = ImageInput(
+            if len(composed) > MAX_RESULT_IMAGE_BYTES:
+                raise ImageContractError(INVALID_IMAGE)
+            # Composition can expand beyond the 8 MiB public input limit; it is
+            # still a trusted in-memory upload and is bounded by result limits.
+            inputs[0] = SimpleNamespace(
                 data=composed,
                 filename=first.filename or "image.png",
                 mime="image/png",
-            )
+            )  # type: ignore[assignment]
             prompt = prompt + chr(10) * 2 + (
                 "第一张图的透明区域代表需要修改，不透明区域保持原样；"
                 "其余参考图不作为蒙版。"
@@ -138,6 +150,13 @@ class ChatGPTImageAdapter:
         upstream_model: str,
     ) -> list[bytes]:
         deadline = time.monotonic() + max(_MIN_BUDGET_SECONDS, float(timeout))
+
+        def step_timeout(default: float) -> float:
+            remaining = _remaining(deadline)
+            if remaining <= 0:
+                raise UpstreamTimeout()
+            return min(default, max(1.0, remaining))
+
         creds = self._accounts.ensure_fresh(account_id)
         client = self._accounts.client(creds.access_token, account_id=account_id)
         conversation_id = ""
@@ -147,23 +166,28 @@ class ChatGPTImageAdapter:
                 self._report("uploading")
             for index, item in enumerate(inputs, start=1):
                 filename = item.filename or f"image_{index}.png"
-                references.append(client.upload_image(item.data, filename))
+                references.append(
+                    client.upload_image(
+                        item.data, filename, timeout=step_timeout(120.0)
+                    )
+                )
             self._report("bootstrapping")
             _, conduit_token = client.prepare(
-                upstream_model=upstream_model, prompt=prompt
+                upstream_model=upstream_model,
+                prompt=prompt,
+                timeout=step_timeout(60.0),
             )
-            if _remaining(deadline) <= _MIN_BUDGET_SECONDS:
-                raise UpstreamTimeout()
             self._report("generating")
             response = client.start_image_generation(
                 prompt,
                 upstream_model=upstream_model,
                 references=references,  # type: ignore[arg-type]
                 conduit_token=conduit_token,
+                timeout=step_timeout(300.0),
             )
             scan = client.scan_stream(
                 response,
-                hard_cap_seconds=min(self._sse_cap, max(10.0, _remaining(deadline))),
+                hard_cap_seconds=min(self._sse_cap, step_timeout(self._sse_cap)),
             )
             conversation_id = scan.conversation_id
             if conversation_id:
@@ -184,30 +208,35 @@ class ChatGPTImageAdapter:
                     raise UpstreamContentPolicy()
                 if not conversation_id:
                     raise UpstreamNoImage()
-                if _remaining(deadline) <= 5:
-                    raise UpstreamTimeout()
                 poll_timeout = self._poll_timeout
                 if is_model_text_reply(scan.message) or task_error:
                     poll_timeout = max(poll_timeout, 300.0)
                 self._report("polling")
                 file_ids, sediment_ids = client.poll_image_results(
                     conversation_id,
-                    min(poll_timeout, max(5.0, _remaining(deadline))),
+                    step_timeout(poll_timeout),
                     file_ids,
                     sediment_ids,
                 )
             elif conversation_id:
                 file_ids, sediment_ids = client.poll_image_results(
                     conversation_id,
-                    min(self._poll_timeout, max(5.0, _remaining(deadline))),
+                    step_timeout(self._poll_timeout),
                     file_ids,
                     sediment_ids,
                 )
-            urls = client.resolve_image_urls(conversation_id, file_ids, sediment_ids)
+            urls = client.resolve_image_urls(
+                conversation_id,
+                file_ids,
+                sediment_ids,
+                timeout=step_timeout(60.0),
+            )
             if not urls:
                 raise UpstreamNoImage()
             self._report("receiving_image")
-            payloads = client.download_image_bytes(urls)
+            payloads = client.download_image_bytes(
+                urls, timeout=step_timeout(120.0)
+            )
             if self._remove_conversation and conversation_id:
                 client.delete_conversation(conversation_id)
             return payloads

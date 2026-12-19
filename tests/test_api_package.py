@@ -52,6 +52,7 @@ ROUTE_ALLOWED_MODULES = frozenset(
         "contextlib",
         "threading",
         "json",
+        "logging",
         "time",
         "typing",
         "fastapi",

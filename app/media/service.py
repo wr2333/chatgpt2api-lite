@@ -557,12 +557,7 @@ class MediaService:
     def open_active_image(
         self, image_id: str, *, now: datetime | None = None
     ) -> tuple[StoredImage, Path]:
-        """返回活跃未过期记录与安全绝对路径；任何不满足条件都固定 not_found。
-
-        返回路径前做交付前检查（媒体根/子目录/目标的 ``lstat``、``O_NOFOLLOW``
-        打开与 inode 一致性）；调用方随后用 ``FileResponse`` 按路径重开，
-        该重开窗口内的替换**不能**由当前实现消除。
-        """
+        """返回活跃未过期记录与安全绝对路径；任何不满足条件都固定 not_found。"""
         clean_id = require_image_id(image_id)
         cutoff = format_utc(_moment(now))
         try:
@@ -580,6 +575,16 @@ class MediaService:
         except MediaStorageError:
             raise media_error(NOT_FOUND) from None
         return record, target
+
+    def open_active_image_descriptor(
+        self, image_id: str, *, now: datetime | None = None
+    ) -> tuple[StoredImage, int]:
+        """返回活跃媒体记录与已验证的只读文件描述符。"""
+        record, _target = self.open_active_image(image_id, now=now)
+        try:
+            return record, storage.open_read_target(self._media_dir, record.path)
+        except MediaStorageError:
+            raise media_error(NOT_FOUND) from None
 
     # ---------------------------------------------------------------- 对外 URL
     def build_public_url(self, image_id: str) -> str:

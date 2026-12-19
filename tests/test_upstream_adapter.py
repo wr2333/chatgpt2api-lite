@@ -12,28 +12,36 @@ class FakeClient:
     def __init__(self, image_bytes=b"image"):
         self.models = []
         self.image_bytes = image_bytes
+        self.timeouts = []
+        self.uploaded = []
 
-    def prepare(self, *, upstream_model, prompt):
+    def prepare(self, *, upstream_model, prompt, timeout=60.0):
+        self.timeouts.append(timeout)
         self.models.append(upstream_model)
         return "conversation", "conduit"
 
-    def start_image_generation(self, prompt, *, upstream_model, references, conduit_token):
+    def start_image_generation(self, prompt, *, upstream_model, references, conduit_token, timeout=300.0):
+        self.timeouts.append(timeout)
         self.models.append(upstream_model)
         return object()
 
     def scan_stream(self, response, *, hard_cap_seconds):
         return SimpleNamespace(conversation_id="", file_ids=["file"], sediment_ids=[], blocked=False, message="")
 
-    def resolve_image_urls(self, conversation_id, file_ids, sediment_ids):
+    def resolve_image_urls(self, conversation_id, file_ids, sediment_ids, *, timeout=60.0):
+        self.timeouts.append(timeout)
         return ["image"]
 
-    def download_image_bytes(self, urls):
+    def download_image_bytes(self, urls, *, timeout=120.0):
+        self.timeouts.append(timeout)
         return [self.image_bytes]
 
     def close(self):
         pass
 
-    def upload_image(self, data, filename):
+    def upload_image(self, data, filename, *, timeout=120.0):
+        self.uploaded.append(data)
+        self.timeouts.append(timeout)
         return {"id": "reference"}
 
 
@@ -105,6 +113,33 @@ class UpstreamAdapterModelTests(unittest.TestCase):
                     result = adapter.edit(contract, account_id="account", timeout=30)
                 self.assertEqual(result.images[0].revised_prompt, prompt)
 
+    def test_adapter_propagates_bounded_step_timeouts(self):
+        client = FakeClient()
+        adapter = ChatGPTImageAdapter(FakeAccounts(client))
+        contract = ResolvedGeneration(self.entry, "prompt", 1, "1024x1024", "b64_json")
+        adapter.generate(contract, account_id="account", timeout=20)
+        self.assertTrue(client.timeouts)
+        self.assertTrue(all(0 < timeout <= 20 for timeout in client.timeouts))
+
+    def test_composed_mask_over_input_limit_is_uploaded_without_imageinput_revalidation(self):
+        from app.images.models import MAX_IMAGE_BYTES
+        from app.upstream import adapter as adapter_module
+
+        composed = b"p" * (MAX_IMAGE_BYTES + 1)
+        client = FakeClient()
+        adapter = ChatGPTImageAdapter(FakeAccounts(client))
+        contract = ResolvedEdit(
+            self.entry,
+            "prompt",
+            (ImageInput(data=b"input", filename="input.png"),),
+            "b64_json",
+            size="1024x1024",
+            mask=ImageInput(data=b"mask", filename="mask.png"),
+        )
+        with patch.object(adapter_module, "compose_mask", return_value=composed):
+            adapter.edit(contract, account_id="account", timeout=30)
+        self.assertEqual(client.uploaded[0], composed)
+
     def test_generate_and_edit_accept_results_over_8_mib(self):
         image_bytes = b"x" * (8 * 1024 * 1024 + 1)
         for operation in ("generate", "edit"):
@@ -128,6 +163,15 @@ class UpstreamAdapterModelTests(unittest.TestCase):
                     )
                     result = adapter.edit(contract, account_id="account", timeout=30)
                 self.assertEqual(result.images[0].data, image_bytes)
+
+    def test_watcher_stop_keeps_reference_to_still_live_thread(self):
+        watcher = AccountWatcher(None, None)
+        thread = Mock()
+        thread.is_alive.return_value = True
+        watcher._thread = thread
+        watcher.stop()
+        thread.join.assert_called_once_with(timeout=2.0)
+        self.assertIs(watcher._thread, thread)
 
     def test_watcher_interval_zero_does_not_run_cycle(self):
         watcher = AccountWatcher(None, None)

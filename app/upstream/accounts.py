@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import urllib.parse
 from collections.abc import Mapping
@@ -60,6 +61,13 @@ _REFRESH_SKEW_SECONDS: Final = 15 * 60
 _QUOTA_FRESH_SECONDS: Final = 5 * 60
 # quota_snapshot 上限 4 KiB；预留余量给 JSON 结构。
 _QUOTA_SNAPSHOT_LIMIT: Final = 3800
+_REFRESH_LOCKS_GUARD = threading.Lock()
+_REFRESH_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _account_refresh_lock(account_id: str) -> threading.RLock:
+    with _REFRESH_LOCKS_GUARD:
+        return _REFRESH_LOCKS.setdefault(str(account_id), threading.RLock())
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,13 +259,15 @@ class UpstreamAccounts:
         )
 
     def ensure_fresh(self, account_id: str) -> Credentials:
-        creds = self.credentials(account_id)
-        exp = extract_jwt_exp(creds.access_token)
-        if exp and exp - int(time.time()) > _REFRESH_SKEW_SECONDS:
-            return creds
-        if not creds.refresh_token:
-            return creds
-        return self._refresh(account_id, creds)
+        with _account_refresh_lock(account_id):
+            # Another worker may have completed refresh while we waited.
+            creds = self.credentials(account_id)
+            exp = extract_jwt_exp(creds.access_token)
+            if exp and exp - int(time.time()) > _REFRESH_SKEW_SECONDS:
+                return creds
+            if not creds.refresh_token:
+                return creds
+            return self._refresh(account_id, creds)
 
     def password_credentials(self, account_id: str) -> PasswordCredentials:
         """读取已保存的邮箱/密码/TOTP（仅内存；缺字段时返回空值）。"""
@@ -326,12 +336,17 @@ class UpstreamAccounts:
         }
 
     def force_refresh(self, account_id: str) -> Credentials:
-        creds = self.credentials(account_id)
-        if not creds.refresh_token:
-            raise UpstreamInvalidAccount()
-        return self._refresh(account_id, creds)
+        with _account_refresh_lock(account_id):
+            creds = self.credentials(account_id)
+            if not creds.refresh_token:
+                raise UpstreamInvalidAccount()
+            return self._refresh(account_id, creds)
 
     def _refresh(self, account_id: str, creds: Credentials) -> Credentials:
+        with _account_refresh_lock(account_id):
+            return self._refresh_locked(account_id, creds)
+
+    def _refresh_locked(self, account_id: str, creds: Credentials) -> Credentials:
         session = HttpSession(
             headers={
                 "Accept": "application/json",

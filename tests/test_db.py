@@ -4,8 +4,45 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from app import db
+
+
+class PragmaFailureCleanupTests(unittest.TestCase):
+    def test_connect_closes_connection_when_pragma_fails(self) -> None:
+        class FakeConnection:
+            row_factory = None
+            closed = False
+
+            def execute(self, _pragma):
+                raise sqlite3.OperationalError("sensitive pragma error")
+
+            def close(self):
+                self.closed = True
+
+        conn = FakeConnection()
+        with mock.patch.object(db.sqlite3, "connect", return_value=conn):
+            with self.assertRaises(sqlite3.OperationalError):
+                db.connect("db.sqlite3")
+        self.assertTrue(conn.closed)
+
+    def test_read_only_connect_closes_connection_when_pragma_fails(self) -> None:
+        class FakeConnection:
+            row_factory = None
+            closed = False
+
+            def execute(self, _pragma):
+                raise sqlite3.OperationalError("sensitive pragma error")
+
+            def close(self):
+                self.closed = True
+
+        conn = FakeConnection()
+        with mock.patch.object(db.sqlite3, "connect", return_value=conn):
+            with self.assertRaises(sqlite3.OperationalError):
+                db.connect("db.sqlite3", read_only=True)
+        self.assertTrue(conn.closed)
 
 
 class ReadOnlyUriTests(unittest.TestCase):

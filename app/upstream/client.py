@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Final, Iterator
@@ -341,15 +342,6 @@ class ChatGPTClient:
             "Sec-Ch-Ua-Model": '""',
             "Sec-Ch-Ua-Platform": '"Windows"',
             "Sec-Ch-Ua-Platform-Version": '"19.0.0"',
-            "Sec-Fetch-Dest": "empty",
-            "Sec-Fetch-Mode": "cors",
-            "Sec-Fetch-Site": "same-origin",
-            "OAI-Device-Id": self.device_id,
-            "OAI-Session-Id": self.session_id,
-            "OAI-Language": "zh-CN",
-            "OAI-Client-Version": self.client_version,
-            "OAI-Client-Build-Number": self.client_build_number,
-            "Authorization": f"Bearer {self.access_token}",
         }
         self._session = HttpSession(
             headers=headers,
@@ -381,6 +373,12 @@ class ChatGPTClient:
         headers = {
             "X-OpenAI-Target-Path": path,
             "X-OpenAI-Target-Route": path,
+            "OAI-Device-Id": self.device_id,
+            "OAI-Session-Id": self.session_id,
+            "OAI-Language": "zh-CN",
+            "OAI-Client-Version": self.client_version,
+            "OAI-Client-Build-Number": self.client_build_number,
+            "Authorization": f"Bearer {self.access_token}",
         }
         if extra:
             headers.update(extra)
@@ -411,7 +409,10 @@ class ChatGPTClient:
     def _ensure_ok(self, response: Response, path: str) -> Response:
         if 200 <= response.status_code < 300:
             return response
-        self._fail(response, path)
+        try:
+            self._fail(response, path)
+        finally:
+            response.close()
         raise UpstreamError()  # pragma: no cover - _fail 总是抛出
 
     # ---------------------------------------------------------------- 账号信息
@@ -425,6 +426,7 @@ class ChatGPTClient:
             ),
             "/backend-api/me",
         )
+        me_payload = self._json(me)
         init = self._ensure_ok(
             self._session.post(
                 BASE_URL + "/backend-api/conversation/init",
@@ -442,6 +444,7 @@ class ChatGPTClient:
             ),
             "/backend-api/conversation/init",
         )
+        init_payload = self._json(init)
         accounts = self._ensure_ok(
             self._session.get(
                 BASE_URL
@@ -453,8 +456,6 @@ class ChatGPTClient:
             ),
             "/backend-api/accounts/check",
         )
-        me_payload = self._json(me)
-        init_payload = self._json(init)
         accounts_payload = self._json(accounts)
         default_account = (
             ((accounts_payload.get("accounts") or {}).get("default") or {}).get(
@@ -493,10 +494,12 @@ class ChatGPTClient:
             value = response.json()
         except Exception:
             raise UpstreamError() from None
+        finally:
+            response.close()
         return value if isinstance(value, dict) else {}
 
     # ---------------------------------------------------------------- sentinel
-    def bootstrap(self) -> None:
+    def bootstrap(self, *, timeout: float = 30.0) -> None:
         response = self._session.get(
             BASE_URL + "/",
             headers={
@@ -515,14 +518,17 @@ class ChatGPTClient:
                 "Sec-Fetch-User": "?1",
                 "Upgrade-Insecure-Requests": "1",
             },
-            timeout=30,
+            timeout=timeout,
         )
-        self._ensure_ok(response, "bootstrap")
-        sources, data_build = pow_module.parse_pow_resources(response.text)
-        self.pow_script_sources = sources or [_POW_SCRIPT]
-        self.pow_data_build = data_build
+        try:
+            self._ensure_ok(response, "bootstrap")
+            sources, data_build = pow_module.parse_pow_resources(response.text)
+            self.pow_script_sources = sources or [_POW_SCRIPT]
+            self.pow_data_build = data_build
+        finally:
+            response.close()
 
-    def chat_requirements(self) -> ChatRequirements:
+    def chat_requirements(self, *, timeout: float = 30.0) -> ChatRequirements:
         prepare_token = pow_module.build_legacy_requirements_token(
             self.user_agent, self.pow_script_sources, self.pow_data_build
         )
@@ -532,7 +538,7 @@ class ChatGPTClient:
                 BASE_URL + prepare_path,
                 headers=self._headers(prepare_path, {"Content-Type": "application/json"}),
                 json={"p": prepare_token},
-                timeout=30,
+                timeout=timeout,
             ),
             prepare_path,
         )
@@ -566,7 +572,7 @@ class ChatGPTClient:
                     "proof_token": proof_token,
                     "turnstile_token": turnstile_token,
                 },
-                timeout=30,
+                timeout=timeout,
             ),
             finalize_path,
         )
@@ -606,7 +612,9 @@ class ChatGPTClient:
             headers["X-Oai-Turn-Trace-Id"] = pow_module.new_uuid()
         return self._headers(path, headers)
 
-    def prepare_image_conversation(self, prompt: str, *, upstream_model: str) -> str:
+    def prepare_image_conversation(
+        self, prompt: str, *, upstream_model: str, timeout: float = 60.0
+    ) -> str:
         path = "/backend-api/f/conversation/prepare"
         payload = {
             "action": "next",
@@ -632,14 +640,14 @@ class ChatGPTClient:
                 BASE_URL + path,
                 headers=self._image_headers(path, self._last_requirements),
                 json=payload,
-                timeout=60,
+                timeout=timeout,
             ),
             path,
         )
         return str(self._json(response).get("conduit_token") or "")
 
     def upload_image(
-        self, data: bytes, filename: str = "image.png"
+        self, data: bytes, filename: str = "image.png", *, timeout: float = 120.0
     ) -> dict[str, Any]:
         """三步上传：申请 upload_url → PUT 直传 → 标记 uploaded。"""
         info = image_info(data, filename=filename)
@@ -660,7 +668,7 @@ class ChatGPTClient:
                     "width": width,
                     "height": height,
                 },
-                timeout=60,
+                timeout=min(60.0, timeout),
             ),
             path,
         )
@@ -682,9 +690,12 @@ class ChatGPTClient:
                 "Accept-Language": "en-US,en;q=0.8",
             },
             data=data,
-            timeout=120,
+            timeout=timeout,
         )
-        self._ensure_ok(put_response, "image_upload")
+        try:
+            self._ensure_ok(put_response, "image_upload")
+        finally:
+            put_response.close()
         done_path = f"/backend-api/files/{file_id}/uploaded"
         done = self._session.post(
             BASE_URL + done_path,
@@ -692,9 +703,12 @@ class ChatGPTClient:
                 done_path, {"Content-Type": "application/json", "Accept": "application/json"}
             ),
             data=b"{}",
-            timeout=60,
+            timeout=min(60.0, timeout),
         )
-        self._ensure_ok(done, done_path)
+        try:
+            self._ensure_ok(done, done_path)
+        finally:
+            done.close()
         return {
             "file_id": file_id,
             "file_name": filename,
@@ -711,6 +725,7 @@ class ChatGPTClient:
         upstream_model: str,
         references: list[dict[str, Any]] | None = None,
         conduit_token: str = "",
+        timeout: float = 300.0,
     ) -> Response:
         references = references or []
         parts: list[Any] = [
@@ -789,20 +804,26 @@ class ChatGPTClient:
                 path, self._last_requirements, conduit_token, "text/event-stream"
             ),
             json=payload,
-            timeout=300,
+            timeout=timeout,
             stream=True,
         )
-        self._ensure_ok(response, path)
+        try:
+            self._ensure_ok(response, path)
+        except BaseException:
+            response.close()
+            raise
         return response
 
     # ---------------------------------------------------------------- SSE
-    def prepare(self, *, upstream_model: str, prompt: str) -> tuple[ChatRequirements, str]:
+    def prepare(
+        self, *, upstream_model: str, prompt: str, timeout: float = 60.0
+    ) -> tuple[ChatRequirements, str]:
         """完整准备阶段：预热 → sentinel → conduit，返回令牌与 conduit token。"""
-        self.bootstrap()
-        requirements = self.chat_requirements()
+        self.bootstrap(timeout=min(30.0, timeout))
+        requirements = self.chat_requirements(timeout=min(30.0, timeout))
         self._last_requirements = requirements
         conduit_token = self.prepare_image_conversation(
-            prompt, upstream_model=upstream_model
+            prompt, upstream_model=upstream_model, timeout=timeout
         )
         return requirements, conduit_token
 
@@ -812,16 +833,24 @@ class ChatGPTClient:
         使用看门狗定时关闭连接：底层读取阻塞在库里时也能在硬上限退出。
         """
         state = _ScanState()
-        cap = max(1.0, float(hard_cap_seconds))
-        deadline = time.monotonic() + cap
+        cap = max(0.0, float(hard_cap_seconds))
+        watchdog = threading.Timer(cap, response.close)
+        watchdog.daemon = True
+        watchdog.start()
         try:
             for payload in self._iter_sse(response):
                 scan_payload(payload, state)
                 if payload == "[DONE]":
                     break
-                if time.monotonic() >= deadline:
+                if not watchdog.is_alive():
                     break
+        except Exception:
+            # Closing a stalled transport can make iter_lines raise; the hard-cap
+            # is a normal stop condition, not a failed generation by itself.
+            if watchdog.is_alive():
+                raise
         finally:
+            watchdog.cancel()
             response.close()
         return state.scan
 
@@ -847,12 +876,16 @@ class ChatGPTClient:
             headers=self._headers(path, {"Accept": "application/json"}),
             timeout=60,
         )
-        if response.status_code in (429, 500, 502, 503, 504):
-            raise UpstreamError(status_code=response.status_code, retry_after=self._retry_after(response))
-        return self._json(self._ensure_ok(response, path))
+        try:
+            if response.status_code in (429, 500, 502, 503, 504):
+                raise UpstreamError(status_code=response.status_code, retry_after=self._retry_after(response))
+            return self._json(self._ensure_ok(response, path))
+        finally:
+            response.close()
 
     def delete_conversation(self, conversation_id: str) -> None:
         path = f"/backend-api/conversation/{conversation_id}"
+        response = None
         try:
             response = self._session.patch(
                 BASE_URL + path,
@@ -872,7 +905,8 @@ class ChatGPTClient:
         except Exception:
             return
         finally:
-            pass
+            if response is not None:
+                response.close()
 
     @staticmethod
     def _image_records(data: dict[str, Any]) -> list[dict[str, list[str]]]:
@@ -1012,11 +1046,14 @@ class ChatGPTClient:
             timeout=20,
         )
         if not 200 <= response.status_code < 300:
+            response.close()
             return []
         try:
             payload = response.json()
         except Exception:
             return []
+        finally:
+            response.close()
         models = payload.get("models") if isinstance(payload, dict) else None
         if not isinstance(models, list):
             return []
@@ -1039,11 +1076,14 @@ class ChatGPTClient:
             timeout=5,
         )
         if not 200 <= response.status_code < 300:
+            response.close()
             return ""
         try:
             payload = response.json()
         except Exception:
             return ""
+        finally:
+            response.close()
         tasks = payload.get("tasks") if isinstance(payload, dict) else None
         if not isinstance(tasks, list):
             return ""
@@ -1071,20 +1111,22 @@ class ChatGPTClient:
         return ""
 
     # ---------------------------------------------------------------- 下载
-    def _download_url_for_file(self, file_id: str) -> str:
+    def _download_url_for_file(self, file_id: str, *, timeout: float = 60.0) -> str:
         path = f"/backend-api/files/{file_id}/download"
         response = self._ensure_ok(
             self._session.get(
                 BASE_URL + path,
                 headers=self._headers(path, {"Accept": "application/json"}),
-                timeout=60,
+                timeout=timeout,
             ),
             path,
         )
         data = self._json(response)
         return str(data.get("download_url") or data.get("url") or "")
 
-    def _download_url_for_attachment(self, conversation_id: str, attachment_id: str) -> str:
+    def _download_url_for_attachment(
+        self, conversation_id: str, attachment_id: str, *, timeout: float = 60.0
+    ) -> str:
         path = (
             f"/backend-api/conversation/{conversation_id}"
             f"/attachment/{attachment_id}/download"
@@ -1093,7 +1135,7 @@ class ChatGPTClient:
             self._session.get(
                 BASE_URL + path,
                 headers=self._headers(path, {"Accept": "application/json"}),
-                timeout=60,
+                timeout=timeout,
             ),
             path,
         )
@@ -1105,13 +1147,15 @@ class ChatGPTClient:
         conversation_id: str,
         file_ids: list[str],
         sediment_ids: list[str],
+        *,
+        timeout: float = 60.0,
     ) -> list[str]:
         urls: list[str] = []
         for file_id in file_ids:
             if not file_id or file_id.startswith("file_upload"):
                 continue
             try:
-                url = self._download_url_for_file(file_id)
+                url = self._download_url_for_file(file_id, timeout=timeout)
             except Exception:
                 continue
             if url and url not in urls:
@@ -1119,22 +1163,26 @@ class ChatGPTClient:
         if conversation_id and sediment_ids:
             for sediment_id in sediment_ids:
                 try:
-                    url = self._download_url_for_attachment(conversation_id, sediment_id)
+                    url = self._download_url_for_attachment(
+                        conversation_id, sediment_id, timeout=timeout
+                    )
                 except Exception:
                     continue
                 if url and url not in urls:
                     urls.append(url)
         return urls
 
-    def download_image_bytes(self, urls: list[str]) -> list[bytes]:
+    def download_image_bytes(
+        self, urls: list[str], *, timeout: float = 120.0
+    ) -> list[bytes]:
         images: list[bytes] = []
         for url in urls:
-            response = self._session.get(url, timeout=120)
-            if not 200 <= response.status_code < 300:
-                continue
-            payload = response.read_all()
-            if payload and payload not in images:
-                images.append(payload)
+            with self._session.get(url, timeout=timeout, stream=True) as response:
+                if not 200 <= response.status_code < 300:
+                    continue
+                payload = response.read_all()
+                if payload and payload not in images:
+                    images.append(payload)
         if not images:
             raise UpstreamNoImage()
         return images

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 
 from app.config import Paths, Settings
@@ -14,6 +15,8 @@ from app.db import connect
 from app.media.service import MediaService
 
 __all__ = ["MediaCleanupScheduler"]
+
+logger = logging.getLogger(__name__)
 
 
 class MediaCleanupScheduler:
@@ -36,9 +39,11 @@ class MediaCleanupScheduler:
 
     def stop(self) -> None:
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
-            self._thread = None
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=2.0)
+            if not thread.is_alive():
+                self._thread = None
 
     def _run(self) -> None:
         interval = max(1, int(self._settings.media_cleanup_interval_minutes)) * 60
@@ -48,8 +53,8 @@ class MediaCleanupScheduler:
                 return
             try:
                 self._cycle()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("media cleanup failed exception=%s", type(exc).__name__)
 
     def _cycle(self) -> None:
         conn = connect(self._paths.db_path)

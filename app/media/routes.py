@@ -15,12 +15,14 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from datetime import datetime, timezone
 
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 from app.db import connect
 from app.media.models import MediaStorageError, mime_for_format, require_image_id
@@ -33,6 +35,13 @@ router = APIRouter()
 
 _NO_STORE = "no-store"
 _NOSNIFF = "nosniff"
+
+
+def _close_fd(fd: int) -> None:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
 
 
 def _not_found() -> Response:
@@ -66,7 +75,7 @@ def read_media_image(image_id: str, request: Request) -> Response:
             result_max_bytes=settings.result_max_bytes,
             base_url=settings.base_url,
         )
-        record, target = service.open_active_image(
+        record, fd = service.open_active_image_descriptor(
             clean_id, now=datetime.now(timezone.utc)
         )
         media_type = mime_for_format(record.format)
@@ -81,8 +90,22 @@ def read_media_image(image_id: str, request: Request) -> Response:
     finally:
         conn.close()
 
-    return FileResponse(
-        target,
+    def chunks():
+        try:
+            while True:
+                chunk = os.read(fd, 64 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    return StreamingResponse(
+        chunks(),
         media_type=media_type,
         headers={"Cache-Control": _NO_STORE, "X-Content-Type-Options": _NOSNIFF},
+        background=BackgroundTask(lambda: _close_fd(fd)),
     )

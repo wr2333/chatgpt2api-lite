@@ -21,6 +21,7 @@ from app.media import repository, storage
 from app.media.admin import ImageState
 from app.media.models import MediaStorageError, StoredImage, format_utc
 from app.media.service import MediaService
+from app.media.maintenance import MediaCleanupScheduler
 from app.runtime_settings.models import RuntimeSettingsError
 
 GiB = 1024**3
@@ -106,6 +107,37 @@ class MediaServiceTestBase(unittest.TestCase):
             " ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
             (key, value_json, _iso(NOW)),
         )
+
+
+class MediaMaintenanceTests(unittest.TestCase):
+    def test_stop_retains_reference_to_live_thread(self) -> None:
+        paths = Paths.under(Path("/tmp/media-maintenance"))
+        scheduler = MediaCleanupScheduler(
+            paths, SimpleNamespace(media_cleanup_interval_minutes=1)
+        )
+        thread = mock.Mock()
+        thread.is_alive.return_value = True
+        scheduler._thread = thread
+        scheduler.stop()
+        thread.join.assert_called_once_with(timeout=2.0)
+        self.assertIs(scheduler._thread, thread)
+
+    def test_cleanup_errors_log_only_exception_class(self) -> None:
+        paths = Paths.under(Path("/tmp/media-maintenance"))
+        scheduler = MediaCleanupScheduler(
+            paths, SimpleNamespace(media_cleanup_interval_minutes=1)
+        )
+        scheduler._stop = mock.Mock()
+        scheduler._stop.is_set.side_effect = (False, False)
+        scheduler._stop.wait.side_effect = (False, True)
+        with mock.patch.object(
+            scheduler, "_cycle", side_effect=RuntimeError("secret path /media/image")
+        ):
+            with self.assertLogs("app.media.maintenance", level="WARNING") as logs:
+                scheduler._run()
+        self.assertIn("RuntimeError", logs.output[0])
+        self.assertNotIn("secret path", logs.output[0])
+        self.assertNotIn("/media/image", logs.output[0])
 
 
 class StoreResultTests(MediaServiceTestBase):

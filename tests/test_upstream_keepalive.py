@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 from types import SimpleNamespace
 
-from app.upstream.accounts import UpstreamAccounts
+from app.upstream.accounts import Credentials, UpstreamAccounts
 from app.upstream.errors import UpstreamError, UpstreamInvalidAccount
 from tests.test_accounts_support import (
     insert_account_row,
@@ -60,6 +62,36 @@ class RefreshTokenKeepaliveTests(unittest.TestCase):
         self._set_secret_updated(recent)
         self.assertEqual(self.accounts.refresh_token_candidates(days=3, limit=10), [])
 
+
+
+class RefreshConcurrencyTests(unittest.TestCase):
+    def test_concurrent_ensure_fresh_skips_second_refresh_after_reread(self) -> None:
+        state = {"token": "old"}
+        calls = []
+        account_id = "a" * 32
+        accounts = object.__new__(UpstreamAccounts)
+
+        def credentials(account_id):
+            return Credentials(account_id, state["token"], "refresh")
+
+        def refresh(account_id, creds):
+            calls.append(account_id)
+            time.sleep(0.05)
+            state["token"] = "fresh"
+            return Credentials(account_id, "fresh", "refresh")
+
+        with mock.patch.object(accounts, "credentials", side_effect=credentials), \
+             mock.patch("app.upstream.accounts.extract_jwt_exp", side_effect=lambda token: 0 if token == "old" else int(time.time()) + 3600), \
+             mock.patch.object(accounts, "_refresh", side_effect=refresh):
+            results = []
+            threads = [threading.Thread(target=lambda: results.append(accounts.ensure_fresh(account_id))) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=2)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(item.access_token == "fresh" for item in results))
 
 
 class ReloginCandidateSelectionTests(unittest.TestCase):
