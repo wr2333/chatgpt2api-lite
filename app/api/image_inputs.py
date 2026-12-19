@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import base64
 import binascii
-from urllib.parse import unquote, urlsplit
+import ipaddress
+import socket
+from urllib.parse import unquote, urljoin, urlsplit
 
 from app.config import Settings
 from app.images.models import (
@@ -26,7 +28,7 @@ from app.images.models import (
     ImageInput,
     build_edit_request,
 )
-from app.upstream.http import HttpSession
+from app.upstream.http import HttpSession, ResponseTooLargeError
 from app.upstream.imageinfo import detect_mime
 
 __all__ = ["build_json_edit_request"]
@@ -78,34 +80,104 @@ def _decode_base64(value: str, code: str) -> tuple[bytes, str, str]:
     return data, f"image.{extension}", mime
 
 
-def _download_remote(url: str, settings: Settings) -> tuple[bytes, str, str]:
-    parts = urlsplit(url)
-    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+def _validate_remote_host(hostname: str, port: int) -> None:
+    """Reject a host if any address it resolves to is not globally routable."""
+    try:
+        try:
+            addresses = (ipaddress.ip_address(hostname),)
+        except ValueError:
+            addresses = tuple(
+                ipaddress.ip_address(info[4][0])
+                for info in socket.getaddrinfo(
+                    hostname, port, type=socket.SOCK_STREAM
+                )
+            )
+    except (OSError, ValueError, IndexError, TypeError):
         _fail(INVALID_IMAGE)
+    if not addresses:
+        _fail(INVALID_IMAGE)
+    for address in addresses:
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        if (
+            address.is_private
+            or address.is_loopback
+            or address.is_link_local
+            or address.is_multicast
+            or address.is_reserved
+            or address.is_unspecified
+            or not address.is_global
+        ):
+            _fail(INVALID_IMAGE)
+
+
+def _validated_remote_url(url: str):
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    except ValueError:
+        _fail(INVALID_IMAGE)
+    if (
+        parts.scheme.lower() not in {"http", "https"}
+        or not hostname
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        _fail(INVALID_IMAGE)
+    _validate_remote_host(hostname, port)
+    return parts
+
+
+def _download_remote(url: str, settings: Settings) -> tuple[bytes, str, str]:
+    current_url = url
     session = HttpSession(
         proxy=settings.upstream_proxy,
         impersonate=settings.upstream_impersonate,
         verify=settings.upstream_verify_tls,
     )
     try:
-        response = session.get(url, timeout=_DOWNLOAD_TIMEOUT)
-        status = response.status_code
-        if not 200 <= status < 300:
-            response.close()
-            _fail(INVALID_IMAGE)
-        declared = str(response.headers.get("Content-Type") or "").lower()
-        payload = response.read_all()
-        response.close()
-        if not payload or len(payload) > MAX_IMAGE_BYTES:
-            _fail(INVALID_IMAGE)
-        if declared and not declared.startswith("image/"):
-            _fail(INVALID_IMAGE)
-        mime = _check_magic(payload, INVALID_IMAGE)
-        name = unquote(parts.path.rsplit("/", 1)[-1]) or "image"
-        if "." not in name:
-            extension = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[mime]
-            name = f"{name}.{extension}"
-        return payload, name, mime
+        redirects = {301, 302, 303, 307, 308}
+        for redirect_count in range(4):
+            parts = _validated_remote_url(current_url)
+            try:
+                response = session.get(
+                    current_url,
+                    timeout=_DOWNLOAD_TIMEOUT,
+                    allow_redirects=False,
+                    stream=True,
+                )
+            except Exception:
+                _fail(INVALID_IMAGE)
+            if response.status_code in redirects:
+                location = response.headers.get("Location")
+                response.close()
+                if not location or redirect_count >= 3:
+                    _fail(INVALID_IMAGE)
+                current_url = urljoin(current_url, str(location))
+                continue
+            if not 200 <= response.status_code < 300:
+                response.close()
+                _fail(INVALID_IMAGE)
+            try:
+                with response:
+                    declared = str(response.headers.get("Content-Type") or "").lower()
+                    payload = response.read_all(max_bytes=MAX_IMAGE_BYTES)
+            except (ResponseTooLargeError, OSError, socket.error, TimeoutError):
+                _fail(INVALID_IMAGE)
+            except Exception:
+                _fail(INVALID_IMAGE)
+            if not payload:
+                _fail(INVALID_IMAGE)
+            if declared and not declared.startswith("image/"):
+                _fail(INVALID_IMAGE)
+            mime = _check_magic(payload, INVALID_IMAGE)
+            name = unquote(parts.path.rsplit("/", 1)[-1]) or "image"
+            if "." not in name:
+                extension = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[mime]
+                name = f"{name}.{extension}"
+            return payload, name, mime
+        _fail(INVALID_IMAGE)
     finally:
         session.close()
 
@@ -215,4 +287,8 @@ def build_json_edit_request(payload: dict, settings: Settings):
         quality=_text_field(payload.get("quality")),
         response_format=_text_field(payload.get("response_format")),
         stream=_bool_field(payload.get("stream")),
+        output_format=_text_field(payload.get("output_format")),
+        output_compression=payload.get("output_compression"),
+        background=_text_field(payload.get("background")),
+        moderation=_text_field(payload.get("moderation")),
     )

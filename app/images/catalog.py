@@ -35,6 +35,10 @@ from app.images.models import (
     validate_n,
     validate_prompt,
     validate_quality,
+    validate_output_format,
+    validate_output_compression,
+    validate_background,
+    validate_moderation,
     validate_response_format,
     validate_size,
     # 与 GenerationRequest/EditRequest 共用同一套 images/mask 规则（含
@@ -105,12 +109,22 @@ class ResolvedGeneration:
     response_format: str
     quality: str | None = None
     stream: bool = False
+    output_format: str | None = None
+    output_compression: int | None = None
+    background: str | None = None
+    moderation: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.entry, ModelEntry):
             raise ImageContractError(INVALID_REQUEST)
         object.__setattr__(self, "prompt", validate_prompt(self.prompt))
         object.__setattr__(self, "n", validate_n(self.n))
+        object.__setattr__(self, "output_format", validate_output_format(self.output_format))
+        object.__setattr__(self, "output_compression", validate_output_compression(self.output_compression))
+        object.__setattr__(self, "background", validate_background(self.background))
+        object.__setattr__(self, "moderation", validate_moderation(self.moderation))
+        if self.background == "transparent" and self.output_format == "jpeg":
+            raise ImageContractError(INVALID_REQUEST)
         if self.n > self.entry.max_n:
             raise ImageContractError(N_EXCEEDS_MODEL_LIMIT)
         size = validate_size(self.size)
@@ -139,6 +153,10 @@ class ResolvedEdit:
     quality: str | None = None
     stream: bool = False
     mask: ImageInput | None = field(default=None, repr=False)
+    output_format: str | None = None
+    output_compression: int | None = None
+    background: str | None = None
+    moderation: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.entry, ModelEntry):
@@ -148,6 +166,12 @@ class ResolvedEdit:
         object.__setattr__(self, "prompt", validate_prompt(self.prompt))
         object.__setattr__(self, "images", _validate_images(self.images))
         object.__setattr__(self, "mask", _validate_mask(self.mask))
+        object.__setattr__(self, "output_format", validate_output_format(self.output_format))
+        object.__setattr__(self, "output_compression", validate_output_compression(self.output_compression))
+        object.__setattr__(self, "background", validate_background(self.background))
+        object.__setattr__(self, "moderation", validate_moderation(self.moderation))
+        if self.background == "transparent" and self.output_format == "jpeg":
+            raise ImageContractError(INVALID_REQUEST)
         object.__setattr__(self, "n", validate_n(self.n))
         if self.n > self.entry.max_n:
             raise ImageContractError(N_EXCEEDS_MODEL_LIMIT)
@@ -219,6 +243,10 @@ class ModelCatalog:
                 if request.response_format is None
                 else request.response_format
             ),
+            output_format=request.output_format,
+            output_compression=request.output_compression,
+            background=request.background,
+            moderation=request.moderation,
         )
 
     def resolve_edit(self, request: object) -> ResolvedEdit:
@@ -241,6 +269,10 @@ class ModelCatalog:
             quality=request.quality,
             stream=request.stream,
             mask=request.mask,
+            output_format=request.output_format,
+            output_compression=request.output_compression,
+            background=request.background,
+            moderation=request.moderation,
         )
 
 

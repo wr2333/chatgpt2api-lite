@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Callable, Final
 
 from app.images.catalog import ResolvedEdit, ResolvedGeneration
-from app.images.mask import compose_mask
+from app.images.mask import compose_mask, transcode_image
 from app.images.models import (
     INVALID_IMAGE,
     MAX_RESULT_IMAGE_BYTES,
@@ -82,7 +82,10 @@ class ChatGPTImageAdapter:
         account_id: str,
         timeout: float,
     ) -> ImageResult:
-        prompt = build_image_prompt(contract.prompt, contract.size, contract.quality)
+        prompt = build_image_prompt(
+            contract.prompt, contract.size, contract.quality,
+            background=contract.background,
+        )
         wanted = max(1, int(contract.n))
         images: list[bytes] = []
         for _ in range(wanted):
@@ -96,7 +99,11 @@ class ChatGPTImageAdapter:
             images.extend(payloads)
             if len(images) >= wanted:
                 break
-        return _to_result(images[:wanted], contract.prompt)
+        return _to_result(
+            images[:wanted], contract.prompt,
+            output_format=contract.output_format,
+            output_compression=contract.output_compression,
+        )
 
     def edit(
         self,
@@ -106,7 +113,10 @@ class ChatGPTImageAdapter:
         account_id: str,
         timeout: float,
     ) -> ImageResult:
-        prompt = build_image_prompt(contract.prompt, contract.size, contract.quality)
+        prompt = build_image_prompt(
+            contract.prompt, contract.size, contract.quality,
+            background=contract.background,
+        )
         inputs: list[ImageInput] = list(contract.images)
         if contract.mask is not None:
             first = inputs[0]
@@ -137,7 +147,11 @@ class ChatGPTImageAdapter:
             images.extend(payloads)
             if len(images) >= wanted:
                 break
-        return _to_result(images[:wanted], contract.prompt)
+        return _to_result(
+            images[:wanted], contract.prompt,
+            output_format=contract.output_format,
+            output_compression=contract.output_compression,
+        )
 
     # ---------------------------------------------------------------- 单次渲染
     def _render(
@@ -248,12 +262,26 @@ class ChatGPTImageAdapter:
             client.close()
 
 
-def _to_result(images: list[bytes], prompt: str) -> ImageResult:
+def _to_result(
+    images: list[bytes],
+    prompt: str,
+    *,
+    output_format: str | None = None,
+    output_compression: int | None = None,
+) -> ImageResult:
     if not images:
         raise UpstreamNoImage()
     try:
         generated = tuple(
-            GeneratedImage(data=data, revised_prompt=prompt or None) for data in images
+            GeneratedImage(
+                data=transcode_image(
+                    data,
+                    output_format=output_format,
+                    output_compression=output_compression,
+                ),
+                revised_prompt=prompt or None,
+            )
+            for data in images
         )
         return ImageResult(images=generated)
     except Exception:

@@ -84,13 +84,21 @@ _CONTENT_POLICY_HINTS: Final = (
 )
 
 
-def build_image_prompt(prompt: str, size: str | None, quality: str | None) -> str:
-    """把尺寸/质量作为自然语言提示附加到 prompt 末尾（上游无对应参数）。"""
+def build_image_prompt(
+    prompt: str,
+    size: str | None,
+    quality: str | None,
+    *,
+    background: str | None = None,
+) -> str:
+    """把尺寸/质量与透明背景意图附加到 prompt 末尾。"""
     hints: list[str] = []
     if size:
         hints.append(f"输出图片尺寸为 {size}。")
     if quality and quality.lower() not in {"auto", "default"}:
         hints.append(f"输出图片质量为 {quality}。")
+    if background == "transparent":
+        hints.append("输出图片背景应为透明。")
     text = str(prompt or "").strip()
     return f"{text}\n\n{''.join(hints)}" if hints else text
 

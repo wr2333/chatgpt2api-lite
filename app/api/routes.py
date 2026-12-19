@@ -59,12 +59,11 @@ _SSE_HEARTBEAT_SECONDS = 15.0
 _IMAGE_FIELDS: Final = frozenset({"image", "image[]"})
 _MASK_FIELD: Final = "mask"
 _EDIT_TEXT_FIELDS: Final = frozenset(
-    {"prompt", "model", "n", "size", "quality", "response_format", "stream"}
+    {
+        "prompt", "model", "n", "size", "quality", "response_format", "stream",
+        "output_format", "output_compression", "background", "moderation",
+    }
 )
-# 合法 ``n`` 的十进制位数上限（``MAX_N`` 之外的超长数字直接拒绝）。
-_MAX_FORM_INT_DIGITS: Final = len(str(image_models.MAX_N))
-
-
 class _PayloadTooLarge(Exception):
     """内部哨兵：请求体超过 ``Settings.max_body_bytes``（不携带实际长度）。"""
 
@@ -201,20 +200,28 @@ def _decode_form_text(data: bytes) -> str:
         raise image_models.ImageContractError(image_models.INVALID_REQUEST) from None
 
 
-def _form_int(value: str | None) -> object:
-    """把表单文本 ``n`` 安全转成整数；任何畸形/超长输入固定 ``invalid_n``。"""
+def _form_int(
+    value: str | None,
+    *,
+    maximum: int = image_models.MAX_N,
+    code: str = image_models.INVALID_N,
+) -> object:
+    """Safely parse a bounded ASCII decimal form integer."""
     if value is None:
         return 1
     if not isinstance(value, str) or not value.isascii() or not value.isdigit():
-        raise image_models.ImageContractError(image_models.INVALID_N)
+        raise image_models.ImageContractError(code)
     # 先剥前导零并按位数限长：避免触发 ``int`` 的位数上限或超大整数开销。
     digits = value.lstrip("0") or "0"
-    if len(digits) > _MAX_FORM_INT_DIGITS:
-        raise image_models.ImageContractError(image_models.INVALID_N)
+    if len(digits) > len(str(maximum)):
+        raise image_models.ImageContractError(code)
     try:
-        return int(digits)
+        parsed = int(digits)
     except ValueError:
-        raise image_models.ImageContractError(image_models.INVALID_N) from None
+        raise image_models.ImageContractError(code) from None
+    if parsed > maximum:
+        raise image_models.ImageContractError(code)
+    return parsed
 
 
 def _form_stream(value: str | None) -> object:
@@ -279,6 +286,18 @@ def _build_edit_request(parts: tuple[FormPart, ...]) -> image_models.EditRequest
         quality=fields.get("quality"),
         response_format=fields.get("response_format"),
         stream=_form_stream(fields.get("stream")),
+        output_format=fields.get("output_format"),
+        output_compression=(
+            _form_int(
+                fields.get("output_compression"),
+                maximum=image_models.MAX_OUTPUT_COMPRESSION,
+                code=image_models.INVALID_REQUEST,
+            )
+            if fields.get("output_compression") is not None
+            else None
+        ),
+        background=fields.get("background"),
+        moderation=fields.get("moderation"),
     )
 
 
@@ -542,6 +561,10 @@ async def create_image_generation(request: Request) -> Response:
             quality=payload.get("quality"),
             response_format=payload.get("response_format"),
             stream=payload.get("stream", False),
+            output_format=payload.get("output_format"),
+            output_compression=payload.get("output_compression"),
+            background=payload.get("background"),
+            moderation=payload.get("moderation"),
         )
         contract = IMAGE_CATALOG.resolve_generation(generation)
     except image_models.ImageContractError as exc:

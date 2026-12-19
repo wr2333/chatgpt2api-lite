@@ -780,6 +780,61 @@ class ApiHttpTests(unittest.TestCase):
             )
             self.assertEqual(set(item), {"url", "revised_prompt"})
 
+    def test_image_output_parameters_propagate_for_json_and_multipart_routes(self) -> None:
+        captured = self._patch_gateway()
+        generation = self._post_json(
+            "/v1/images/generations",
+            {
+                "prompt": "p", "model": "gpt-image-2", "output_format": "webp",
+                "output_compression": 60, "background": "transparent", "moderation": "low",
+            },
+        )
+        self.assertEqual(generation.status_code, 200, msg=generation.text)
+        contract = captured.call_args.args[2]
+        self.assertEqual(
+            (contract.output_format, contract.output_compression, contract.background, contract.moderation),
+            ("webp", 60, "transparent", "low"),
+        )
+
+        import base64
+
+        image_data = b"\x89PNG\r\n\x1a\nimage"
+        json_edit = self._post_json(
+            "/v1/images/edits",
+            {
+                "prompt": "p", "model": "gpt-image-2",
+                "image": base64.b64encode(image_data).decode("ascii"),
+                "output_format": "png", "output_compression": 25,
+                "background": "auto", "moderation": "auto",
+            },
+        )
+        self.assertEqual(json_edit.status_code, 200, msg=json_edit.text)
+        contract = captured.call_args.args[2]
+        self.assertEqual(
+            (contract.output_format, contract.output_compression, contract.background, contract.moderation),
+            ("png", 25, "auto", "auto"),
+        )
+
+        multipart_body = _multipart(
+            _part("prompt", data=b"p"),
+            _part("model", data=b"gpt-image-2"),
+            _part("image", data=image_data, filename="input.png", mime="image/png"),
+            _part("output_format", data=b"jpeg"),
+            _part("output_compression", data=b"80"),
+            _part("background", data=b"opaque"),
+            _part("moderation", data=b"low"),
+        )
+        multipart_edit = self.client.post(
+            "/v1/images/edits", content=multipart_body,
+            headers={**self._auth_headers(), "Content-Type": _content_type()},
+        )
+        self.assertEqual(multipart_edit.status_code, 200, msg=multipart_edit.text)
+        contract = captured.call_args.args[2]
+        self.assertEqual(
+            (contract.output_format, contract.output_compression, contract.background, contract.moderation),
+            ("jpeg", 80, "opaque", "low"),
+        )
+
     def test_generations_b64_json_returns_base64_payload(self) -> None:
         self._patch_gateway()
         response = self._post_json(

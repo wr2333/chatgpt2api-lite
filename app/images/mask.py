@@ -12,7 +12,56 @@ from io import BytesIO
 
 from app.images.models import INVALID_MASK, ImageContractError
 
-__all__ = ["compose_mask"]
+__all__ = ["compose_mask", "transcode_image"]
+
+
+def transcode_image(
+    data: bytes,
+    *,
+    output_format: str | None = None,
+    output_compression: int | None = None,
+) -> bytes:
+    """Convert a generated image to the requested public output encoding."""
+    if output_format is None and output_compression is None:
+        return data
+    from PIL import Image
+
+    formats = {"PNG": "png", "JPEG": "jpeg", "WEBP": "webp"}
+    with Image.open(BytesIO(data)) as source:
+        source_format = formats.get(str(source.format or "").upper())
+        if source_format is None:
+            raise ValueError("unsupported image format")
+        target = output_format or source_format
+        if output_format is None and target == "png":
+            return data
+        image = source.copy()
+    buffer = BytesIO()
+    if target == "jpeg":
+        if image.mode in {"RGBA", "LA"} or "transparency" in image.info:
+            image = image.convert("RGBA")
+            background = Image.new("RGB", image.size, (255, 255, 255))
+            background.paste(image, mask=image.getchannel("A"))
+            image = background
+        else:
+            image = image.convert("RGB")
+        image.save(
+            buffer,
+            format="JPEG",
+            quality=output_compression if output_compression is not None else 85,
+        )
+    elif target == "webp":
+        has_alpha = "A" in image.getbands() or "transparency" in image.info
+        image = image.convert("RGBA" if has_alpha else "RGB")
+        image.save(
+            buffer,
+            format="WEBP",
+            quality=output_compression if output_compression is not None else 85,
+        )
+    elif target == "png":
+        image.save(buffer, format="PNG")
+    else:
+        raise ValueError("unsupported image format")
+    return buffer.getvalue()
 
 
 def compose_mask(first_image: bytes, mask: bytes) -> bytes:

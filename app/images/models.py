@@ -57,6 +57,15 @@ __all__ = [
     "SIZE_UNSUPPORTED",
     "STREAM_UNSUPPORTED",
     "SUPPORTED_RESPONSE_FORMATS",
+    "SUPPORTED_OUTPUT_FORMATS",
+    "SUPPORTED_BACKGROUNDS",
+    "SUPPORTED_MODERATIONS",
+    "MIN_OUTPUT_COMPRESSION",
+    "MAX_OUTPUT_COMPRESSION",
+    "validate_output_format",
+    "validate_output_compression",
+    "validate_background",
+    "validate_moderation",
     "build_edit_request",
     "build_generation_request",
     "validate_model_id",
@@ -85,6 +94,11 @@ RESPONSE_FORMAT_URL: Final = "url"
 SUPPORTED_RESPONSE_FORMATS: Final = frozenset(
     {RESPONSE_FORMAT_B64_JSON, RESPONSE_FORMAT_URL}
 )
+SUPPORTED_OUTPUT_FORMATS: Final = frozenset({"png", "jpeg", "webp"})
+SUPPORTED_BACKGROUNDS: Final = frozenset({"transparent", "opaque", "auto"})
+SUPPORTED_MODERATIONS: Final = frozenset({"low", "auto"})
+MIN_OUTPUT_COMPRESSION: Final = 0
+MAX_OUTPUT_COMPRESSION: Final = 100
 
 INVALID_REQUEST: Final = "invalid_request"
 INVALID_PROMPT: Final = "invalid_prompt"
@@ -209,6 +223,38 @@ def validate_quality(value: object) -> str | None:
     return _optional_text(value, code=INVALID_QUALITY, max_chars=MAX_QUALITY_CHARS)
 
 
+def validate_output_format(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in SUPPORTED_OUTPUT_FORMATS:
+        raise ImageContractError(INVALID_REQUEST)
+    return value
+
+
+def validate_output_compression(value: object) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or not MIN_OUTPUT_COMPRESSION <= value <= MAX_OUTPUT_COMPRESSION:
+        raise ImageContractError(INVALID_REQUEST)
+    return value
+
+
+def validate_background(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in SUPPORTED_BACKGROUNDS:
+        raise ImageContractError(INVALID_REQUEST)
+    return value
+
+
+def validate_moderation(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in SUPPORTED_MODERATIONS:
+        raise ImageContractError(INVALID_REQUEST)
+    return value
+
+
 def _as_tuple(value: object, *, code: str) -> tuple[object, ...]:
     if isinstance(value, (str, bytes, bytearray, dict)):
         raise ImageContractError(code)
@@ -256,6 +302,10 @@ class GenerationRequest:
     quality: str | None = None
     response_format: str | None = None
     stream: bool = False
+    output_format: str | None = None
+    output_compression: int | None = None
+    background: str | None = None
+    moderation: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "prompt", validate_prompt(self.prompt))
@@ -265,6 +315,12 @@ class GenerationRequest:
         object.__setattr__(self, "response_format", validate_response_format(self.response_format))
         object.__setattr__(self, "size", validate_size(self.size))
         object.__setattr__(self, "quality", validate_quality(self.quality))
+        object.__setattr__(self, "output_format", validate_output_format(self.output_format))
+        object.__setattr__(self, "output_compression", validate_output_compression(self.output_compression))
+        object.__setattr__(self, "background", validate_background(self.background))
+        object.__setattr__(self, "moderation", validate_moderation(self.moderation))
+        if self.background == "transparent" and self.output_format == "jpeg":
+            raise ImageContractError(INVALID_REQUEST)
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,6 +336,10 @@ class EditRequest:
     quality: str | None = None
     response_format: str | None = None
     stream: bool = False
+    output_format: str | None = None
+    output_compression: int | None = None
+    background: str | None = None
+    moderation: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "prompt", validate_prompt(self.prompt))
@@ -291,6 +351,12 @@ class EditRequest:
         object.__setattr__(self, "quality", validate_quality(self.quality))
         object.__setattr__(self, "images", _validate_images(self.images))
         object.__setattr__(self, "mask", _validate_mask(self.mask))
+        object.__setattr__(self, "output_format", validate_output_format(self.output_format))
+        object.__setattr__(self, "output_compression", validate_output_compression(self.output_compression))
+        object.__setattr__(self, "background", validate_background(self.background))
+        object.__setattr__(self, "moderation", validate_moderation(self.moderation))
+        if self.background == "transparent" and self.output_format == "jpeg":
+            raise ImageContractError(INVALID_REQUEST)
 
 
 def _validate_images(value: object) -> tuple[ImageInput, ...]:
@@ -327,6 +393,10 @@ def build_generation_request(
     quality: object = None,
     response_format: object = None,
     stream: object = False,
+    output_format: object = None,
+    output_compression: object = None,
+    background: object = None,
+    moderation: object = None,
 ) -> GenerationRequest:
     return GenerationRequest(
         prompt=prompt,  # type: ignore[arg-type]
@@ -336,6 +406,10 @@ def build_generation_request(
         quality=quality,  # type: ignore[arg-type]
         response_format=response_format,  # type: ignore[arg-type]
         stream=stream,  # type: ignore[arg-type]
+        output_format=output_format,  # type: ignore[arg-type]
+        output_compression=output_compression,  # type: ignore[arg-type]
+        background=background,  # type: ignore[arg-type]
+        moderation=moderation,  # type: ignore[arg-type]
     )
 
 
@@ -350,6 +424,10 @@ def build_edit_request(
     quality: object = None,
     response_format: object = None,
     stream: object = False,
+    output_format: object = None,
+    output_compression: object = None,
+    background: object = None,
+    moderation: object = None,
 ) -> EditRequest:
     return EditRequest(
         prompt=prompt,  # type: ignore[arg-type]
@@ -361,6 +439,10 @@ def build_edit_request(
         quality=quality,  # type: ignore[arg-type]
         response_format=response_format,  # type: ignore[arg-type]
         stream=stream,  # type: ignore[arg-type]
+        output_format=output_format,  # type: ignore[arg-type]
+        output_compression=output_compression,  # type: ignore[arg-type]
+        background=background,  # type: ignore[arg-type]
+        moderation=moderation,  # type: ignore[arg-type]
     )
 
 
