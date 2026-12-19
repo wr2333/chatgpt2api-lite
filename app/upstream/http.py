@@ -102,8 +102,21 @@ class Response:
         if callable(iter_content):
             try:
                 return checked(iter_content())
+            except AssertionError:
+                payload = self.content
+                if len(payload) > limit:
+                    self.close()
+                    raise ResponseTooLargeError("response body exceeds max_bytes")
+                return payload
             except TypeError:
-                return checked(iter_content(chunk_size=64 * 1024))
+                try:
+                    return checked(iter_content(chunk_size=64 * 1024))
+                except AssertionError:
+                    payload = self.content
+                    if len(payload) > limit:
+                        self.close()
+                        raise ResponseTooLargeError("response body exceeds max_bytes")
+                    return payload
         if stream is not None:
             return checked(iter(stream) if not callable(stream) else stream())
         payload = self.content

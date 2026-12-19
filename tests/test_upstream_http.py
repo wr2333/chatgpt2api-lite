@@ -48,6 +48,17 @@ class ResponseLifecycleTests(unittest.TestCase):
             self.assertEqual(response.content, b"ok")
         self.assertTrue(raw.closed)
 
+    def test_read_all_falls_back_to_content_if_not_streaming(self):
+        class NonStreaming(RawResponse):
+            def iter_content(self, chunk_size=65536):
+                raise AssertionError("stream mode is not enabled.")
+
+        self.assertEqual(Response(NonStreaming(content=b"image")).read_all(), b"image")
+        raw = NonStreaming(content=b"oversized")
+        with self.assertRaises(ResponseTooLargeError):
+            Response(raw).read_all(max_bytes=4)
+        self.assertTrue(raw.closed)
+
     def test_external_upload_and_download_have_no_chatgpt_auth_headers(self):
         calls = []
         raw_responses = []
@@ -103,6 +114,69 @@ class ResponseLifecycleTests(unittest.TestCase):
         self.assertTrue(raw_responses)
         self.assertTrue(all(raw.closed for raw in raw_responses))
         client.close()
+
+
+class ImageDownloadHeaderTests(unittest.TestCase):
+    def _download(self, urls, responses):
+        calls = []
+        client = ChatGPTClient("bearer-secret")
+
+        class Session:
+            headers = client._session.headers()
+
+            def get(self, url, **kwargs):
+                calls.append((url, kwargs))
+                return responses.pop(0)
+
+            def close(self):
+                pass
+
+        client._session = Session()
+        result = client.download_image_bytes(urls)
+        client.close()
+        return result, calls
+
+    @staticmethod
+    def _response(status=200, *, content=b"image", headers=None):
+        raw = RawResponse(content=content, headers=headers, chunks=[content])
+        raw.status_code = status
+        return Response(raw), raw
+
+    def test_chatgpt_download_receives_authentication_headers(self):
+        response, raw = self._response()
+        _, calls = self._download(
+            ["https://chatgpt.com/backend-api/estuary/content?id=123"], [response]
+        )
+        headers = {key.lower(): value for key, value in calls[0][1]["headers"].items()}
+        self.assertEqual(headers["authorization"], "Bearer bearer-secret")
+        self.assertTrue(any(key.startswith("oai-") for key in headers))
+        self.assertTrue(raw.closed)
+
+    def test_chatgpt_redirect_does_not_forward_auth_to_external_host(self):
+        redirect, redirect_raw = self._response(
+            302, headers={"Location": "https://files.oaiusercontent.com/signed.png"}
+        )
+        image, image_raw = self._response(content=b"signed-image")
+        result, calls = self._download(
+            ["https://chatgpt.com/backend-api/estuary/content?id=123"],
+            [redirect, image],
+        )
+        self.assertEqual(result, [b"signed-image"])
+        self.assertFalse(calls[0][1]["allow_redirects"])
+        chat_headers = {key.lower() for key in calls[0][1]["headers"]}
+        external_headers = {key.lower() for key in calls[1][1]["headers"]}
+        self.assertIn("authorization", chat_headers)
+        self.assertTrue(any(key.startswith("oai-") for key in chat_headers))
+        self.assertNotIn("authorization", external_headers)
+        self.assertFalse(any(key.startswith("oai-") for key in external_headers))
+        self.assertTrue(redirect_raw.closed and image_raw.closed)
+
+    def test_external_download_does_not_receive_authentication_headers(self):
+        response, _ = self._response()
+        _, calls = self._download(["https://files.oaiusercontent.com/image.png"], [response])
+        headers = {key.lower() for key in calls[0][1]["headers"]}
+        self.assertNotIn("authorization", headers)
+        self.assertFalse(any(key.startswith("oai-") for key in headers))
 
 
 class WatchdogTests(unittest.TestCase):

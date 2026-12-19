@@ -26,6 +26,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
+from urllib.parse import urljoin, urlsplit
 from typing import Any, Final, Iterator
 
 from app.upstream import pow as pow_module
@@ -82,6 +83,14 @@ _CONTENT_POLICY_HINTS: Final = (
     "性内容",
     "未成年",
 )
+
+
+def _is_chatgpt_origin(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme.lower() == "https" and (parts.hostname or "").lower() in {
+        "chatgpt.com",
+        "chat.openai.com",
+    }
 
 
 def build_image_prompt(
@@ -510,22 +519,25 @@ class ChatGPTClient:
     def bootstrap(self, *, timeout: float = 30.0) -> None:
         response = self._session.get(
             BASE_URL + "/",
-            headers={
-                "User-Agent": self.user_agent,
-                "Accept": (
-                    "text/html,application/xhtml+xml,application/xml;q=0.9,"
-                    "image/avif,image/webp,*/*;q=0.8"
-                ),
-                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-                "Sec-Ch-Ua": self._session.headers()["Sec-Ch-Ua"],
-                "Sec-Ch-Ua-Mobile": "?0",
-                "Sec-Ch-Ua-Platform": '"Windows"',
-                "Sec-Fetch-Dest": "document",
-                "Sec-Fetch-Mode": "navigate",
-                "Sec-Fetch-Site": "none",
-                "Sec-Fetch-User": "?1",
-                "Upgrade-Insecure-Requests": "1",
-            },
+            headers=self._headers(
+                "/",
+                {
+                    "User-Agent": self.user_agent,
+                    "Accept": (
+                        "text/html,application/xhtml+xml,application/xml;q=0.9,"
+                        "image/avif,image/webp,*/*;q=0.8"
+                    ),
+                    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                    "Sec-Ch-Ua": self._session.headers()["Sec-Ch-Ua"],
+                    "Sec-Ch-Ua-Mobile": "?0",
+                    "Sec-Ch-Ua-Platform": '"Windows"',
+                    "Sec-Fetch-Dest": "document",
+                    "Sec-Fetch-Mode": "navigate",
+                    "Sec-Fetch-Site": "none",
+                    "Sec-Fetch-User": "?1",
+                    "Upgrade-Insecure-Requests": "1",
+                },
+            ),
             timeout=timeout,
         )
         try:
@@ -1185,12 +1197,48 @@ class ChatGPTClient:
     ) -> list[bytes]:
         images: list[bytes] = []
         for url in urls:
-            with self._session.get(url, timeout=timeout, stream=True) as response:
-                if not 200 <= response.status_code < 300:
+            current_url = url
+            for redirect_count in range(6):
+                parts = urlsplit(current_url)
+                headers = (
+                    self._headers(parts.path or "/", {"Accept": "*/*"})
+                    if _is_chatgpt_origin(current_url)
+                    else {"Accept": "*/*"}
+                )
+                kwargs = {
+                    "headers": headers,
+                    "timeout": timeout,
+                    "stream": True,
+                    "allow_redirects": False,
+                }
+                try:
+                    response = self._session.get(current_url, **kwargs)
+                except TypeError:
+                    # Older/simple test doubles may not accept stream or redirect flags.
+                    kwargs.pop("stream")
+                    kwargs.pop("allow_redirects")
+                    try:
+                        response = self._session.get(current_url, **kwargs)
+                    except TypeError:
+                        # Retain compatibility with legacy get(url, timeout=...) fakes.
+                        response = self._session.get(current_url, timeout=timeout)
+                status = response.status_code
+                if status in (301, 302, 303, 307, 308):
+                    location = response.headers.get("Location")
+                    response.close()
+                    if not location or redirect_count == 5:
+                        break
+                    current_url = urljoin(current_url, str(location))
                     continue
-                payload = response.read_all()
-                if payload and payload not in images:
-                    images.append(payload)
+                try:
+                    if not 200 <= status < 300:
+                        break
+                    payload = response.read_all()
+                    if payload and payload not in images:
+                        images.append(payload)
+                finally:
+                    response.close()
+                break
         if not images:
             raise UpstreamNoImage()
         return images

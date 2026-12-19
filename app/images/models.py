@@ -226,9 +226,14 @@ def validate_quality(value: object) -> str | None:
 def validate_output_format(value: object) -> str | None:
     if value is None:
         return None
-    if not isinstance(value, str) or value not in SUPPORTED_OUTPUT_FORMATS:
+    if not isinstance(value, str):
         raise ImageContractError(INVALID_REQUEST)
-    return value
+    normalized = value.strip().lower()
+    if normalized == "jpg":
+        normalized = "jpeg"
+    if normalized not in SUPPORTED_OUTPUT_FORMATS:
+        raise ImageContractError(INVALID_REQUEST)
+    return normalized
 
 
 def validate_output_compression(value: object) -> int | None:

@@ -101,6 +101,16 @@ class ImageParameterParityTests(unittest.TestCase):
                 models.build_generation_request(prompt="p", model="m", output_format=fmt).output_format,
                 fmt,
             )
+        for supplied, normalized in (("JPG", "jpeg"), ("PNG", "png"), ("WebP", "webp"), (" JPEG ", "jpeg")):
+            self.assertEqual(
+                models.build_generation_request(
+                    prompt="p", model="m", output_format=supplied
+                ).output_format,
+                normalized,
+            )
+        with self.assertRaises(models.ImageContractError) as caught:
+            models.build_generation_request(prompt="p", model="m", output_format="gif")
+        self.assertEqual(caught.exception.code, models.INVALID_REQUEST)
         for value in (0, 100):
             self.assertEqual(
                 models.build_generation_request(prompt="p", model="m", output_compression=value).output_compression,
