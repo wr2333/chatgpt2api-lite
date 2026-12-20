@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from app.logs import list_call_filter_options, list_calls, record_call, summarize_calls
+from app import db, migrate
 from app.logging import (
     MASK,
     RedactingFormatter,
@@ -296,6 +298,56 @@ class ConfigureLoggingTests(unittest.TestCase):
         self.assertNotIn(FAKE_PASSWORD, output)
         self.assertNotIn(FAKE_ACCESS, output)
         self.assertIn(MASK, output)
+
+
+class CallLogDataLayerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.conn = db.connect(Path(self.temp.name) / "logs.sqlite3")
+        migrate.run_migrations(self.conn)
+        self.addCleanup(self.conn.close)
+
+    def add_call(self, *, model="image-a", status="success", error=None, key="key-a", duration=100):
+        record_call(
+            self.conn, key_id=None, key_name=key,
+            endpoint="/v1/images/generations", model=model, status=status,
+            error_code=error, duration_ms=duration,
+        )
+
+    def test_summaries_empty_populated_and_top_errors_for_windows(self) -> None:
+        self.assertEqual(
+            summarize_calls(self.conn),
+            {"hours": 24, "total": 0, "success": 0, "error": 0,
+             "success_rate": 0.0, "avg_duration_ms": 0, "top_errors": ()},
+        )
+        self.add_call(status="success", duration=100)
+        self.add_call(status="error", error="z_error", duration=300)
+        self.add_call(status="error", error="a_error", duration=200)
+        self.add_call(status="error", error="a_error", duration=400)
+        summary = summarize_calls(self.conn, hours=24)
+        self.assertEqual((summary["total"], summary["success"], summary["error"]), (4, 1, 3))
+        self.assertEqual(summary["success_rate"], 25.0)
+        self.assertEqual(summary["avg_duration_ms"], 250)
+        self.assertEqual(summary["top_errors"], (("a_error", 2), ("z_error", 1)))
+        self.assertEqual(summarize_calls(self.conn, hours=168)["total"], 4)
+        self.conn.execute("UPDATE call_logs SET created_at = '2000-01-01T00:00:00.000000Z'")
+        self.assertEqual(summarize_calls(self.conn, hours=24)["total"], 0)
+        self.assertEqual(summarize_calls(self.conn, hours=168)["total"], 0)
+
+    def test_filter_options_and_exact_call_filters(self) -> None:
+        self.add_call(model="model-b", error="err_z", key="key-z")
+        self.add_call(model="model-a", status="error", error="err_a", key="key-a")
+        self.add_call(model="model-a", status="error", error="err_a", key="key-a")
+        options = list_call_filter_options(self.conn)
+        self.assertEqual(options["models"], ("model-a", "model-b"))
+        self.assertEqual(options["error_codes"], ("err_a", "err_z"))
+        self.assertEqual(options["key_names"], ("key-a", "key-z"))
+        self.assertEqual(list_calls(self.conn, model="model-a")[1], 2)
+        self.assertEqual(list_calls(self.conn, error_code="err_z")[1], 1)
+        self.assertEqual(list_calls(self.conn, key_name=" key-a ")[1], 2)
+        self.assertEqual(list_calls(self.conn, model="model-a", error_code="err_a", key_name="key-a")[1], 2)
+        self.assertEqual(list_calls(self.conn, model="missing")[1], 0)
 
 
 if __name__ == "__main__":

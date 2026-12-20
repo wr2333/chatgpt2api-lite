@@ -364,6 +364,13 @@ class AccountService:
             self._conn, limit=limit, only_enabled=only_enabled
         )
 
+    def list_error_ids(self, *, limit: int | None = None) -> tuple[str, ...]:
+        """只读错误/待手动 OAuth 账号 ID，供管理员批量刷新。"""
+        return repository.list_error_ids(self._conn, limit=limit)
+
+    def health_summary(self) -> dict[str, int]:
+        return repository.health_summary(self._conn)
+
     def get_account(self, account_id: str) -> AccountView | None:
         return repository.get_account(self._conn, require_local_id(account_id))
 
@@ -379,6 +386,8 @@ class AccountService:
         page: int = 1,
         status: AccountStatus | str | None = None,
         source_type: SourceType | str | None = None,
+        query: str | None = None,
+        sort: str | None = None,
     ) -> AdminAccountPage:
         """只读安全分页列表（管理面）：零解密、零凭据密文表读取、零写入/审计。
 
@@ -391,7 +400,7 @@ class AccountService:
         status_filter = None if status is None else AccountStatus.parse(status)
         source_filter = None if source_type is None else SourceType.parse(source_type)
         total = repository.count_accounts(
-            self._conn, status=status_filter, source_type=source_filter
+            self._conn, status=status_filter, source_type=source_filter, query=query
         )
         total_pages = max(1, (total + ACCOUNT_LIST_PAGE_SIZE - 1) // ACCOUNT_LIST_PAGE_SIZE)
         if page_number > total_pages:
@@ -402,6 +411,8 @@ class AccountService:
             source_type=source_filter,
             limit=ACCOUNT_LIST_PAGE_SIZE,
             offset=(page_number - 1) * ACCOUNT_LIST_PAGE_SIZE,
+            query=query,
+            sort=sort,
         )
         return AdminAccountPage(
             items=items,
@@ -777,6 +788,19 @@ class AccountService:
             # 审计无外键，删除后仍保留 target_ref 痕迹
             self._audit(ACCOUNT_DELETE, local_id, actor, ip, now)
             repository.delete_account(self._conn, local_id)
+
+    def delete_accounts(self, account_ids: Iterable[str], *, actor: str = "admin") -> int:
+        ids = tuple(dict.fromkeys(require_local_id(item) for item in account_ids))
+        self._check_actor(actor)
+        now = utc_now()
+        with self._transaction():
+            existing = tuple(
+                account_id for account_id in ids
+                if repository.get_account(self._conn, account_id) is not None
+            )
+            for account_id in existing:
+                self._audit(ACCOUNT_DELETE, account_id, actor, None, now)
+            return repository.delete_accounts(self._conn, existing)
 
     # ------------------------------------------------------------ 内部
     @staticmethod

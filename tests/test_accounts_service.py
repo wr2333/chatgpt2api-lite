@@ -1117,5 +1117,62 @@ def _slice(source: str, start_pattern: str, next_pattern: str) -> str:
     return source[match.start() : end]
 
 
+class AccountAdminDataLayerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.conn = open_migrated_db(Path(self._tmp.name) / "db")
+        self.addCleanup(self.conn.close)
+        self.service = AccountService(self.conn, make_cipher())
+
+    def create(self, **overrides):
+        return self.service.create_account(candidate(**overrides))
+
+    def test_health_summary_and_error_ids(self) -> None:
+        active = self.create(quota_snapshot={"quota": 12})
+        self.create(quota_snapshot={"quota": -4})
+        exhausted = self.create()
+        self.service.set_status(exhausted.id, AccountStatus.QUOTA_EXHAUSTED)
+        errored = self.create()
+        self.service.set_status(errored.id, AccountStatus.ERROR)
+        pending = self.create()
+        self.service.set_status(pending.id, AccountStatus.PENDING_MANUAL_OAUTH)
+        disabled = self.create(disabled=True)
+        self.assertEqual(self.service.health_summary(), {
+            "total": 6, "active": 2, "quota_exhausted": 1,
+            "error": 2, "disabled": 1, "total_quota_remaining": 12,
+        })
+        self.assertEqual(set(self.service.list_error_ids()), {errored.id, pending.id})
+        self.assertEqual(len(self.service.list_error_ids(limit=1)), 1)
+        self.assertNotIn(active.id, self.service.list_error_ids())
+        self.assertEqual(disabled.status, AccountStatus.DISABLED)
+
+    def test_search_sort_escaping_and_invalid_sort(self) -> None:
+        plain = self.create(plan_type="silver", email="plain@example.test")
+        wildcard = self.create(plan_type="gold_100%", email="wild@example.test")
+        other = self.create(plan_type="bronze", email="other@example.test")
+        self.conn.execute("UPDATE accounts SET email_hint = 'm***@example.test' WHERE id = ?", (plain.id,))
+        self.conn.execute("UPDATE accounts SET fail_count = 8 WHERE id = ?", (other.id,))
+        self.conn.commit()
+        self.assertEqual([x.id for x in self.service.list_accounts(query=" M*** ").items], [plain.id])
+        self.assertEqual([x.id for x in self.service.list_accounts(query="gold_100%").items], [wildcard.id])
+        self.assertEqual(self.service.list_accounts(query="%_").total, 0)
+        self.assertEqual([x.id for x in self.service.list_accounts(sort="fail_desc").items][0], other.id)
+        expected = [x.id for x in self.service.list_accounts().items]
+        self.assertEqual([x.id for x in self.service.list_accounts(sort="inject SQL").items], expected)
+        self.assertEqual(self.service.list_accounts(query="no-match").total, 0)
+
+    def test_quota_sorting_and_batch_delete_audit(self) -> None:
+        low = self.create(quota_snapshot={"quota": 2})
+        high = self.create(quota_snapshot={"quota": 20})
+        unknown = self.create()
+        self.assertEqual([x.id for x in self.service.list_accounts(sort="quota_desc").items][:2], [high.id, low.id])
+        self.assertEqual([x.id for x in self.service.list_accounts(sort="quota_asc").items][:2], [low.id, high.id])
+        self.assertEqual(self.service.delete_accounts([low.id, high.id, low.id, "f" * 32]), 2)
+        self.assertIsNone(self.service.get_account(low.id))
+        self.assertIsNotNone(self.service.get_account(unknown.id))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'account.delete'").fetchone()[0], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

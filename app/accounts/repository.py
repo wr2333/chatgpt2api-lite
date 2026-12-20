@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from app.accounts.models import (
@@ -26,7 +26,9 @@ from app.accounts.models import (
 from app.security.aead import EncryptedField
 
 __all__ = [
+    "ACCOUNT_SORT_OPTIONS",
     "count_accounts",
+    "delete_accounts",
     "delete_account",
     "find_by",
     "find_duplicate",
@@ -35,6 +37,8 @@ __all__ = [
     "insert_account",
     "insert_audit",
     "list_account_ids",
+    "list_error_ids",
+    "health_summary",
     "list_accounts",
     "read_secret",
     "secret_fields",
@@ -94,6 +98,17 @@ _LIST_COLUMNS = (
     ),
 )
 _LIST_SELECT = ", ".join(_LIST_COLUMNS)
+
+ACCOUNT_SORT_OPTIONS = frozenset(
+    {"created_desc", "quota_desc", "quota_asc", "fail_desc", "last_used_desc"}
+)
+_SORT_ORDERS = {
+    "created_desc": "created_at DESC, id DESC",
+    "quota_desc": "quota_remaining IS NULL ASC, quota_remaining DESC, created_at DESC, id DESC",
+    "quota_asc": "quota_remaining IS NULL ASC, quota_remaining ASC, created_at DESC, id DESC",
+    "fail_desc": "fail_count DESC, created_at DESC, id DESC",
+    "last_used_desc": "last_used_at IS NULL ASC, last_used_at DESC, created_at DESC, id DESC",
+}
 
 
 def _parse_quota(text: object) -> Mapping[str, Any] | None:
@@ -177,14 +192,34 @@ def _list_where(
     return " WHERE " + " AND ".join(clauses), params
 
 
+def _query_clause(query: str | None) -> tuple[str, list[object]]:
+    value = "" if query is None else query.strip().lower()
+    if not value:
+        return "", []
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{escaped}%"
+    return (
+        " AND (LOWER(id) LIKE ? ESCAPE '\\' OR "
+        "LOWER(COALESCE(email_hint, '')) LIKE ? ESCAPE '\\' OR "
+        "LOWER(COALESCE(last_error, '')) LIKE ? ESCAPE '\\' OR "
+        "LOWER(COALESCE(plan_type, '')) LIKE ? ESCAPE '\\')",
+        [pattern] * 4,
+    )
+
+
 def count_accounts(
     conn: sqlite3.Connection,
     *,
     status: AccountStatus | str | None = None,
     source_type: SourceType | str | None = None,
+    query: str | None = None,
 ) -> int:
     """只读计数：只碰 ``accounts`` 元数据，不取凭据列。"""
     where, params = _list_where(status, source_type)
+    query_sql, query_params = _query_clause(query)
+    if query_sql:
+        where += (" AND " if where else " WHERE ") + query_sql.removeprefix(" AND ")
+        params.extend(query_params)
     row = conn.execute(f"SELECT COUNT(*) FROM accounts{where}", params).fetchone()
     return 0 if row is None else int(row[0])
 
@@ -205,6 +240,36 @@ def list_account_ids(
     return tuple(str(row[0]) for row in rows)
 
 
+def list_error_ids(conn: sqlite3.Connection, *, limit: int | None = None) -> tuple[str, ...]:
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("limit 必须是正整数或 None")
+    sql = "SELECT id FROM accounts WHERE status IN ('error', 'pending_manual_oauth') ORDER BY created_at DESC, id DESC"
+    params: tuple[int, ...] = ()
+    if limit is not None:
+        sql += " LIMIT ?"
+        params = (limit,)
+    return tuple(str(row[0]) for row in conn.execute(sql, params).fetchall())
+
+
+def health_summary(conn: sqlite3.Connection) -> dict[str, int]:
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS total,
+               SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
+               SUM(CASE WHEN status = 'quota_exhausted' THEN 1 ELSE 0 END) AS quota_exhausted,
+               SUM(CASE WHEN status IN ('error', 'pending_manual_oauth') THEN 1 ELSE 0 END) AS error,
+               SUM(CASE WHEN status = 'disabled' THEN 1 ELSE 0 END) AS disabled,
+               SUM(CASE WHEN status = 'active' AND json_valid(quota_snapshot)
+                   AND json_type(quota_snapshot, '$.quota') IN ('integer', 'real')
+                   AND CAST(json_extract(quota_snapshot, '$.quota') AS INTEGER) > 0
+                   THEN CAST(json_extract(quota_snapshot, '$.quota') AS INTEGER) ELSE 0 END) AS total_quota_remaining
+        FROM accounts
+        """
+    ).fetchone()
+    keys = ("total", "active", "quota_exhausted", "error", "disabled", "total_quota_remaining")
+    return {key: int(row[key] or 0) for key in keys}
+
+
 def list_accounts(
     conn: sqlite3.Connection,
     *,
@@ -212,16 +277,23 @@ def list_accounts(
     source_type: SourceType | str | None = None,
     limit: int = ACCOUNT_LIST_PAGE_SIZE,
     offset: int = 0,
+    query: str | None = None,
+    sort: str | None = None,
 ) -> tuple[AdminAccountListItem, ...]:
-    """只读安全列表：``created_at DESC, id DESC`` 稳定序，不解密/不读凭据密文表。"""
+    """只读安全列表：不解密/不读凭据密文表。"""
     if type(limit) is not int or limit < 1 or limit > ACCOUNT_LIST_PAGE_SIZE:
         raise ValueError("limit 必须是 1..固定页面大小的整数")
     if type(offset) is not int or offset < 0:
         raise ValueError("offset 必须是非负整数")
     where, params = _list_where(status, source_type)
+    query_sql, query_params = _query_clause(query)
+    if query_sql:
+        where += (" AND " if where else " WHERE ") + query_sql.removeprefix(" AND ")
+        params.extend(query_params)
+    order = _SORT_ORDERS.get(sort or "created_desc", _SORT_ORDERS["created_desc"])
     rows = conn.execute(
         f"SELECT {_LIST_SELECT} FROM accounts{where} "
-        "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        f"ORDER BY {order} LIMIT ? OFFSET ?",
         [*params, limit, offset],
     ).fetchall()
     return tuple(_row_to_list_item(row) for row in rows)
@@ -411,6 +483,14 @@ def update_metadata(
 def delete_account(conn: sqlite3.Connection, account_id: str) -> bool:
     cursor = conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
     return cursor.rowcount == 1
+
+
+def delete_accounts(conn: sqlite3.Connection, account_ids: Sequence[str]) -> int:
+    if not account_ids:
+        return 0
+    placeholders = ", ".join("?" for _ in account_ids)
+    cursor = conn.execute(f"DELETE FROM accounts WHERE id IN ({placeholders})", account_ids)
+    return int(cursor.rowcount)
 
 
 def insert_audit(
