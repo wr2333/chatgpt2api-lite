@@ -148,7 +148,7 @@ class StoreResultTests(MediaServiceTestBase):
         self.assertEqual(image.bytes, len(PNG))
         self.assertEqual(image.account_id, None)
         self.assertEqual(image.created_at, "2026-01-01T00:00:00.000000Z")
-        self.assertEqual(image.expires_at, "2026-01-31T00:00:00.000000Z")
+        self.assertEqual(image.expires_at, "2026-01-08T00:00:00.000000Z")
         self.assertEqual(image.path, f"images/{image.id}.png")
         target = self.paths.media_dir / image.path
         self.assertTrue(target.is_file())

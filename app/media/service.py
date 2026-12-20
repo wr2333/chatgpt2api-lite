@@ -4,7 +4,7 @@
 
 * 存储只接受魔数匹配的 PNG/JPEG/WebP，大小受 ``Settings.result_max_bytes`` 限制；
   随机 opaque 路径、``0600``、原子写、失败清理；
-* 新图 ``expires_at = created_at + runtime retention_days``（默认 30 天）；
+* 新图 ``expires_at = created_at + runtime retention_days``（默认 7 天）；
 * 写入前只按 runtime settings 判定磁盘水位；命中固定 ``disk_low``；
 * 软删除先删文件再写 ``deleted_at``；文件缺失也可软删除；永久图
   （``expires_at IS NULL``）与未到期图永不被清理逻辑选中；系统时钟回拨时

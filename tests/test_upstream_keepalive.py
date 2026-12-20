@@ -161,7 +161,7 @@ class MaintenanceReloginTests(unittest.TestCase):
         self.settings = SimpleNamespace(
             refresh_account_batch=1,
             refresh_token_keepalive_days=3,
-            refresh_account_interval_minutes=30,
+            refresh_account_interval_minutes=360,
         )
 
     def _run_cycle(self, *, quota_error=None, refresh_error=None, targets=()):
@@ -218,7 +218,7 @@ class MaintenanceReloginTests(unittest.TestCase):
     def test_dynamic_interval_falls_back_to_environment_setting(self) -> None:
         watcher = self.maint.AccountWatcher(SimpleNamespace(db_path=":memory:"), self.settings)
         with mock.patch.object(self.maint, "connect", side_effect=OSError):
-            self.assertEqual(watcher._interval_minutes(), 30)
+            self.assertEqual(watcher._interval_minutes(), 360)
 
     def test_invalid_account_from_quota_triggers_automatic_relogin(self) -> None:
         self._run_cycle(quota_error=UpstreamInvalidAccount())

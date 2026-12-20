@@ -1065,7 +1065,9 @@ class AdminTemplateRenderTests(unittest.TestCase):
         for spec in RUNTIME_SETTING_SPECS:
             self.assertIn(f'name="{spec.form_name}"', html)
         self.assertIn('value="42"', html)
-        self.assertIn('value="30"', html)
+        self.assertIn('value="3"', html)
+        self.assertIn('value="7"', html)
+        self.assertIn('value="360"', html)
         self.assertNotIn("media_min_free_bytes", html)
         self.assertNotIn("磁盘最小可用字节", html)
         self.assertIn("已保存", html)
@@ -1625,12 +1627,12 @@ class AdminHttpFlowTests(unittest.TestCase):
 
     def _runtime_form(self, csrf: str, **overrides: str) -> dict[str, str]:
         data = {
-            "queue_max_concurrency": "1",
+            "queue_max_concurrency": "3",
             "queue_max_wait_seconds": "300",
             "queue_retry_after_seconds": "5",
-            "media_retention_days": "30",
-            "refresh_interval_minutes": "30",
-            "routing_strategy": "round_robin",
+            "media_retention_days": "7",
+            "refresh_interval_minutes": "360",
+            "routing_strategy": "fill",
             "csrf": csrf,
         }
         data.update(overrides)
@@ -1664,10 +1666,11 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertIn('name="csrf"', settings_page.text)
         for name in RUNTIME_FIELDS:
             self.assertIn(f'name="{name}"', settings_page.text)
-        self.assertIn('<option value="round_robin" selected>轮询</option>', settings_page.text)
-        self.assertIn('<option value="fill">填充</option>', settings_page.text)
-        self.assertIn('value="1"', settings_page.text)
-        self.assertIn('value="30"', settings_page.text)
+        self.assertIn('<option value="round_robin">轮询</option>', settings_page.text)
+        self.assertIn('<option value="fill" selected>填充</option>', settings_page.text)
+        self.assertIn('name="queue_max_concurrency" type="text" value="3"', settings_page.text)
+        self.assertIn('name="media_retention_days" type="text" value="7"', settings_page.text)
+        self.assertIn('name="refresh_interval_minutes" type="text" value="360"', settings_page.text)
         csrf = self._csrf(settings_page)
 
         # CSRF 失败固定 403，不写入。

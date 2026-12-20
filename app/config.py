@@ -271,7 +271,7 @@ class Settings:
                 max_chars=128,
             ),
             refresh_account_interval_minutes=_bounded_int(
-                env, "REFRESH_ACCOUNT_INTERVAL_MINUTES", 30, minimum=0, maximum=1440
+                env, "REFRESH_ACCOUNT_INTERVAL_MINUTES", 360, minimum=0, maximum=1440
             ),
             refresh_account_batch=_bounded_int(
                 env, "REFRESH_ACCOUNT_BATCH", 20, minimum=1, maximum=200

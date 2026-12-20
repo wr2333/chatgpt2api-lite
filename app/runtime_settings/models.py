@@ -68,7 +68,7 @@ RUNTIME_SETTING_SPECS: tuple[RuntimeSettingSpec, ...] = (
         form_name="queue_max_concurrency",
         label="队列并发",
         kind="int",
-        default=1,
+        default=3,
         minimum=1,
         maximum=4,
     ),
@@ -95,7 +95,7 @@ RUNTIME_SETTING_SPECS: tuple[RuntimeSettingSpec, ...] = (
         form_name="media_retention_days",
         label="结果保留（天）",
         kind="int",
-        default=30,
+        default=7,
         minimum=1,
         maximum=3_650,
     ),
@@ -104,7 +104,7 @@ RUNTIME_SETTING_SPECS: tuple[RuntimeSettingSpec, ...] = (
         form_name="refresh_interval_minutes",
         label="账号巡检间隔（分钟）",
         kind="int",
-        default=30,
+        default=360,
         minimum=0,
         maximum=1440,
     ),
@@ -113,7 +113,7 @@ RUNTIME_SETTING_SPECS: tuple[RuntimeSettingSpec, ...] = (
         form_name="routing_strategy",
         label="路由策略",
         kind="enum",
-        default="round_robin",
+        default="fill",
         choices=("round_robin", "fill"),
     ),
 )
@@ -139,8 +139,8 @@ class RuntimeSettings:
     queue_max_wait_seconds: int
     queue_retry_after_seconds: int
     media_retention_days: int
-    refresh_interval_minutes: int = 30
-    routing_strategy: str = "round_robin"
+    refresh_interval_minutes: int = 360
+    routing_strategy: str = "fill"
 
     def __repr__(self) -> str:  # pragma: no cover - 仅用于隐藏值
         return "RuntimeSettings()"

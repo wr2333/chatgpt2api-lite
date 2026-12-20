@@ -39,12 +39,12 @@ EXPECTED_KEYS = (
 )
 
 DEFAULTS = {
-    "queue.max_concurrency": 1,
+    "queue.max_concurrency": 3,
     "queue.max_wait_seconds": 300,
     "queue.retry_after_seconds": 5,
-    "media.retention_days": 30,
-    "accounts.refresh_interval_minutes": 30,
-    "routing.strategy": "round_robin",
+    "media.retention_days": 7,
+    "accounts.refresh_interval_minutes": 360,
+    "routing.strategy": "fill",
 }
 
 CREATE_SETTINGS = """
@@ -103,7 +103,7 @@ class RuntimeSettingsModelTests(unittest.TestCase):
             ],
         )
         self.assertEqual(INVALID_RUNTIME_SETTINGS, "设置值无效")
-        self.assertEqual(parse_form_settings(form_payload()).routing_strategy, "round_robin")
+        self.assertEqual(parse_form_settings(form_payload()).routing_strategy, "fill")
         self.assertEqual(decode_runtime_settings({"routing.strategy": '"fill"'}).values.routing_strategy, "fill")
         for invalid in ('"bad"', "1", "true", "null", "{}"):
             with self.assertRaises(RuntimeSettingsError):
@@ -316,7 +316,7 @@ class RuntimeSettingsServiceTests(unittest.TestCase):
         self.assertEqual(tuple(sorted(rows)), tuple(sorted(EXPECTED_KEYS)))
         self.assertEqual(len(rows), 6)
         self.assertEqual(rows["queue.max_wait_seconds"], "42")
-        self.assertEqual(rows["media.retention_days"], "30")
+        self.assertEqual(rows["media.retention_days"], "7")
         self.assertEqual(self._audit_count(), 0)
         self.assertFalse(self.conn.in_transaction)
         timestamps = {
