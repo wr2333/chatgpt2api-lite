@@ -2074,34 +2074,70 @@ def _login_candidate(
     )
 
 
-def _login_error_response(exc: PasswordLoginError | ReloginError) -> Response:
+def _login_error_message(exc: PasswordLoginError | ReloginError) -> tuple[int, str]:
+    """Return only fixed safe messages; never include upstream exception text."""
     code = getattr(exc, "code", "")
     if code == "no_credentials":
-        return _fixed(400, "账号未保存邮箱/密码")
+        return 400, "账号未保存邮箱/密码"
     if code == "account_not_found":
-        return _fixed(404, "未找到")
+        return 404, "未找到"
     if code == "invalid_password":
-        return _fixed(400, "邮箱或密码错误")
+        return 400, "邮箱或密码错误"
     if code == "invalid_totp":
-        return _fixed(400, "2FA 验证码无效或已过期")
+        return 400, "2FA 验证码无效或已过期"
     if code == "need_verification_code":
-        return _fixed(400, "账号需要 2FA 验证码；请先保存 TOTP 密钥")
+        return 400, "账号需要 2FA 验证码；请先保存 TOTP 密钥"
     if code in {"rate_limited", "relogin_cooldown", "relogin_limit"}:
-        return _fixed(429, "上游限流，请稍后重试")
+        return 429, "上游限流，请稍后重试"
     if code == "unsupported_region":
-        return _fixed(400, "当前出口地区不受支持")
-    return _fixed(502, "登录失败")
+        return 400, "当前出口地区不受支持"
+    return 502, "登录失败"
+
+
+def _login_error_response(exc: PasswordLoginError | ReloginError) -> Response:
+    status_code, message = _login_error_message(exc)
+    return _fixed(status_code, message)
+
+
+def _parse_password_login_lines(
+    content: str,
+) -> tuple[list[tuple[int, str, str, str | None]], list[tuple[int, str, str]], int]:
+    """Parse safe account tuples and fixed-reason failures, preserving source lines."""
+    entries: list[tuple[int, str, str, str | None]] = []
+    failures: list[tuple[int, str, str]] = []
+    non_empty = 0
+    for line_no, raw_line in enumerate(content.splitlines(), start=1):
+        if not raw_line.strip():
+            continue
+        non_empty += 1
+        parts = raw_line.strip().split("----")
+        email = parts[0].strip() if parts else ""
+        if (
+            len(parts) not in (2, 3)
+            or not email
+            or "@" not in email
+            or any(char.isspace() for char in email)
+            or not parts[1]
+        ):
+            safe_email = email if "@" in email and not any(c.isspace() for c in email) else ""
+            failures.append((line_no, safe_email, "格式错误"))
+            continue
+        password = parts[1]
+        totp_secret = parts[2].strip() or None if len(parts) == 3 else None
+        entries.append((line_no, email, password, totp_secret))
+    return entries, failures, non_empty
 
 
 @router.post("/admin/accounts/password-login")
 def password_login_account(
     request: Request,
+    content: str = Form(""),
     email: str = Form(""),
     password: str = Form(""),
     totp_secret: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
-    """邮箱 + 密码（+ 可选 TOTP）新增账号（失败不落库、不回显密码）。"""
+    """批量邮箱密码登录；保留旧版单账号表单兼容。"""
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
         return _redirect("/admin/login")
@@ -2109,41 +2145,122 @@ def password_login_account(
     if settings is None:
         return _fixed(500, "服务器错误")
     try:
-        with _services(request) as (admin, _api_keys, accounts, _runtime):
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
             try:
                 auth = admin.authenticate_csrf(token, csrf)
             except AdminAuthenticationError:
                 return _fixed(403, "请求被拒绝")
             if auth.must_change:
                 return _slide_session(_redirect("/admin/password"), token)
-            try:
-                candidate = _login_candidate(
-                    settings, email.strip(), password, totp_secret.strip() or None
-                )
-            except PasswordLoginError as exc:
-                return _login_error_response(exc)
-            except Exception:
-                return _fixed(502, "登录失败")
-            existing = accounts.find_id_by_email(candidate.email) if candidate.email else None
-            local_id = existing
-            try:
-                if existing:
-                    accounts.update_credentials(
-                        existing,
-                        access_token=candidate.access_token,
-                        refresh_token=candidate.refresh_token,
-                        id_token=candidate.id_token,
-                        email=candidate.email,
-                        password=candidate.password,
-                        totp_secret=candidate.totp_secret,
-                        source_type=SourceType.TOTP,
-                    )
-                else:
-                    local_id = accounts.create_accounts([candidate], actor="admin")[0]
-            except (ValidationError, AccountError):
-                return _fixed(400, "请求无效")
     except AdminError:
         return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+
+    batch_mode = bool(content) or (not email and not password)
+    if batch_mode:
+        entries, failures, non_empty = _parse_password_login_lines(content)
+        if non_empty == 0:
+            return _fixed(400, "请求无效")
+        created = updated = 0
+        results = [
+            {"line_no": line, "label": email or "格式错误", "reason": reason}
+            for line, email, reason in failures
+        ]
+        for line_no, entry_email, entry_password, entry_totp in entries:
+            try:
+                candidate = _login_candidate(settings, entry_email, entry_password, entry_totp)
+            except PasswordLoginError as exc:
+                _status, reason = _login_error_message(exc)
+                results.append({"line_no": line_no, "label": entry_email, "reason": reason})
+                continue
+            except Exception:
+                results.append({"line_no": line_no, "label": entry_email, "reason": "登录失败"})
+                continue
+            local_id = None
+            try:
+                with _services(request) as (_admin, _api_keys, accounts, _runtime):
+                    existing = accounts.find_id_by_email(candidate.email) if candidate.email else None
+                    if existing:
+                        accounts.update_credentials(
+                            existing,
+                            access_token=candidate.access_token,
+                            refresh_token=candidate.refresh_token,
+                            id_token=candidate.id_token,
+                            email=candidate.email,
+                            password=candidate.password,
+                            totp_secret=candidate.totp_secret,
+                            source_type=SourceType.TOTP,
+                        )
+                        local_id = existing
+                        updated += 1
+                    else:
+                        local_id = accounts.create_accounts([candidate], actor="admin")[0]
+                        created += 1
+            except (ValidationError, AccountError):
+                results.append({"line_no": line_no, "label": entry_email, "reason": "请求无效"})
+                continue
+            except Exception:
+                results.append({"line_no": line_no, "label": entry_email, "reason": "请求无效"})
+                continue
+            if local_id:
+                try:
+                    refresh_account(settings.paths, settings, local_id)
+                except Exception:
+                    pass
+        result = {
+            "created": created,
+            "updated": updated,
+            "failed": len(results),
+            "failures": results,
+        }
+        response = _html(
+            request,
+            "admin_import.html",
+            {
+                "csrf_token": auth.csrf_token,
+                "kind_labels": IMPORT_KIND_LABELS,
+                "mode_labels": PARSE_MODE_LABELS,
+                "kind_value": "",
+                "mode_value": "",
+                "preview": None,
+                "staged_id": "",
+                "confirmation_token": "",
+                "duplicate_labels": (),
+                "invalid_labels": (),
+                "result": None,
+                "oauth_session": {},
+                "oauth_error": "",
+                "active_tab": "token",
+                "password_batch_result": result,
+            },
+        )
+        return _slide_session(response, token)
+
+    # Legacy single-account mode; preserve the original fixed error and redirect behavior.
+    try:
+        candidate = _login_candidate(
+            settings, email.strip(), password, totp_secret.strip() or None
+        )
+    except PasswordLoginError as exc:
+        return _login_error_response(exc)
+    except Exception:
+        return _fixed(502, "登录失败")
+    try:
+        with _services(request) as (_admin, _api_keys, accounts, _runtime):
+            existing = accounts.find_id_by_email(candidate.email) if candidate.email else None
+            if existing:
+                accounts.update_credentials(
+                    existing, access_token=candidate.access_token,
+                    refresh_token=candidate.refresh_token, id_token=candidate.id_token,
+                    email=candidate.email, password=candidate.password,
+                    totp_secret=candidate.totp_secret, source_type=SourceType.TOTP,
+                )
+                local_id = existing
+            else:
+                local_id = accounts.create_accounts([candidate], actor="admin")[0]
+    except (ValidationError, AccountError):
+        return _fixed(400, "请求无效")
     except Exception:
         return _fixed(500, "服务器错误")
     if local_id:

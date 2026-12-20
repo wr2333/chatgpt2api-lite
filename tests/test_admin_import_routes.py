@@ -312,7 +312,7 @@ class ImportTemplateStaticTests(unittest.TestCase):
         self.assertEqual(
             self.template.count('action="/admin/accounts/import/browser"'), 4
         )
-        self.assertEqual(self.template.count('name="content"'), 4)
+        self.assertEqual(self.template.count('name="content"'), 5)
         self.assertEqual(self.template.count(">预览导入</button>"), 4)
         self.assertNotIn("预览并导入", self.template)
         self.assertIn('action="/admin/accounts/import/oauth/start"', self.template)
@@ -830,6 +830,104 @@ class AdminImportHttpTests(unittest.TestCase):
                 denied = self.client.post(path, data={"csrf": "0" * 64})
                 self.assertEqual(denied.status_code, 403)
                 self.assertEqual(denied.text, "请求被拒绝")
+
+    def test_password_login_parser_handles_batch_formats_safely(self) -> None:
+        from app.admin.routes import _parse_password_login_lines
+
+        sample = "wider-spotter4l+f06dfb@icloud.com----SSZc#mAPxJn7#t----CR5RN4GBKPUIYUC3SHJP5CWICCNBKFE3"
+        entries, failures, count = _parse_password_login_lines(
+            "\nuser@example.com----plain#pass\n\nsecond@example.com----password----\n"
+            + sample
+            + "\nmalformed\nempty@example.com----\n"
+        )
+        self.assertEqual(count, 5)
+        self.assertEqual(failures, [(6, "", "格式错误"), (7, "empty@example.com", "格式错误")])
+        self.assertEqual(entries[0], (2, "user@example.com", "plain#pass", None))
+        self.assertEqual(entries[1], (4, "second@example.com", "password", None))
+        self.assertEqual(entries[2], (5, "wider-spotter4l+f06dfb@icloud.com", "SSZc#mAPxJn7#t", "CR5RN4GBKPUIYUC3SHJP5CWICCNBKFE3"))
+
+    def test_password_login_batch_imports_safely_and_reports_counts(self) -> None:
+        from app.accounts.models import AccountCandidate, SourceType
+        from app.accounts.service import AccountService
+        from app.db import connect
+
+        csrf = self._sign_in()
+        conn = connect(self.paths.db_path)
+        try:
+            cipher = FieldCipher.from_secrets_dir(
+                self.paths.secrets_dir, allow_non_posix=os.name != "posix"
+            )
+            account_service = AccountService(conn, cipher)
+            account_service.create_accounts([
+                AccountCandidate(source_type=SourceType.TOTP, access_token="seed-access-token", email="existing@example.test", password="before-secret")
+            ], actor="admin")
+        finally:
+            conn.close()
+
+        from app.upstream.password_login import PasswordLoginError
+        passwords = {"new@example.test": "new-password-private", "existing@example.test": "updated-password-private"}
+        totp = "CR5RN4GBKPUIYUC3SHJP5CWICCNBKFE3"
+        def fake_login(_settings, email, password, totp_secret):
+            if email == "failed@example.test":
+                raise PasswordLoginError("invalid_password")
+            return AccountCandidate(
+                source_type=SourceType.TOTP, access_token="fresh-access-" + email,
+                email=email, password=password, totp_secret=totp_secret,
+            )
+        refreshed = []
+        with mock.patch.object(admin_routes, "_login_candidate", side_effect=fake_login), mock.patch.object(
+            admin_routes, "refresh_account", side_effect=lambda _paths, _settings, local_id: refreshed.append(local_id)
+        ):
+            response = self.client.post(
+                "/admin/accounts/password-login",
+                data={"csrf": csrf, "content": "\n".join([
+                    f"new@example.test----{passwords['new@example.test']}----{totp}",
+                    f"existing@example.test----{passwords['existing@example.test']}----{totp}",
+                    "broken-line",
+                    "failed@example.test----wrong-private-password----" + totp,
+                ])},
+            )
+        self.assertEqual(response.status_code, 200, msg=response.text)
+        self.assertIn("新增 1 个，更新 1 个，失败 2 个", response.text)
+        self.assertIn("第 3 行", response.text)
+        self.assertIn("第 4 行", response.text)
+        for secret in (*passwords.values(), "wrong-private-password", totp):
+            self.assertNotIn(secret, response.text)
+        self.assertEqual(len(refreshed), 2)
+        conn = connect(self.paths.db_path)
+        try:
+            cipher = FieldCipher.from_secrets_dir(
+                self.paths.secrets_dir, allow_non_posix=os.name != "posix"
+            )
+            accounts = AccountService(conn, cipher)
+            views = accounts.list_accounts(page=1).items
+            self.assertEqual(len(views), 2)
+            stored = {
+                accounts.read_temporary_credentials(view.id, fields=["password", "totp_secret"])["password"]
+                for view in views
+            }
+            self.assertEqual(stored, set(passwords.values()))
+            for view in views:
+                creds = accounts.read_temporary_credentials(view.id, fields=["password", "totp_secret"])
+                self.assertEqual(creds["totp_secret"], totp)
+        finally:
+            conn.close()
+
+    def test_password_login_empty_batch_returns_fixed_400_and_legacy_still_works(self) -> None:
+        from app.accounts.models import AccountCandidate, SourceType
+
+        csrf = self._sign_in()
+        empty = self.client.post("/admin/accounts/password-login", data={"csrf": csrf, "content": "  \n"})
+        self.assertEqual((empty.status_code, empty.text), (400, "请求无效"))
+        with mock.patch.object(
+            admin_routes, "_login_candidate",
+            return_value=AccountCandidate(source_type=SourceType.TOTP, access_token="legacy-access", email="legacy@example.test", password="legacy-private"),
+        ):
+            legacy = self.client.post("/admin/accounts/password-login", data={
+                "csrf": csrf, "email": "legacy@example.test", "password": "legacy-private",
+            })
+        self.assertEqual(legacy.status_code, 303)
+        self.assertEqual(legacy.headers["location"], "/admin/accounts")
 
     def test_no_preview_or_extra_import_route(self) -> None:
         self._sign_in()

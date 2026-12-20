@@ -18,6 +18,23 @@
   </div>
   <div class="form-actions"><a class="button" href="/admin/accounts">返回账号列表</a></div>
 </section>
+{% elif password_batch_result %}
+<section class="panel">
+  <div class="alert alert--success" role="status">
+    批量导入完成：新增 {{ password_batch_result.created }} 个，更新 {{ password_batch_result.updated }} 个，失败 {{ password_batch_result.failed }} 个。
+  </div>
+  {% if password_batch_result.failures %}
+  <ul class="compact-list">
+    {% for failure in password_batch_result.failures %}
+    <li>第 {{ failure.line_no }} 行 · {{ failure.label }}：{{ failure.reason }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <div class="form-actions">
+    <a class="button" href="/admin/accounts">返回账号列表</a>
+    <a class="button button--secondary" href="/admin/accounts/import">继续导入</a>
+  </div>
+</section>
 {% elif preview %}
 <section class="panel">
   <div class="panel__head"><h2 class="panel__title">导入预览</h2></div>
@@ -161,25 +178,12 @@
 
 <section class="panel">
   <div class="panel__head">
-    <div><h2 class="panel__title">邮箱 + 密码 + TOTP</h2><p class="panel__hint">使用上游邮箱和密码新增账号；已开启 2FA 的账号请同时填写 TOTP 密钥</p></div>
+    <div><h2 class="panel__title">邮箱 + 密码 + TOTP</h2><p class="panel__hint">每行一个账号，格式为 邮箱----密码----TOTP（无 2FA 可省略第三段：邮箱----密码）</p></div>
   </div>
   <form class="form" method="post" action="/admin/accounts/password-login">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <div class="form-grid">
-      <div class="field">
-        <label class="label" for="login_email">邮箱</label>
-        <input class="input" id="login_email" name="email" type="email" autocomplete="off" required>
-      </div>
-      <div class="field">
-        <label class="label" for="login_password">密码</label>
-        <input class="input" id="login_password" name="password" type="password" autocomplete="new-password" required>
-      </div>
-      <div class="field">
-        <label class="label" for="login_totp">TOTP 密钥（Base32，可选/有 2FA 填写）</label>
-        <input class="input" id="login_totp" name="totp_secret" type="password" autocomplete="off" spellcheck="false" placeholder="Base32 密钥">
-      </div>
-    </div>
-    <div class="form-actions"><button class="button" type="submit">密码登录</button></div>
+    <textarea class="input" id="password_login_content" name="content" rows="6" spellcheck="false" required placeholder="user@example.com----password----BASE32TOTPSECRET"></textarea>
+    <div class="form-actions"><button class="button" type="submit">批量登录并导入</button></div>
   </form>
 </section>
 {% endif %}

@@ -394,8 +394,10 @@ class LoginFormRenderTests(unittest.TestCase):
         )
         self.assertIn("邮箱 + 密码 + TOTP", html)
         self.assertIn('action="/admin/accounts/password-login"', html)
-        self.assertIn('name="totp_secret"', html)
-        self.assertIn("Base32", html)
+        self.assertIn('id="password_login_content" name="content" rows="6"', html)
+        self.assertIn("邮箱----密码----TOTP", html)
+        self.assertIn("user@example.com----password----BASE32TOTPSECRET", html)
+        self.assertIn("批量登录并导入", html)
         # OAuth 页仍然保留。
         self.assertIn('action="/admin/accounts/import/oauth/start"', html)
         # 不回显任何旧 TOTP 值。
