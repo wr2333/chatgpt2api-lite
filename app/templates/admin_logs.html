@@ -1,85 +1,18 @@
 {% extends "base.html" %}
 {% block title %}日志 · chatgpt2api-lite{% endblock %}
 {% block content %}
-<div class="page-head">
-  <div>
-    <h1 class="page-title">调用日志</h1>
-    <p class="page-subtitle">图片生成/编辑请求的元数据，不包含 prompt 与凭据</p>
-  </div>
-</div>
-
-<form class="toolbar" method="get" action="/admin/logs">
-  <div class="toolbar__field">
-    <label class="label" for="status">状态</label>
-    <select class="input" id="status" name="status">
-      <option value="">全部</option>
-      <option value="success"{% if status_value == "success" %} selected{% endif %}>成功</option>
-      <option value="error"{% if status_value == "error" %} selected{% endif %}>失败</option>
-    </select>
-  </div>
-  <div class="toolbar__field">
-    <label class="label" for="endpoint">端点</label>
-    <select class="input" id="endpoint" name="endpoint">
-      <option value="">全部</option>
-      <option value="generate"{% if endpoint_value == "generate" %} selected{% endif %}>生成</option>
-      <option value="edit"{% if endpoint_value == "edit" %} selected{% endif %}>编辑</option>
-    </select>
-  </div>
-  <button class="button button--secondary" type="submit">筛选</button>
-</form>
-
-<section class="panel panel--flush">
-  <div class="table-wrap">
-    <table class="table">
-      <thead>
-        <tr>
-          <th>时间</th>
-          <th>端点</th>
-          <th>模型</th>
-          <th>Key</th>
-          <th>状态</th>
-          <th>错误码</th>
-          <th>耗时(ms)</th>
-          <th>图片数</th>
-          <th>账号</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for item in items %}
-        <tr>
-          <td>{{ item.created_at|dt }}</td>
-          <td>{{ item.endpoint }}</td>
-          <td>{{ item.model or "—" }}</td>
-          <td>{{ item.key_name or "—" }}</td>
-          <td>
-            {% if item.status == "success" %}
-            <span class="badge badge--ok">成功</span>
-            {% else %}
-            <span class="badge badge--muted">失败</span>
-            {% endif %}
-          </td>
-          <td>{{ item.error_code or "—" }}</td>
-          <td>{{ item.duration_ms }}</td>
-          <td>{{ item.image_count }}</td>
-          <td>{{ item.account_id or "—" }}</td>
-        </tr>
-        {% else %}
-        <tr><td colspan="9" class="empty">暂无日志</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+<div class="page-head"><div><h1 class="page-title">调用日志</h1><p class="page-subtitle">图片生成/编辑请求的元数据，不包含 prompt 与凭据</p></div></div>
+<section class="stats-grid stats-grid--logs">
+  {% for period, summary in [("24h", summary_24h), ("7d", summary_7d)] %}
+  <article class="stat-card stat-card--logs"><h2 class="stat-card__label">{{ period }}</h2><div class="stats-grid stats-grid--inner"><div><span class="stat-card__sub">调用总数</span><strong class="stat-card__value">{{ summary.total }}</strong></div><div><span class="stat-card__sub">成功率</span><strong class="stat-card__value">{{ summary.success_rate }}%</strong></div><div><span class="stat-card__sub">平均耗时</span><strong class="stat-card__value">{{ summary.avg_duration_ms }} ms</strong></div></div><div class="top-errors"><span class="stat-card__sub">Top 错误码</span>{% for error, count in summary.top_errors %}<a class="badge badge--err" href="/admin/logs?error_code={{ error|urlencode }}">{{ error }} · {{ count }}</a>{% else %}<span class="muted">暂无</span>{% endfor %}</div></article>
+  {% endfor %}
 </section>
-
-<div class="pager">
-  <span class="muted">第 {{ page }} / {{ total_pages }} 页，共 {{ total }} 条</span>
-  <div class="pager__links">
-    {% if has_previous %}
-    <a class="button button--small button--secondary" href="/admin/logs?page={{ page - 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if endpoint_value %}&amp;endpoint={{ endpoint_value }}{% endif %}">上一页</a>
-    {% endif %}
-    {% if has_next %}
-    <a class="button button--small button--secondary" href="/admin/logs?page={{ page + 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if endpoint_value %}&amp;endpoint={{ endpoint_value }}{% endif %}">下一页</a>
-    {% endif %}
-  </div>
-</div>
+<form class="toolbar toolbar--logs" method="get" action="/admin/logs">
+  <div class="toolbar__field"><label class="label" for="status">状态</label><select class="input" id="status" name="status"><option value="">全部</option><option value="success"{% if status_value == "success" %} selected{% endif %}>成功</option><option value="error"{% if status_value == "error" %} selected{% endif %}>失败</option></select></div>
+  <div class="toolbar__field"><label class="label" for="endpoint">端点</label><select class="input" id="endpoint" name="endpoint"><option value="">全部</option><option value="generate"{% if endpoint_value == "generate" %} selected{% endif %}>生成</option><option value="edit"{% if endpoint_value == "edit" %} selected{% endif %}>编辑</option></select></div>
+  {% for name, label, options, selected in [("model", "模型", filter_options.models, model_value), ("error_code", "错误码", filter_options.error_codes, error_code_value), ("key_name", "API Key", filter_options.key_names, key_name_value)] %}<div class="toolbar__field"><label class="label" for="{{ name }}">{{ label }}</label><select class="input" id="{{ name }}" name="{{ name }}"><option value="">全部</option>{% for option in options %}<option value="{{ option }}"{% if option == selected %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></div>{% endfor %}
+  <button class="button button--secondary" type="submit">筛选</button>{% if status_value or endpoint_value or model_value or error_code_value or key_name_value %}<a class="button button--secondary" href="/admin/logs">重置</a>{% endif %}
+</form>
+<section class="panel panel--flush"><div class="table-wrap"><table class="table"><thead><tr><th>时间</th><th>端点</th><th>模型</th><th>Key</th><th>状态</th><th>错误码</th><th>耗时(ms)</th><th>图片数</th><th>账号</th></tr></thead><tbody>{% for item in items %}<tr><td>{{ item.created_at|dt }}</td><td>{{ item.endpoint }}</td><td>{{ item.model or "—" }}</td><td>{{ item.key_name or "—" }}</td><td>{% if item.status == "success" %}<span class="badge badge--ok">成功</span>{% else %}<span class="badge badge--muted">失败</span>{% endif %}</td><td>{{ item.error_code or "—" }}</td><td>{{ item.duration_ms }}</td><td>{{ item.image_count }}</td><td>{{ item.account_id or "—" }}</td></tr>{% else %}<tr><td colspan="9" class="empty">暂无日志</td></tr>{% endfor %}</tbody></table></div></section>
+<div class="pager"><span class="muted">第 {{ page }} / {{ total_pages }} 页，共 {{ total }} 条</span><div class="pager__links">{% if has_previous %}<a class="button button--small button--secondary" href="/admin/logs?page={{ page - 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if endpoint_value %}&amp;endpoint={{ endpoint_value }}{% endif %}{% if model_value %}&amp;model={{ model_value|urlencode }}{% endif %}{% if error_code_value %}&amp;error_code={{ error_code_value|urlencode }}{% endif %}{% if key_name_value %}&amp;key_name={{ key_name_value|urlencode }}{% endif %}">上一页</a>{% endif %}{% if has_next %}<a class="button button--small button--secondary" href="/admin/logs?page={{ page + 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if endpoint_value %}&amp;endpoint={{ endpoint_value }}{% endif %}{% if model_value %}&amp;model={{ model_value|urlencode }}{% endif %}{% if error_code_value %}&amp;error_code={{ error_code_value|urlencode }}{% endif %}{% if key_name_value %}&amp;key_name={{ key_name_value|urlencode }}{% endif %}">下一页</a>{% endif %}</div></div>
 {% endblock %}

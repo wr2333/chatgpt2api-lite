@@ -1,152 +1,36 @@
 {% extends "base.html" %}
 {% block title %}账号 · chatgpt2api-lite{% endblock %}
 {% block content %}
-<div class="page-head">
-  <div>
-    <h1 class="page-title">账号</h1>
-    <p class="page-subtitle">管理上游账号、刷新额度与导入凭据</p>
-  </div>
-  <div class="page-actions">
-    <a class="button button--secondary" href="/admin/sources">远端来源</a>
-    <a class="button" href="/admin/accounts/import">导入账号</a>
-  </div>
+{% set health = health|default({}) %}{% set q = q|default('') %}{% set sort_labels = sort_labels|default({}) %}{% set sort_value = sort_value|default('') %}{% set current_accounts_url = current_accounts_url|default('/admin/accounts') %}
+<div class="page-head"><div><h1 class="page-title">账号</h1><p class="page-subtitle">管理上游账号、刷新额度与导入凭据</p></div><div class="page-actions"><a class="button button--secondary" href="/admin/sources">远端来源</a><a class="button" href="/admin/accounts/import">导入账号</a></div></div>
+{% if notice_message %}<div class="alert alert--success" role="status">{{ notice_message }}</div>{% endif %}{% if error_message %}<div class="alert alert--error" role="alert">{{ error_message }}</div>{% endif %}
+<div class="stats-grid">
+  {% for label, value, href, active in [("全部账号", (health|default({})).get('total', 0), "/admin/accounts", not status_value), ("可用账号", (health|default({})).get('active', 0), "/admin/accounts?status=active", status_value == "active"), ("额度耗尽", (health|default({})).get('quota_exhausted', 0), "/admin/accounts?status=quota_exhausted", status_value == "quota_exhausted"), ("异常错误", (health|default({})).get('error', 0), "/admin/accounts?status=error", status_value == "error")] %}
+  <a class="stat-card{% if active %} is-active{% endif %}" href="{{ href }}"><span class="stat-card__label">{{ label }}</span><strong class="stat-card__value">{{ value }}</strong>{% if label == "可用账号" %}<span class="stat-card__sub">总剩余额度 {{ health.get('total_quota_remaining', 0) }}</span>{% endif %}</a>
+  {% endfor %}
 </div>
-
-<form id="batch-refresh" method="post" action="/admin/accounts/refresh" data-batch-form>
-  <input type="hidden" name="csrf" value="{{ csrf_token }}">
-</form>
-<form id="batch-enable" method="post" action="/admin/accounts/batch-enable" data-batch-form>
-  <input type="hidden" name="csrf" value="{{ csrf_token }}">
-</form>
-<form id="batch-disable" method="post" action="/admin/accounts/batch-disable" data-batch-form>
-  <input type="hidden" name="csrf" value="{{ csrf_token }}">
-</form>
-<form id="batch-export" method="post" action="/admin/accounts/export" data-batch-form>
-  <input type="hidden" name="csrf" value="{{ csrf_token }}">
-</form>
-<form id="batch-refresh-all" method="post" action="/admin/accounts/refresh" data-batch-all>
-  <input type="hidden" name="csrf" value="{{ csrf_token }}">
-  <input type="hidden" name="all_accounts" value="1">
-</form>
-<form id="batch-export-all" method="post" action="/admin/accounts/export" data-batch-all>
-  <input type="hidden" name="csrf" value="{{ csrf_token }}">
-  <input type="hidden" name="all_accounts" value="1">
-</form>
-
+<form id="batch-refresh" method="post" action="/admin/accounts/refresh" data-batch-form data-loading-text="提交中…"><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"></form>
+<form id="batch-error-refresh" method="post" action="/admin/accounts/refresh" data-loading-text="提交中…"><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="only_error" value="1"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"></form>
+<form id="batch-enable" method="post" action="/admin/accounts/batch-enable" data-batch-form><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"></form>
+<form id="batch-disable" method="post" action="/admin/accounts/batch-disable" data-batch-form data-confirm-message="确定禁用所选账号？"><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"></form>
+<form id="batch-export" method="post" action="/admin/accounts/export" data-batch-form><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"></form>
+<form id="batch-delete" method="post" action="/admin/accounts/batch-delete" data-batch-form data-confirm-message="确定永久删除所选账号？此操作不可撤销。"><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"></form>
+<form id="batch-refresh-all" method="post" action="/admin/accounts/refresh" data-loading-text="提交中…"><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="all_accounts" value="1"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"></form>
+<form id="batch-export-all" method="post" action="/admin/accounts/export"><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="all_accounts" value="1"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"></form>
 <form class="toolbar toolbar--accounts" method="get" action="/admin/accounts">
-  <div class="toolbar__field">
-    <label class="label" for="status">状态</label>
-    <select class="input" id="status" name="status">
-      <option value="">全部</option>
-      {% for value, label in status_labels.items() %}
-      <option value="{{ value }}"{% if value == status_value %} selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
-  </div>
-  <div class="toolbar__field">
-    <label class="label" for="source">来源</label>
-    <select class="input" id="source" name="source">
-      <option value="">全部</option>
-      {% for value, label in source_labels.items() %}
-      <option value="{{ value }}"{% if value == source_value %} selected{% endif %}>{{ label }}</option>
-      {% endfor %}
-    </select>
-  </div>
-  <button class="button" type="submit">筛选</button>
-  <button class="button button--secondary" type="submit" form="batch-refresh-all">刷新全部启用账号</button>
-  <button class="button button--secondary" type="submit" form="batch-refresh">刷新选中</button>
-  <button class="button button--secondary" type="submit" form="batch-enable">启用选中</button>
-  <button class="button button--secondary" type="submit" form="batch-disable">禁用选中</button>
-  <button class="button button--secondary" type="submit" form="batch-export">导出选中</button>
-  <button class="button button--secondary" type="submit" form="batch-export-all">导出全部</button>
-  <span id="refresh-progress" class="inline-status" data-progress-url="/admin/accounts/refresh/progress"></span>
+  <div class="toolbar__field"><label class="label" for="status">状态</label><select class="input" id="status" name="status"><option value="">全部</option>{% for value, label in status_labels.items() %}<option value="{{ value }}"{% if value == status_value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+  <div class="toolbar__field"><label class="label" for="source">来源</label><select class="input" id="source" name="source"><option value="">全部</option>{% for value, label in source_labels.items() %}<option value="{{ value }}"{% if value == source_value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+  <div class="toolbar__field toolbar__field--search"><label class="label" for="q">关键词</label><input class="input" id="q" type="search" name="q" value="{{ q }}" placeholder="搜索邮箱 / ID / 错误…"></div>
+  <div class="toolbar__field"><label class="label" for="sort">排序</label><select class="input" id="sort" name="sort"><option value="">默认</option>{% for value, label in sort_labels.items() %}<option value="{{ value }}"{% if value == sort_value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+  <button class="button" type="submit">筛选</button>{% if status_value or source_value or q or sort_value %}<a class="button button--secondary" href="/admin/accounts">重置</a>{% endif %}
 </form>
-
-<section class="panel panel--flush">
-  <div class="table-wrap">
-    <table class="table table--accounts">
-      <thead>
-        <tr>
-          <th class="cell-check"></th>
-          <th>账号</th>
-          <th>邮箱</th>
-          <th>来源</th>
-          <th>状态</th>
-          <th>套餐</th>
-          <th>额度</th>
-          <th>成功 / 失败</th>
-          <th>上次使用</th>
-          <th>刷新剩余</th>
-          <th>最近错误</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for account in accounts %}
-        <tr>
-          <td class="cell-check"><input class="batch-select account-select" type="checkbox" value="{{ account.id }}" aria-label="选择账号"></td>
-          <td><code>{{ account.masked_id }}</code></td>
-          <td>{{ account.email_hint or "—" }}</td>
-          <td>{{ source_labels.get(account.source_type.value, account.source_type.value) }}</td>
-          <td>{{ status_labels.get(account.status.value, account.status.value) }}</td>
-          <td>{{ account.plan_type or "—" }}</td>
-          <td>
-            {% if not account.has_quota_snapshot %}无
-            {% elif account.quota_remaining is none %}有
-            {% elif account.quota_remaining < 0 %}未知
-            {% else %}剩余 {{ account.quota_remaining }}{% endif %}
-          </td>
-          <td>{{ account.success_count }} / {{ account.fail_count }}</td>
-          <td>{{ account.last_used_at|dt }}</td>
-          <td>{{ account.quota_reset_at|remaining }}</td>
-          <td>{{ account.last_error or "—" }}</td>
-          <td class="cell-actions">
-            <div class="row-actions">
-              <form method="post" action="/admin/accounts/{{ account.id }}/refresh">
-                <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--small button--secondary" type="submit">刷新</button>
-              </form>
-              <a class="button button--small button--secondary" href="/admin/accounts/{{ account.id }}/credentials">编辑</a>
-              <form method="post" action="/admin/accounts/{{ account.id }}/password-login">
-                <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--small button--secondary" type="submit">重登</button>
-              </form>
-              {% if account.status.value == "disabled" %}
-              <form method="post" action="/admin/accounts/{{ account.id }}/enable">
-                <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--small button--secondary" type="submit">启用</button>
-              </form>
-              {% else %}
-              <form method="post" action="/admin/accounts/{{ account.id }}/disable">
-                <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--small button--secondary" type="submit">禁用</button>
-              </form>
-              {% endif %}
-              <form method="post" action="/admin/accounts/{{ account.id }}/delete">
-                <input type="hidden" name="csrf" value="{{ csrf_token }}">
-                <button class="button button--small button--danger" type="submit">删除</button>
-              </form>
-            </div>
-          </td>
-        </tr>
-        {% else %}
-        <tr><td colspan="12" class="empty">暂无账号</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-
-<div class="pager">
-  <span class="muted">第 {{ page }} / {{ total_pages }} 页，共 {{ total }} 个账号</span>
-  <div class="pager__links">
-    {% if has_previous %}
-    <a class="button button--small button--secondary" href="/admin/accounts?page={{ page - 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if source_value %}&amp;source={{ source_value }}{% endif %}">上一页</a>
-    {% endif %}
-    {% if has_next %}
-    <a class="button button--small button--secondary" href="/admin/accounts?page={{ page + 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if source_value %}&amp;source={{ source_value }}{% endif %}">下一页</a>
-    {% endif %}
-  </div>
-</div>
-
+<div class="toolbar toolbar--batch"><button class="button button--secondary" type="submit" form="batch-refresh-all" data-loading-text="提交中…">刷新全部启用账号</button><button class="button button--secondary" type="submit" form="batch-error-refresh" data-loading-text="提交中…">刷新异常账号</button><button class="button button--secondary" type="submit" form="batch-refresh" data-batch-btn>刷新选中</button><button class="button button--secondary" type="submit" form="batch-enable" data-batch-btn>启用选中</button><button class="button button--secondary" type="submit" form="batch-disable" data-batch-btn>禁用选中</button><button class="button button--secondary" type="submit" form="batch-export" data-batch-btn>导出选中</button><button class="button button--danger" type="submit" form="batch-delete" data-batch-btn>删除选中</button><button class="button button--secondary" type="submit" form="batch-export-all">导出全部</button><span id="refresh-progress" class="inline-status" data-progress-url="/admin/accounts/refresh/progress"></span></div>
+<section class="panel panel--flush"><div class="table-wrap"><table class="table table--accounts"><thead><tr><th class="cell-check"><input type="checkbox" class="batch-select-all" aria-label="全选当前页"></th><th>账号</th><th>邮箱</th><th>来源</th><th>状态</th><th>套餐</th><th>额度</th><th>成功 / 失败</th><th>上次使用</th><th>刷新剩余</th><th>最近错误</th><th></th></tr></thead><tbody>
+{% for account in accounts %}<tr><td class="cell-check"><input class="batch-select account-select" type="checkbox" value="{{ account.id }}" aria-label="选择账号"></td><td><code>{{ account.masked_id }}</code></td><td>{{ account.email_hint or "—" }}</td><td>{{ source_labels.get(account.source_type.value, account.source_type.value) }}</td><td>{% set state = account.status.value %}<span class="badge {% if state == 'active' %}badge--ok{% elif state in ['quota_exhausted', 'pending_manual_oauth'] %}badge--warn{% elif state == 'error' %}badge--err{% else %}badge--muted{% endif %}">{{ status_labels.get(state, state) }}</span></td><td>{{ account.plan_type or "—" }}</td><td>{% if not account.has_quota_snapshot %}未检测{% elif account.quota_remaining is none %}不限{% elif account.quota_remaining < 0 %}未知{% else %}剩余 {{ account.quota_remaining }}{% endif %}</td><td>{{ account.success_count }} / {{ account.fail_count }}</td><td>{{ account.last_used_at|dt }}</td><td>{{ account.quota_reset_at|remaining }}</td><td>{% if account.last_error %}<span class="cell-ellipsis" title="{{ account.last_error }}">{{ account.last_error }}</span>{% else %}—{% endif %}</td><td class="cell-actions"><div class="row-actions">
+<form method="post" action="/admin/accounts/{{ account.id }}/refresh" data-loading-text="刷新中…"><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"><button class="button button--small button--secondary" type="submit" data-loading-text="刷新中…">刷新</button></form><a class="button button--small button--secondary" href="/admin/accounts/{{ account.id }}/credentials">编辑</a>
+<form method="post" action="/admin/accounts/{{ account.id }}/password-login" data-loading-text="重登中…"><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"><button class="button button--small button--secondary" type="submit" data-loading-text="重登中…">重登</button></form>
+{% if state == "disabled" %}<form method="post" action="/admin/accounts/{{ account.id }}/enable"><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"><button class="button button--small button--secondary" type="submit">启用</button></form>{% else %}<form method="post" action="/admin/accounts/{{ account.id }}/disable" data-confirm-message="确定禁用此账号？"><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"><button class="button button--small button--secondary" type="submit">禁用</button></form>{% endif %}
+<form method="post" action="/admin/accounts/{{ account.id }}/delete"><input type="hidden" name="csrf" value="{{ csrf_token }}"><input type="hidden" name="return_to" value="{{ current_accounts_url }}"><button class="button button--small button--danger" type="submit">删除</button></form></div></td></tr>
+{% else %}<tr><td colspan="12" class="empty">暂无账号</td></tr>{% endfor %}</tbody></table></div></section>
+<div class="pager"><span class="muted">第 {{ page }} / {{ total_pages }} 页，共 {{ total }} 个账号</span><div class="pager__links">{% if has_previous %}<a class="button button--small button--secondary" href="/admin/accounts?page={{ page - 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if source_value %}&amp;source={{ source_value }}{% endif %}{% if q %}&amp;q={{ q|urlencode }}{% endif %}{% if sort_value %}&amp;sort={{ sort_value }}{% endif %}">上一页</a>{% endif %}{% if has_next %}<a class="button button--small button--secondary" href="/admin/accounts?page={{ page + 1 }}{% if status_value %}&amp;status={{ status_value }}{% endif %}{% if source_value %}&amp;source={{ source_value }}{% endif %}{% if q %}&amp;q={{ q|urlencode }}{% endif %}{% if sort_value %}&amp;sort={{ sort_value }}{% endif %}">下一页</a>{% endif %}</div></div>
 {% endblock %}

@@ -78,11 +78,11 @@
           <td class="cell-actions">
             <div class="row-actions">
               <a class="button button--small button--secondary" href="/admin/sources?source_id={{ source.id }}">查看</a>
-              <form method="post" action="/admin/sources/{{ source.id }}/fetch">
+              <form method="post" action="/admin/sources/{{ source.id }}/fetch" data-loading-text="拉取中…">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
                 <button class="button button--small button--secondary" type="submit">拉取列表</button>
               </form>
-              <form method="post" action="/admin/sources/{{ source.id }}/delete">
+              <form method="post" action="/admin/sources/{{ source.id }}/delete" data-confirm-message="确定删除该远端来源及其缓存条目？">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
                 <input type="hidden" name="confirm" value="delete">
                 <button class="button button--small button--danger" type="submit">删除</button>
@@ -107,13 +107,13 @@
     </div>
     <span id="source-import-progress" class="inline-status" data-progress-url="/admin/sources/progress"></span>
   </div>
-  <form method="post" action="/admin/sources/{{ selected_source.id }}/import">
+  <form method="post" action="/admin/sources/{{ selected_source.id }}/import" data-loading-text="提交中…">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <div class="table-wrap">
       <table class="table">
         <thead>
           <tr>
-            <th class="cell-check">选择</th>
+            <th class="cell-check"><input type="checkbox" class="batch-select-all" aria-label="全选当前页"></th>
             <th>ID / 文件</th>
             <th>名称</th>
             <th>邮箱</th>
@@ -138,7 +138,7 @@
       </table>
     </div>
     <div class="form-actions">
-      <button class="button" type="submit">导入选中</button>
+      <button class="button" type="submit" data-batch-btn>导入选中</button>
       <button class="button button--secondary" type="submit" formnovalidate>导入全部（不勾选）</button>
     </div>
   </form>

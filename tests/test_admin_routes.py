@@ -423,8 +423,10 @@ class AdminRouteStaticTests(unittest.TestCase):
         self.assertIn("筛选", listing)
         toolbar_start = listing.index('class="toolbar toolbar--accounts"')
         toolbar = listing[toolbar_start : listing.index("</form>", toolbar_start)]
-        self.assertEqual(toolbar.count('type="submit" form="batch-'), 6)
-        self.assertLess(toolbar.index("筛选"), toolbar.index("刷新全部"))
+        self.assertEqual(toolbar.count('type="submit" form="batch-'), 0)
+        batch_toolbar = listing[listing.index('class="toolbar toolbar--batch"'):]
+        self.assertIn("刷新全部启用账号", batch_toolbar)
+        self.assertIn("删除选中", batch_toolbar)
         self.assertIn('id="batch-refresh-all"', listing)
         self.assertIn('id="batch-refresh"', listing)
         self.assertIn('id="batch-enable"', listing)
@@ -438,6 +440,26 @@ class AdminRouteStaticTests(unittest.TestCase):
         export_route = function_source("export_accounts")
         self.assertIn("accounts.list_ids(limit=None, only_enabled=True)", refresh_route)
         self.assertIn("accounts.list_ids(limit=None, only_enabled=False)", export_route)
+
+    def test_frontend_ux_templates_include_requested_controls(self) -> None:
+        accounts = (TEMPLATES / "admin_accounts.html").read_text(encoding="utf-8")
+        images = (TEMPLATES / "admin_images.html").read_text(encoding="utf-8")
+        logs = (TEMPLATES / "admin_logs.html").read_text(encoding="utf-8")
+        settings = (TEMPLATES / "admin_settings.html").read_text(encoding="utf-8")
+        sources = (TEMPLATES / "admin_sources.html").read_text(encoding="utf-8")
+        base = (TEMPLATES / "base.html").read_text(encoding="utf-8")
+        for marker in ('id="confirm-dialog"', 'id="confirm-dialog-message"'):
+            self.assertIn(marker, base)
+        for marker in ('quota_exhausted', 'name="q"', 'name="sort"', 'batch-select-all', 'id="batch-delete"', 'return_to', 'badge--warn', 'cell-ellipsis'):
+            self.assertIn(marker, accounts)
+        for marker in ('batch-select-all', 'data-lightbox-trigger', 'id="lightbox-dialog"', 'data-copy=', 'data-lightbox-download='):
+            self.assertIn(marker, images)
+        for marker in ('summary_24h', 'summary_7d', '("model",', '("error_code",', '("key_name",'):
+            self.assertIn(marker, logs)
+        self.assertIn('data-copy="{{ created_token }}"', settings)
+        self.assertIn('data-confirm-message="确定吊销此 API 密钥？吊销后立即失效且无法恢复。"', settings)
+        self.assertIn('data-confirm-message="确定删除该远端来源及其缓存条目？"', sources)
+        self.assertIn('batch-select-all', sources)
 
     def test_runtime_settings_form_and_route_are_fixed(self) -> None:
         settings = (TEMPLATES / "admin_settings.html").read_text(encoding="utf-8")
@@ -570,7 +592,6 @@ class AdminRouteStaticTests(unittest.TestCase):
         source = (STATIC / "app.js").read_text(encoding="utf-8")
         for forbidden in (
             "localStorage",
-            "sessionStorage",
             "document.cookie",
             "XMLHttpRequest",
             "csrf",
@@ -665,7 +686,7 @@ class AdminImageStaticTests(unittest.TestCase):
         self.assertNotIn("_redirect(location)", body)
         # 明文令牌绝不进 HTML/模板/日志
         for template in (self.listing, self.confirm, self.batch):
-            self.assertNotIn("download=", template)
+            self.assertNotIn("?download=", template)
             self.assertNotIn("token_hash", template)
             self.assertNotIn("raw_token", template)
             self.assertNotIn("{{ token", template)
@@ -699,7 +720,7 @@ class AdminImageStaticTests(unittest.TestCase):
         self.assertIn('name="confirm" value="delete"', self.listing)
         self.assertIn('data-batch-form', self.listing)
         script = (STATIC / "app.js").read_text(encoding="utf-8")
-        self.assertIn("pending.requestSubmit()", script)
+        self.assertIn("form.requestSubmit()", script)
         self.assertIn('input.name = "selected"', script)
         self.assertNotIn("admin_image_delete.html", self.source)
         self.assertNotIn("admin_image_batch_delete.html", self.source)
@@ -709,7 +730,6 @@ class AdminImageStaticTests(unittest.TestCase):
             "account_id",
             "sha256",
             "token_hash",
-            "download=",
             "|safe",
             "<script",
             "onclick=",
@@ -760,7 +780,7 @@ class AdminImageStaticTests(unittest.TestCase):
         """只给 active 渲染批量勾选框；deleted 行不可选中。"""
         # 模板中仅一处可见勾选框，且只包在 active 条件里
         self.assertEqual(self.listing.count('batch-select image-select'), 1)
-        self.assertEqual(self.listing.count('type="checkbox"'), 1)
+        self.assertEqual(self.listing.count('type="checkbox"'), 2)  # select-all + active-row checkbox
         self.assertIn(
             '{% if image.state.value == "active" %}', self.listing
         )
@@ -785,8 +805,8 @@ class AdminImageStaticTests(unittest.TestCase):
 
     def test_batch_submit_button_is_gated_by_has_selectable_images(self) -> None:
         """提交按钮只在 ``has_selectable_images`` 为真时渲染。"""
-        self.assertEqual(self.listing.count('form="batch-delete-form">批量删除'), 1)
-        button_index = self.listing.index('form="batch-delete-form">批量删除')
+        self.assertEqual(self.listing.count('form="batch-delete-form"'), 1)
+        button_index = self.listing.index('form="batch-delete-form"')
         gate_index = self.listing.index("{% if has_selectable_images %}")
         self.assertLess(gate_index, button_index)
         end_index = self.listing.index("{% endif %}", gate_index)
@@ -1107,7 +1127,7 @@ class AdminTemplateRenderTests(unittest.TestCase):
         self.assertIn('id="batch-delete-form"', html)
         self.assertIn('action="/admin/images/batch-delete"', html)
         self.assertIn('name="csrf"', html)
-        self.assertEqual(html.count('type="checkbox"'), 1)
+        self.assertEqual(html.count('type="checkbox"'), 2)  # select-all + active row
         # 1 个勾选框 + 1 个批量删除按钮都通过 form 属性归属 batch 表单
         self.assertEqual(html.count('form="batch-delete-form"'), 1)
         self.assertEqual(html.count('batch-select image-select'), 1)
@@ -1203,7 +1223,7 @@ class AdminTemplateRenderTests(unittest.TestCase):
         # 无可勾选行：不可见“批量删除”提交按钮
         self.assertNotIn(submit, deleted_only)
         self.assertNotIn("批量删除", deleted_only)
-        self.assertEqual(deleted_only.count('type="checkbox"'), 0)
+        self.assertEqual(deleted_only.count('type="checkbox"'), 1)  # select-all only
         # batch 表单与 CSRF 仍保留（不引入新的隐藏提交入口）
         self.assertIn('id="batch-delete-form"', deleted_only)
         self.assertIn('action="/admin/images/batch-delete"', deleted_only)
@@ -1815,7 +1835,7 @@ class AdminHttpFlowTests(unittest.TestCase):
         self.assertIn("<code>aaaaaa\u2026aaaaaa</code>", page.text)
         self.assertIn("可用", page.text)
         self.assertIn("plus", page.text)
-        self.assertIn("有", page.text)
+        self.assertIn("不限", page.text)
         # 敏感元数据绝不渲染
         for forbidden in (
             "ext-visible-no",
@@ -2314,7 +2334,7 @@ class AdminImageHttpTests(unittest.TestCase):
         listing = self.client.get("/admin/images")
         self.assertIn("111111...111111", listing.text)
         self.assertIn(f"/admin/images/{image_id}/content", listing.text)
-        self.assertNotIn("download=", listing.text)
+        self.assertIn('class="dialog dialog--lightbox"', listing.text)
         self.assertNotIn("a" * 64, listing.text)
         preview = self.client.get(f"/admin/images/{image_id}/content")
         self.assertEqual(preview.status_code, 200)

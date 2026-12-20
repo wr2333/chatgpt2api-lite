@@ -304,6 +304,11 @@ class ImportTemplateStaticTests(unittest.TestCase):
     def test_merged_page_contains_text_oauth_and_password_forms(self) -> None:
         """浏览器/文本导入、OAuth 与密码登录已合并在同一导入页（标签切换）。"""
         self.assertIn("data-tabs", self.template)
+        self.assertIn('role="tablist"', self.template)
+        self.assertIn('aria-controls="panel-token"', self.template)
+        self.assertIn('id="password-login-precheck"', self.template)
+        self.assertIn('id="password-login-progress"', self.template)
+        self.assertIn('id="password-login-failures"', self.template)
         for tab in ("token", "session", "codex", "account"):
             self.assertIn(f'data-tab-target="{tab}"', self.template)
             self.assertIn(f'data-tab-panel="{tab}"', self.template)

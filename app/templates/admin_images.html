@@ -41,8 +41,8 @@
   </div>
   <button class="button" type="submit">筛选</button>
   {% if has_selectable_images %}
-  <button class="button button--danger" type="submit" form="batch-delete-form">批量删除</button>
-  <button class="button button--secondary" type="submit" form="batch-zip-form">下载选中</button>
+  <button class="button button--danger" type="submit" form="batch-delete-form" data-batch-btn>批量删除</button>
+  <button class="button button--secondary" type="submit" form="batch-zip-form" data-batch-btn>下载选中</button>
   <button class="button button--secondary" type="submit" form="compress-form">压缩 PNG</button>
   {% endif %}
 </form>
@@ -64,7 +64,7 @@
     <table class="table">
       <thead>
         <tr>
-          <th class="cell-check">选择</th>
+          <th class="cell-check"><input type="checkbox" class="batch-select-all" aria-label="全选当前页"></th>
           <th>缩略图</th>
           <th>图片</th>
           <th>格式</th>
@@ -85,7 +85,7 @@
           </td>
           <td>
             {% if image.state.value == "active" %}
-            <img class="thumb" src="/admin/images/{{ image.id }}/thumbnail" alt="" loading="lazy" width="56" height="56">
+            <button class="lightbox-thumb" type="button" data-lightbox-trigger data-lightbox-src="/admin/images/{{ image.id }}/content" data-lightbox-url="{{ (public_urls|default({})).get(image.id, '') }}" data-lightbox-meta="{{ image.masked_id }} · {{ format_labels.get(image.format, image.format) }} · {{ image.bytes|bytes }}" data-lightbox-download="/admin/images/{{ image.id }}/content" aria-label="预览图片 {{ image.masked_id }}"><img class="thumb" src="/admin/images/{{ image.id }}/thumbnail" alt="" loading="lazy" width="56" height="56"></button>
             {% else %}—{% endif %}
           </td>
           <td><code>{{ image.masked_id }}</code></td>
@@ -97,7 +97,8 @@
           <td class="cell-actions">
             {% if image.state.value == "active" %}
             <div class="row-actions">
-              <a class="button button--small button--secondary" href="/admin/images/{{ image.id }}/content">预览</a>
+              <a class="button button--small button--secondary" href="/admin/images/{{ image.id }}/content" data-lightbox-trigger data-lightbox-src="/admin/images/{{ image.id }}/content" data-lightbox-url="{{ (public_urls|default({})).get(image.id, '') }}" data-lightbox-meta="{{ image.masked_id }} · {{ format_labels.get(image.format, image.format) }} · {{ image.bytes|bytes }}" data-lightbox-download="/admin/images/{{ image.id }}/content">预览</a>
+              <button class="button button--small button--secondary" type="button" data-copy="{{ (public_urls|default({})).get(image.id, '') }}">复制链接</button>
               <form method="post" action="/admin/images/{{ image.id }}/download">
                 <input type="hidden" name="csrf" value="{{ csrf_token }}">
                 <button class="button button--small button--secondary" type="submit">下载</button>
@@ -119,6 +120,13 @@
   </div>
 </section>
 
+<dialog id="lightbox-dialog" class="dialog dialog--lightbox" aria-label="图片预览">
+  <button class="lightbox-close button button--secondary" type="button" data-lightbox-close aria-label="关闭">关闭</button>
+  <button class="lightbox-prev button button--secondary" type="button" data-lightbox-prev aria-label="上一张">上一张</button>
+  <div class="lightbox-stage"><img data-lightbox-image alt="图片预览"><p data-lightbox-meta></p></div>
+  <button class="lightbox-next button button--secondary" type="button" data-lightbox-next aria-label="下一张">下一张</button>
+  <div class="lightbox-actions"><a class="button button--secondary" data-lightbox-download>下载</a><button class="button button--secondary" type="button" data-lightbox-copy data-copy="">复制链接</button></div>
+</dialog>
 <div class="pager">
   <span class="muted">第 {{ page }} / {{ total_pages }} 页，共 {{ total }} 张图片</span>
   <div class="pager__links">
@@ -132,13 +140,5 @@
 </div>
 
 
-<dialog id="delete-dialog" class="delete-dialog">
-  <form method="dialog">
-    <p>确定删除这张图片吗？</p>
-    <div class="dialog-actions">
-      <button class="button button--secondary" value="cancel">取消</button>
-      <button class="button button--danger" value="confirm">删除</button>
-    </div>
-  </form>
-</dialog>
+<dialog id="delete-dialog" class="delete-dialog" aria-hidden="true"></dialog>
 {% endblock %}

@@ -31,5 +31,15 @@
   <main class="page">
     {% block content %}{% endblock %}
   </main>
+  <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-dialog-title">
+    <form method="dialog">
+      <h2 id="confirm-dialog-title" class="panel__title">请确认</h2>
+      <p id="confirm-dialog-message"></p>
+      <div class="dialog-actions">
+        <button class="button button--secondary" value="cancel">取消</button>
+        <button class="button button--danger" value="confirm">确认</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

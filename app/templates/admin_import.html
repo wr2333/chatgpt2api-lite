@@ -11,6 +11,15 @@
   </div>
 </div>
 
+{% if show_password_batch %}
+<section class="panel password-progress" id="password-login-progress" data-progress-url="/admin/accounts/password-login/progress" data-running="{{ '1' if password_batch_snapshot.running else '0' }}">
+  <div class="panel__head"><h2 class="panel__title">批量密码登录进度</h2></div>
+  <div class="progress-bar" role="progressbar" aria-label="批量登录进度" aria-valuemin="0" aria-valuemax="{{ password_batch_snapshot.total }}" aria-valuenow="{{ password_batch_snapshot.done }}"><div class="progress-bar__fill" style="width: {{ ((password_batch_snapshot.done / password_batch_snapshot.total * 100) if password_batch_snapshot.total else 0)|round|int }}%"></div></div>
+  <p class="password-progress__summary" aria-live="polite">{% if password_batch_snapshot.running %}登录导入中 {{ password_batch_snapshot.done }}/{{ password_batch_snapshot.total }} · 新增 {{ password_batch_snapshot.created }} · 更新 {{ password_batch_snapshot.updated }} · 失败 {{ password_batch_snapshot.failed }}{% else %}批量导入完成：新增 {{ password_batch_snapshot.created }} 个，更新 {{ password_batch_snapshot.updated }} 个，失败 {{ password_batch_snapshot.failed }} 个。{% endif %}</p>
+  <ul id="password-login-failures" class="compact-list">{% for failure in password_batch_snapshot.failures %}<li>第 {{ failure.line_no }} 行 · {{ failure.label }}：{{ failure.reason }}</li>{% endfor %}</ul>
+  <div class="form-actions"><a class="button" href="/admin/accounts">返回账号列表</a><a class="button button--secondary" href="/admin/accounts/import">继续导入</a></div>
+</section>
+{% endif %}
 {% if result %}
 <section class="panel">
   <div class="alert alert--success" role="status">
@@ -107,14 +116,14 @@
   <div class="panel__head">
     <div><h2 class="panel__title">文本导入</h2><p class="panel__hint">选择一种格式，粘贴内容后预览</p></div>
   </div>
-  <div class="tabs" data-tabs>
-    <button class="tab{% if active_tab != 'session' and active_tab != 'codex' and active_tab != 'account' %} is-active{% endif %}" type="button" data-tab-target="token">Access Token</button>
-    <button class="tab{% if active_tab == 'session' %} is-active{% endif %}" type="button" data-tab-target="session">Session JSON</button>
-    <button class="tab{% if active_tab == 'codex' %} is-active{% endif %}" type="button" data-tab-target="codex">Codex auth.json</button>
-    <button class="tab{% if active_tab == 'account' %} is-active{% endif %}" type="button" data-tab-target="account">账号 JSON</button>
+  <div class="tabs" data-tabs role="tablist" aria-label="文本导入格式">
+    <button class="tab{% if active_tab != 'session' and active_tab != 'codex' and active_tab != 'account' %} is-active{% endif %}" id="tab-token" role="tab" aria-controls="panel-token" aria-selected="{{ 'true' if active_tab != 'session' and active_tab != 'codex' and active_tab != 'account' else 'false' }}" type="button" data-tab-target="token">Access Token</button>
+    <button class="tab{% if active_tab == 'session' %} is-active{% endif %}" id="tab-session" role="tab" aria-controls="panel-session" aria-selected="{{ 'true' if active_tab == 'session' else 'false' }}" type="button" data-tab-target="session">Session JSON</button>
+    <button class="tab{% if active_tab == 'codex' %} is-active{% endif %}" id="tab-codex" role="tab" aria-controls="panel-codex" aria-selected="{{ 'true' if active_tab == 'codex' else 'false' }}" type="button" data-tab-target="codex">Codex auth.json</button>
+    <button class="tab{% if active_tab == 'account' %} is-active{% endif %}" id="tab-account" role="tab" aria-controls="panel-account" aria-selected="{{ 'true' if active_tab == 'account' else 'false' }}" type="button" data-tab-target="account">账号 JSON</button>
   </div>
 
-  <div class="tab-panel{% if active_tab != 'session' and active_tab != 'codex' and active_tab != 'account' %} is-active{% endif %}" data-tab-panel="token">
+  <div class="tab-panel{% if active_tab != 'session' and active_tab != 'codex' and active_tab != 'account' %} is-active{% endif %}" id="panel-token" role="tabpanel" aria-labelledby="tab-token" data-tab-panel="token">
     <form class="form" method="post" action="/admin/accounts/import/browser">
       <input type="hidden" name="csrf" value="{{ csrf_token }}">
       <input type="hidden" name="mode" value="token">
@@ -123,7 +132,7 @@
     </form>
   </div>
 
-  <div class="tab-panel{% if active_tab == 'session' %} is-active{% endif %}" data-tab-panel="session">
+  <div class="tab-panel{% if active_tab == 'session' %} is-active{% endif %}" id="panel-session" role="tabpanel" aria-labelledby="tab-session" data-tab-panel="session">
     <form class="form" method="post" action="/admin/accounts/import/browser">
       <input type="hidden" name="csrf" value="{{ csrf_token }}">
       <input type="hidden" name="mode" value="session">
@@ -132,7 +141,7 @@
     </form>
   </div>
 
-  <div class="tab-panel{% if active_tab == 'codex' %} is-active{% endif %}" data-tab-panel="codex">
+  <div class="tab-panel{% if active_tab == 'codex' %} is-active{% endif %}" id="panel-codex" role="tabpanel" aria-labelledby="tab-codex" data-tab-panel="codex">
     <form class="form" method="post" action="/admin/accounts/import/browser">
       <input type="hidden" name="csrf" value="{{ csrf_token }}">
       <input type="hidden" name="mode" value="codex">
@@ -141,7 +150,7 @@
     </form>
   </div>
 
-  <div class="tab-panel{% if active_tab == 'account' %} is-active{% endif %}" data-tab-panel="account">
+  <div class="tab-panel{% if active_tab == 'account' %} is-active{% endif %}" id="panel-account" role="tabpanel" aria-labelledby="tab-account" data-tab-panel="account">
     <form class="form" method="post" action="/admin/accounts/import/browser">
       <input type="hidden" name="csrf" value="{{ csrf_token }}">
       <input type="hidden" name="mode" value="account">
@@ -157,7 +166,7 @@
   </div>
   {% if oauth_session %}
   <p><a href="{{ oauth_session.authorize_url }}" target="_blank" rel="noopener noreferrer">打开 ChatGPT 授权页面</a>（{{ oauth_session.expires_in }} 秒内有效）</p>
-  <form class="form" method="post" action="/admin/accounts/import/oauth/finish">
+  <form class="form" method="post" action="/admin/accounts/import/oauth/finish" data-loading-text="提交中…">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <input type="hidden" name="session_id" value="{{ oauth_session.session_id }}">
     <input type="hidden" name="email_hint" value="{{ oauth_session.email_hint }}">
@@ -180,10 +189,11 @@
   <div class="panel__head">
     <div><h2 class="panel__title">邮箱 + 密码 + TOTP</h2><p class="panel__hint">每行一个账号，格式为 邮箱----密码----TOTP（无 2FA 可省略第三段：邮箱----密码）</p></div>
   </div>
-  <form class="form" method="post" action="/admin/accounts/password-login">
+  <form class="form" method="post" action="/admin/accounts/password-login" data-loading-text="提交中…">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <textarea class="input" id="password_login_content" name="content" rows="6" spellcheck="false" required placeholder="user@example.com----password----BASE32TOTPSECRET"></textarea>
-    <div class="form-actions"><button class="button" type="submit">批量登录并导入</button></div>
+    <div id="password-login-precheck" class="inline-hint" aria-live="polite"></div>
+    <div class="form-actions"><button class="button" type="submit" data-loading-text="提交中…">批量登录并导入</button></div>
   </form>
 </section>
 {% endif %}
