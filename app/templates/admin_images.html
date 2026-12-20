@@ -121,11 +121,13 @@
 </section>
 
 <dialog id="lightbox-dialog" class="dialog dialog--lightbox" aria-label="图片预览">
-  <button class="lightbox-close button button--secondary" type="button" data-lightbox-close aria-label="关闭">关闭</button>
-  <button class="lightbox-prev button button--secondary" type="button" data-lightbox-prev aria-label="上一张">上一张</button>
-  <div class="lightbox-stage"><img data-lightbox-image alt="图片预览"><p data-lightbox-meta></p></div>
-  <button class="lightbox-next button button--secondary" type="button" data-lightbox-next aria-label="下一张">下一张</button>
-  <div class="lightbox-actions"><a class="button button--secondary" data-lightbox-download>下载</a><button class="button button--secondary" type="button" data-lightbox-copy data-copy="">复制链接</button></div>
+  <div class="lightbox-panel">
+    <button class="lightbox-close button button--secondary" type="button" data-lightbox-close aria-label="关闭">×</button>
+    <button class="lightbox-prev button button--secondary" type="button" data-lightbox-prev aria-label="上一张">上一张</button>
+    <div class="lightbox-stage"><img data-lightbox-image alt="图片预览"><p data-lightbox-meta></p></div>
+    <button class="lightbox-next button button--secondary" type="button" data-lightbox-next aria-label="下一张">下一张</button>
+    <div class="lightbox-actions"><a class="button button--secondary" data-lightbox-download>下载</a><button class="button button--secondary" type="button" data-lightbox-copy data-copy="">复制链接</button></div>
+  </div>
 </dialog>
 <div class="pager">
   <span class="muted">第 {{ page }} / {{ total_pages }} 页，共 {{ total }} 张图片</span>
