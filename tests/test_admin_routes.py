@@ -54,8 +54,10 @@ EXPECTED_ROUTES = {
     ("post", "/admin/accounts/{account_id}/credentials"),
     ("post", "/admin/accounts/batch-enable"),
     ("post", "/admin/accounts/batch-disable"),
+    ("post", "/admin/accounts/batch-delete"),
     ("post", "/admin/accounts/refresh"),
     ("get", "/admin/accounts/refresh/progress"),
+    ("get", "/admin/accounts/password-login/progress"),
     ("post", "/admin/accounts/export"),
     ("post", "/admin/accounts/{account_id}/delete"),
     ("get", "/admin/images"),
@@ -93,7 +95,7 @@ FORBIDDEN_IN_UI = (
     "SSE",
     "accountFile",
     "httpx",
-    "urllib",
+    "urllib.request",
     "socket",
 )
 
@@ -290,7 +292,7 @@ class AdminRouteStaticTests(unittest.TestCase):
         source = ROUTES_SOURCE.read_text(encoding="utf-8")
         # 浏览器导入页已合并到 /admin/accounts/import，因此少一处 must_change 跳转。
         self.assertEqual(
-            source.count('_slide_session(_redirect("/admin/password"), token)'), 37
+            source.count('_slide_session(_redirect("/admin/password"), token)'), 38
         )
 
     def test_sliding_never_replaces_clearing_or_error_responses(self) -> None:
@@ -518,7 +520,7 @@ class AdminRouteStaticTests(unittest.TestCase):
         self.assertIn('accounts.disable(account_id, actor="admin", ip=None)', body)
         self.assertIn('return _fixed(404, "未找到")', body)
         self.assertIn('return _fixed(400, "请求无效")', body)
-        self.assertEqual(body.count("_redirect(ACCOUNTS_PATH)"), 1)
+        self.assertIn("_redirect_accounts(return_to", body)
         self.assertNotIn("_redirect(account_id", body)
         for name in ("enable_account", "disable_account"):
             handler = function_source(name)
@@ -614,7 +616,7 @@ class AdminImageStaticTests(unittest.TestCase):
             ("post", "/admin/images/compress"),
                     },
         )
-        self.assertEqual(len(EXPECTED_ROUTES), 48)
+        self.assertEqual(len(EXPECTED_ROUTES), 50)
         self.assertIn('IMAGES_PATH = "/admin/images"', self.source)
 
     def test_content_route_accepts_no_query_and_is_session_only(self) -> None:
@@ -2072,6 +2074,65 @@ class AdminHttpFlowTests(unittest.TestCase):
         row = self._account_row(local_id)
         self.assertEqual((row["status"], row["disabled"]), ("disabled", 1))
         self.assertEqual(self._audit_actions(), [])
+
+    def test_batch_delete_and_safe_return_to(self) -> None:
+        local_id = "d" * 32
+        self._insert_account(local_id)
+        csrf = self._unlock_accounts()
+        response = self.client.post(
+            "/admin/accounts/batch-delete",
+            data={"csrf": csrf, "selected": [local_id], "return_to": "/admin/accounts?status=error&source=totp&q=abc&sort=fail_desc&page=2&notice=bad"},
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/admin/accounts?status=error&source=totp&q=abc&sort=fail_desc&page=2&notice=batch_deleted")
+        for unsafe in ("https://evil.test", "//evil.test"):
+            redirected = admin_routes._redirect_accounts(unsafe, notice="deleted")
+            self.assertEqual(redirected.headers["location"], "/admin/accounts?notice=deleted")
+
+    def test_only_error_refresh_uses_error_ids(self) -> None:
+        from unittest import mock
+        from app.accounts.service import AccountService
+
+        csrf = self._unlock_accounts()
+        captured = []
+        with mock.patch.object(AccountService, "list_error_ids", return_value=("e" * 32,)), mock.patch.object(
+            admin_routes.REFRESH_JOB, "start", side_effect=lambda _paths, _settings, ids: captured.extend(ids) or True
+        ):
+            response = self.client.post("/admin/accounts/refresh", data={"csrf": csrf, "only_error": "1"})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(captured, ["e" * 32])
+
+    def test_accounts_query_context_includes_query_sort_and_health(self) -> None:
+        from unittest import mock
+        from starlette.responses import Response
+
+        self._unlock_accounts()
+        contexts = []
+        with mock.patch.object(admin_routes, "_html", side_effect=lambda _request, _template, context: contexts.append(context) or Response("ok")):
+            response = self.client.get("/admin/accounts?q=alice&sort=quota_desc&page=1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(contexts[0]["q"], "alice")
+        self.assertEqual(contexts[0]["sort_value"], "quota_desc")
+        self.assertIsInstance(contexts[0]["health"], dict)
+        self.assertNotIn("notice=", contexts[0]["current_accounts_url"])
+
+    def test_logs_filters_and_analytics_context(self) -> None:
+        from unittest import mock
+        from starlette.responses import Response
+
+        self._unlock_accounts()
+        contexts = []
+        with mock.patch.object(admin_routes, "list_calls", return_value=((), 0)) as calls, mock.patch.object(
+            admin_routes, "_html", side_effect=lambda _request, _template, context: contexts.append(context) or Response("ok")
+        ):
+            response = self.client.get("/admin/logs?model=gpt-test&error_code=bad&key_name=blue&window=7d")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(calls.call_args.kwargs["model"], "gpt-test")
+        self.assertEqual(calls.call_args.kwargs["error_code"], "bad")
+        self.assertEqual(calls.call_args.kwargs["key_name"], "blue")
+        self.assertIn("summary_24h", contexts[0])
+        self.assertIn("summary_7d", contexts[0])
+        self.assertIn("filter_options", contexts[0])
 
 @unittest.skipUnless(HAS_FASTAPI, "本机未安装 fastapi/httpx（禁止联网安装）")
 class AdminImageHttpTests(unittest.TestCase):

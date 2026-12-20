@@ -59,7 +59,7 @@ class ImportRouteStaticTests(unittest.TestCase):
             (method, path) for method, path in actual if path.startswith("/admin/accounts/import")
         }
         self.assertEqual(import_routes, IMPORT_ROUTES)
-        self.assertEqual(len(actual), 48)
+        self.assertEqual(len(actual), 50)
         # 不新增 GET 预览路由，也不接受任意 /import/ 后缀。
         for method, path in actual:
             if path.startswith("/admin/accounts/import") or path.startswith(
@@ -76,9 +76,9 @@ class ImportRouteStaticTests(unittest.TestCase):
         body = function_source("password_login_account")
         self.assertIn("source_type=SourceType.TOTP", body)
         self.assertIn("accounts.create_accounts([candidate], actor=\"admin\")[0]", body)
-        self.assertIn("refresh_account(settings.paths, settings, local_id)", body)
-        self.assertIn("except Exception:", body[body.index("refresh_account("):])
-        self.assertIn("return _slide_session(_redirect(ACCOUNTS_PATH), token)", body)
+        self.assertIn("PASSWORD_LOGIN_JOB.start(settings.paths, settings, entries, formatted_failures)", body)
+        self.assertIn('"/admin/accounts/import?pw_job=1"', body)
+        self.assertIn("refresh_account(paths, settings, local_id)", ROUTES_SOURCE.read_text(encoding="utf-8"))
         self.assertIn("source_type=SourceType.TOTP", function_source("_login_candidate"))
 
     def test_oauth_finish_refreshes_created_or_updated_account_best_effort(self) -> None:
@@ -95,7 +95,7 @@ class ImportRouteStaticTests(unittest.TestCase):
         self.assertIn("except AdminSessionInvalid:", body)
         self.assertIn('_redirect("/admin/login")', body)
         self.assertIn('_slide_session(_redirect("/admin/password"), token)', body)
-        self.assertIn("_slide_session(_render_import(request, auth), token)", body)
+        self.assertIn("_slide_session(_render_import(request, auth, password_batch_snapshot=snapshot", body)
         self.assertLess(body.index("admin.authenticate(token)"), body.index("_slide_session("))
         self.assertNotIn("authenticate_csrf", body)
 
@@ -887,12 +887,23 @@ class AdminImportHttpTests(unittest.TestCase):
                     "failed@example.test----wrong-private-password----" + totp,
                 ])},
             )
-        self.assertEqual(response.status_code, 200, msg=response.text)
-        self.assertIn("新增 1 个，更新 1 个，失败 2 个", response.text)
-        self.assertIn("第 3 行", response.text)
-        self.assertIn("第 4 行", response.text)
+            self.assertEqual(response.status_code, 303, msg=response.text)
+            self.assertEqual(response.headers["location"], "/admin/accounts/import?pw_job=1")
+            progress = self.client.get("/admin/accounts/password-login/progress")
+            for _ in range(100):
+                snapshot = progress.json()
+                if not snapshot["running"]:
+                    break
+                import time
+                time.sleep(0.01)
+                progress = self.client.get("/admin/accounts/password-login/progress")
+        self.assertEqual((snapshot["created"], snapshot["updated"], snapshot["failed"]), (1, 1, 2))
+        self.assertEqual(snapshot["done"], 4)
+        self.assertEqual([item["line_no"] for item in snapshot["failures"]], [3, 4])
+        page = self.client.get("/admin/accounts/import?pw_job=1")
         for secret in (*passwords.values(), "wrong-private-password", totp):
-            self.assertNotIn(secret, response.text)
+            self.assertNotIn(secret, page.text)
+            self.assertNotIn(secret, progress.text)
         self.assertEqual(len(refreshed), 2)
         conn = connect(self.paths.db_path)
         try:

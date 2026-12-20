@@ -41,10 +41,12 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import (
@@ -105,7 +107,13 @@ from app.imports import (
     ParseMode,
 )
 from app.media.admin import ImageState, require_batch_ids
-from app.logs import LOG_ENDPOINTS, LOG_ENDPOINT_FILTERS, list_calls
+from app.logs import (
+    LOG_ENDPOINTS,
+    LOG_ENDPOINT_FILTERS,
+    list_calls,
+    list_call_filter_options,
+    summarize_calls,
+)
 from app.media.models import (
     EXTENSIONS,
     INVALID_INPUT,
@@ -226,6 +234,22 @@ IMAGES_PATH = "/admin/images"
 # 删除双步确认的固定值（第二个请求必须原样回传，不参与任何重定向）。
 DELETE_CONFIRM_VALUE = "delete"
 
+ADMIN_NOTICE_LABELS = {
+    "refreshed": "账号刷新完成", "enabled": "账号已启用", "disabled": "账号已禁用",
+    "deleted": "账号已删除", "batch_enabled": "批量启用完成",
+    "batch_disabled": "批量禁用完成", "batch_deleted": "批量删除完成",
+    "credentials_updated": "凭据已更新", "relogin_ok": "重新登录成功",
+    "refresh_started": "刷新任务已启动", "key_revoked": "密钥已撤销",
+    "source_deleted": "来源已删除",
+}
+ADMIN_ERROR_LABELS = {
+    "refresh_failed": "刷新失败", "relogin_failed": "重新登录失败",
+    "invalid_password": "密码无效", "invalid_totp": "验证码无效",
+    "need_verification_code": "需要验证码", "rate_limited": "请求过于频繁",
+    "unsupported_region": "当前地区不支持", "no_credentials": "缺少登录凭据",
+    "invalid_request": "请求无效", "refresh_busy": "已有刷新任务运行中",
+}
+
 # 图片库展示标签（固定白名单，不回显任何未通过白名单的输入）。
 IMAGE_STATE_LABELS = {
     ImageState.ACTIVE.value: "活跃",
@@ -296,6 +320,32 @@ def _secure(response: Response) -> Response:
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+def _safe_accounts_return(raw: str) -> str:
+    if not isinstance(raw, str) or len(raw) > 512 or any(ord(c) < 32 or ord(c) == 127 for c in unquote(raw)):
+        return ACCOUNTS_PATH
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return ACCOUNTS_PATH
+    if parsed.scheme or parsed.netloc or parsed.path != ACCOUNTS_PATH or raw.startswith("//"):
+        return ACCOUNTS_PATH
+    pairs = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k not in {"notice", "err"}]
+    return urlunsplit(("", "", ACCOUNTS_PATH, urlencode(pairs), ""))
+
+
+def _redirect_accounts(return_to: str, *, notice: str | None = None, err: str | None = None) -> RedirectResponse:
+    if not return_to.strip() and err is None:
+        return _redirect(ACCOUNTS_PATH)
+    target = _safe_accounts_return(return_to) if return_to.strip() else ACCOUNTS_PATH
+    pairs = parse_qsl(urlsplit(target).query, keep_blank_values=True)
+    if notice in ADMIN_NOTICE_LABELS:
+        pairs.append(("notice", notice))
+    if err in ADMIN_ERROR_LABELS:
+        pairs.append(("err", err))
+    query = urlencode(pairs)
+    return _redirect(ACCOUNTS_PATH + ("?" + query if query else ""))
 
 
 def _redirect(location: str) -> RedirectResponse:
@@ -868,6 +918,12 @@ def _render_accounts(
     *,
     status_value: str,
     source_value: str,
+    query: str = "",
+    sort: str = "",
+    health: dict[str, int] | None = None,
+    current_accounts_url: str = ACCOUNTS_PATH,
+    notice_message: str = "",
+    error_message: str = "",
 ) -> Response:
     return _html(
         request,
@@ -885,6 +941,13 @@ def _render_accounts(
             "source_value": source_value,
             "status_labels": STATUS_LABELS,
             "source_labels": SOURCE_LABELS,
+            "health": health or {},
+            "q": query,
+            "sort_value": sort,
+            "sort_labels": {"created_desc": "最新添加", "quota_desc": "额度从高到低", "quota_asc": "额度从低到高", "fail_desc": "失败次数最多", "last_used_desc": "最近使用"},
+            "current_accounts_url": current_accounts_url,
+            "notice_message": notice_message,
+            "error_message": error_message,
         },
     )
 
@@ -895,6 +958,10 @@ def accounts_page(
     status: str = "",
     source: str = "",
     page: str = "",
+    q: str = "",
+    sort: str = "",
+    notice: str = "",
+    err: str = "",
 ) -> Response:
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
@@ -918,7 +985,10 @@ def accounts_page(
                     page=_parse_page(page),
                     status=status_filter,
                     source_type=source_filter,
+                    query=q or None,
+                    sort=sort or None,
                 )
+                health = accounts.health_summary()
             except AccountError:
                 # 非法筛选/页码固定 400，不回显任何输入
                 return _fixed(400, "请求无效")
@@ -933,6 +1003,12 @@ def accounts_page(
             listing,
             status_value="" if status_filter is None else status_filter.value,
             source_value="" if source_filter is None else source_filter.value,
+            query=q,
+            sort=sort,
+            health=health,
+            current_accounts_url=ACCOUNTS_PATH + (("?" + urlencode([(k, v) for k, v in (("status", status), ("source", source), ("q", q), ("sort", sort), ("page", page)) if v])) if any((status, source, q, sort, page)) else ""),
+            notice_message=ADMIN_NOTICE_LABELS.get(notice, ""),
+            error_message=ADMIN_ERROR_LABELS.get(err, ""),
         ),
         token,
     )
@@ -982,6 +1058,8 @@ def _render_import(
     oauth_session: dict[str, str] | None = None,
     oauth_error: str = "",
     active_tab: str = "token",
+    password_batch_snapshot: dict[str, object] | None = None,
+    show_password_batch: bool = False,
 ) -> Response:
     """上传页/预览页/完成页共用一个模板；只渲染安全计数与固定标签。"""
     return _html(
@@ -1010,6 +1088,9 @@ def _render_import(
             "oauth_session": oauth_session or {},
             "oauth_error": oauth_error,
             "active_tab": active_tab,
+            "password_batch_snapshot": password_batch_snapshot or PASSWORD_LOGIN_JOB.snapshot(),
+            "show_password_batch": show_password_batch,
+            "password_batch_result": None,
         },
     )
 
@@ -1034,7 +1115,8 @@ def import_page(request: Request) -> Response:
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
-    return _slide_session(_render_import(request, auth), token)
+    snapshot = PASSWORD_LOGIN_JOB.snapshot()
+    return _slide_session(_render_import(request, auth, password_batch_snapshot=snapshot, show_password_batch=bool(request.query_params.get("pw_job")) or bool(snapshot["running"])), token)
 
 
 @router.post("/admin/accounts/import")
@@ -1215,6 +1297,7 @@ def _status_change(
     csrf: str,
     *,
     target: AccountStatus,
+    return_to: str = "",
 ) -> Response:
     """启用/禁用共用接线：认证 → CSRF → must_change → 既有状态机/审计。"""
     token = request.cookies.get(SESSION_COOKIE, "")
@@ -1243,7 +1326,7 @@ def _status_change(
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
-    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+    return _slide_session(_redirect_accounts(return_to, notice="enabled" if target is AccountStatus.ACTIVE else "disabled"), token)
 
 
 @router.post("/admin/accounts/{account_id}/enable")
@@ -1251,8 +1334,9 @@ def enable_account(
     request: Request,
     account_id: str,
     csrf: str = Form(""),
+    return_to: str = Form(""),
 ) -> Response:
-    return _status_change(request, account_id, csrf, target=AccountStatus.ACTIVE)
+    return _status_change(request, account_id, csrf, target=AccountStatus.ACTIVE, return_to=return_to)
 
 
 @router.post("/admin/accounts/{account_id}/disable")
@@ -1260,8 +1344,9 @@ def disable_account(
     request: Request,
     account_id: str,
     csrf: str = Form(""),
+    return_to: str = Form(""),
 ) -> Response:
-    return _status_change(request, account_id, csrf, target=AccountStatus.DISABLED)
+    return _status_change(request, account_id, csrf, target=AccountStatus.DISABLED, return_to=return_to)
 
 
 def _selected_ids(selected: list[str]) -> tuple[str, ...]:
@@ -1327,6 +1412,7 @@ def update_account_credentials(
     email: str = Form(""),
     password: str = Form(""),
     totp_secret: str = Form(""),
+    return_to: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
     """替换凭据/邮箱；空字段表示保持原值。"""
@@ -1361,11 +1447,11 @@ def update_account_credentials(
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
-    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+    return _slide_session(_redirect_accounts(return_to, notice="credentials_updated"), token)
 
 
 def _batch_status(
-    request: Request, selected: list[str], csrf: str, *, target: AccountStatus
+    request: Request, selected: list[str], csrf: str, *, target: AccountStatus, return_to: str = ""
 ) -> Response:
     token = request.cookies.get(SESSION_COOKIE, "")
     if not token:
@@ -1381,7 +1467,7 @@ def _batch_status(
             try:
                 ids = _selected_ids(selected)
             except ValidationError:
-                return _fixed(400, "请求无效")
+                return _slide_session(_redirect_accounts(return_to, err="invalid_request"), token) if return_to else _fixed(400, "请求无效")
             for account_id in ids:
                 try:
                     if target is AccountStatus.ACTIVE:
@@ -1394,25 +1480,59 @@ def _batch_status(
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
-    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+    return _slide_session(_redirect_accounts(return_to, notice="batch_enabled" if target is AccountStatus.ACTIVE else "batch_disabled"), token)
 
 
 @router.post("/admin/accounts/batch-enable")
 def batch_enable_accounts(
     request: Request,
     selected: list[str] = Form([]),
+    return_to: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
-    return _batch_status(request, selected, csrf, target=AccountStatus.ACTIVE)
+    return _batch_status(request, selected, csrf, target=AccountStatus.ACTIVE, return_to=return_to)
+
+
+@router.post("/admin/accounts/batch-delete")
+def batch_delete_accounts(
+    request: Request,
+    selected: list[str] = Form([]),
+    return_to: str = Form(""),
+    csrf: str = Form(""),
+) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, accounts, _runtime):
+            try:
+                auth = admin.authenticate_csrf(token, csrf)
+            except AdminAuthenticationError:
+                return _fixed(403, "请求被拒绝")
+            if auth.must_change:
+                return _slide_session(_redirect("/admin/password"), token)
+            try:
+                ids = _selected_ids(selected)
+                accounts.delete_accounts(ids, actor="admin")
+            except ValidationError:
+                return _slide_session(_redirect_accounts(return_to, err="invalid_request"), token) if return_to else _fixed(400, "请求无效")
+            except AccountError:
+                return _fixed(500, "服务器错误")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    return _slide_session(_redirect_accounts(return_to, notice="batch_deleted"), token)
 
 
 @router.post("/admin/accounts/batch-disable")
 def batch_disable_accounts(
     request: Request,
     selected: list[str] = Form([]),
+    return_to: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
-    return _batch_status(request, selected, csrf, target=AccountStatus.DISABLED)
+    return _batch_status(request, selected, csrf, target=AccountStatus.DISABLED, return_to=return_to)
 
 
 @router.post("/admin/accounts/refresh")
@@ -1420,6 +1540,8 @@ def start_refresh_accounts(
     request: Request,
     selected: list[str] = Form([]),
     all_accounts: str = Form(""),
+    only_error: str = Form(""),
+    return_to: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
     """批量刷新：启动后台任务，页面轮询进度。"""
@@ -1439,19 +1561,41 @@ def start_refresh_accounts(
                 return _slide_session(_redirect("/admin/password"), token)
             try:
                 ids = (
-                    accounts.list_ids(limit=None, only_enabled=True)
+                    accounts.list_error_ids() if only_error
+                    else accounts.list_ids(limit=None, only_enabled=True)
                     if all_accounts
                     else _selected_ids(selected)
                 )
             except ValidationError:
-                return _fixed(400, "请求无效")
+                return _slide_session(_redirect_accounts(return_to, err="invalid_request"), token) if return_to else _fixed(400, "请求无效")
     except AdminError:
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
     if not REFRESH_JOB.start(settings.paths, settings, ids):
-        return _fixed(409, "已有刷新任务运行中")
-    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+        return _slide_session(_redirect_accounts(return_to, err="refresh_busy"), token) if return_to else _fixed(409, "已有刷新任务运行中")
+    return _slide_session(_redirect_accounts(return_to, notice="refresh_started"), token)
+
+
+@router.get("/admin/accounts/password-login/progress")
+def password_login_progress(request: Request) -> Response:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return _redirect("/admin/login")
+    try:
+        with _services(request) as (admin, _api_keys, _accounts, _runtime):
+            try:
+                admin.authenticate(token)
+            except AdminSessionInvalid:
+                return _fixed(403, "请求被拒绝")
+    except AdminError:
+        return _fixed(500, "服务器错误")
+    except Exception:
+        return _fixed(500, "服务器错误")
+    response = JSONResponse(PASSWORD_LOGIN_JOB.snapshot())
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @router.get("/admin/accounts/refresh/progress")
@@ -1548,6 +1692,7 @@ def export_accounts(
 def refresh_account_view(
     request: Request,
     account_id: str,
+    return_to: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
     """真实刷新单个账号的 token/额度（会话 + CSRF + must_change）。"""
@@ -1572,14 +1717,14 @@ def refresh_account_view(
     try:
         refresh_account(settings.paths, settings, account_id)
     except ValidationError:
-        return _fixed(400, "请求无效")
+        return _slide_session(_redirect_accounts(return_to, err="invalid_request"), token) if return_to else _fixed(400, "请求无效")
     except AccountNotFound:
         return _fixed(404, "未找到")
     except UpstreamError:
-        return _fixed(502, "刷新失败")
+        return _slide_session(_redirect_accounts(return_to, err="refresh_failed"), token) if return_to else _fixed(502, "刷新失败")
     except Exception:
         return _fixed(500, "服务器错误")
-    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+    return _slide_session(_redirect_accounts(return_to, notice="refreshed"), token)
 
 
 @router.post("/admin/accounts/{account_id}/delete")
@@ -1587,6 +1732,7 @@ def delete_account(
     request: Request,
     account_id: str,
     confirm: str = Form(""),
+    return_to: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
     """删除双步确认：同一路径；首个无 ``confirm`` 的请求只渲染确认页。"""
@@ -1638,7 +1784,7 @@ def delete_account(
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
-    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+    return _slide_session(_redirect_accounts(return_to, notice="deleted"), token)
 
 
 # --------------------------------------------------------------- 图片库（Phase 5C）
@@ -1652,6 +1798,7 @@ def _render_images(
     created_from: str = "",
     created_to: str = "",
     stats: dict[str, int] | None = None,
+    public_urls: dict[str, str] | None = None,
 ) -> Response:
     return _html(
         request,
@@ -1659,6 +1806,7 @@ def _render_images(
         {
             "csrf_token": auth.csrf_token,
             "images": listing.items,
+            "public_urls": public_urls or {},
             "page": listing.page,
             "page_size": listing.page_size,
             "total": listing.total,
@@ -1755,6 +1903,7 @@ def images_page(
             created_from=created_from.strip(),
             created_to=created_to.strip(),
             stats=stats,
+            public_urls={img.id: media.build_public_url(img.id) for img in listing.items},
         ),
         token,
     )
@@ -1985,6 +2134,10 @@ def logs_page(
     status: str = "",
     endpoint: str = "",
     page: str = "",
+    model: str = "",
+    error_code: str = "",
+    key_name: str = "",
+    window: str = "24h",
 ) -> Response:
     """调用日志：只展示元数据（无 prompt/凭据），固定 50/页。"""
     token = request.cookies.get(SESSION_COOKIE, "")
@@ -2023,7 +2176,13 @@ def logs_page(
             page=page_number,
             status=status or None,
             endpoint=endpoint_value or None,
+            model=model or None,
+            error_code=error_code or None,
+            key_name=key_name or None,
         )
+        summary_24h = summarize_calls(conn, hours=24)
+        summary_7d = summarize_calls(conn, hours=168)
+        filter_options = list_call_filter_options(conn)
     finally:
         conn.close()
     total_pages = max(1, (total + 49) // 50)
@@ -2041,6 +2200,13 @@ def logs_page(
                 "has_next": page_number < total_pages,
                 "status_value": status,
                 "endpoint_value": endpoint,
+                "summary_24h": summary_24h,
+                "summary_7d": summary_7d,
+                "filter_options": filter_options,
+                "model_value": model,
+                "error_code_value": error_code,
+                "key_name_value": key_name,
+                "window_value": window,
             },
         ),
         token,
@@ -2097,6 +2263,78 @@ def _login_error_message(exc: PasswordLoginError | ReloginError) -> tuple[int, s
 def _login_error_response(exc: PasswordLoginError | ReloginError) -> Response:
     status_code, message = _login_error_message(exc)
     return _fixed(status_code, message)
+
+
+class _PasswordLoginJob:
+    """Single in-process batch login worker; snapshots contain only safe labels/counts."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._state: dict[str, object] = self._empty()
+
+    @staticmethod
+    def _empty() -> dict[str, object]:
+        return {"running": False, "total": 0, "done": 0, "created": 0, "updated": 0, "failed": 0, "failures": []}
+
+    def snapshot(self) -> dict[str, object]:
+        with self._lock:
+            return {**self._state, "failures": list(self._state["failures"])}
+
+    def reset(self) -> None:
+        with self._lock:
+            if not self._state["running"]:
+                self._state = self._empty()
+
+    def start(self, paths: Paths, settings: object, entries: list[tuple[int, str, str, str | None]], pre_failures: list[dict[str, object]]) -> bool:
+        with self._lock:
+            if self._state["running"]:
+                return False
+            total = len(entries) + len(pre_failures)
+            self._state = {"running": bool(entries), "total": total, "done": len(pre_failures), "created": 0, "updated": 0, "failed": len(pre_failures), "failures": list(pre_failures)}
+            if not entries:
+                return True
+        threading.Thread(target=self._run, args=(paths, settings, entries), name="password-login-job", daemon=True).start()
+        return True
+
+    def _run(self, paths: Paths, settings: object, entries: list[tuple[int, str, str, str | None]]) -> None:
+        for line_no, email, password, totp_secret in entries:
+            created = updated = 0
+            failure: dict[str, object] | None = None
+            try:
+                candidate = _login_candidate(settings, email, password, totp_secret)
+                conn = connect(paths.db_path)
+                try:
+                    accounts = AccountService(conn, _open_cipher(paths))
+                    existing = accounts.find_id_by_email(candidate.email) if candidate.email else None
+                    if existing:
+                        accounts.update_credentials(existing, access_token=candidate.access_token, refresh_token=candidate.refresh_token, id_token=candidate.id_token, email=candidate.email, password=candidate.password, totp_secret=candidate.totp_secret, source_type=SourceType.TOTP)
+                        local_id, updated = existing, 1
+                    else:
+                        local_id, created = accounts.create_accounts([candidate], actor="admin")[0], 1
+                finally:
+                    conn.close()
+                try:
+                    refresh_account(paths, settings, local_id)
+                except Exception:
+                    pass
+            except PasswordLoginError as exc:
+                _status, reason = _login_error_message(exc)
+                failure = {"line_no": line_no, "label": email, "reason": reason}
+            except Exception:
+                failure = {"line_no": line_no, "label": email, "reason": "请求无效"}
+            with self._lock:
+                self._state["done"] = int(self._state["done"]) + 1
+                self._state["created"] = int(self._state["created"]) + created
+                self._state["updated"] = int(self._state["updated"]) + updated
+                if failure is not None:
+                    self._state["failed"] = int(self._state["failed"]) + 1
+                    cast_failures = self._state["failures"]
+                    cast_failures.append(failure)
+        with self._lock:
+            self._state["running"] = False
+
+
+PASSWORD_LOGIN_JOB = _PasswordLoginJob()
 
 
 def _parse_password_login_lines(
@@ -2162,80 +2400,13 @@ def password_login_account(
         entries, failures, non_empty = _parse_password_login_lines(content)
         if non_empty == 0:
             return _fixed(400, "请求无效")
-        created = updated = 0
-        results = [
-            {"line_no": line, "label": email or "格式错误", "reason": reason}
-            for line, email, reason in failures
+        formatted_failures = [
+            {"line_no": line, "label": safe_email or "格式错误", "reason": reason}
+            for line, safe_email, reason in failures
         ]
-        for line_no, entry_email, entry_password, entry_totp in entries:
-            try:
-                candidate = _login_candidate(settings, entry_email, entry_password, entry_totp)
-            except PasswordLoginError as exc:
-                _status, reason = _login_error_message(exc)
-                results.append({"line_no": line_no, "label": entry_email, "reason": reason})
-                continue
-            except Exception:
-                results.append({"line_no": line_no, "label": entry_email, "reason": "登录失败"})
-                continue
-            local_id = None
-            try:
-                with _services(request) as (_admin, _api_keys, accounts, _runtime):
-                    existing = accounts.find_id_by_email(candidate.email) if candidate.email else None
-                    if existing:
-                        accounts.update_credentials(
-                            existing,
-                            access_token=candidate.access_token,
-                            refresh_token=candidate.refresh_token,
-                            id_token=candidate.id_token,
-                            email=candidate.email,
-                            password=candidate.password,
-                            totp_secret=candidate.totp_secret,
-                            source_type=SourceType.TOTP,
-                        )
-                        local_id = existing
-                        updated += 1
-                    else:
-                        local_id = accounts.create_accounts([candidate], actor="admin")[0]
-                        created += 1
-            except (ValidationError, AccountError):
-                results.append({"line_no": line_no, "label": entry_email, "reason": "请求无效"})
-                continue
-            except Exception:
-                results.append({"line_no": line_no, "label": entry_email, "reason": "请求无效"})
-                continue
-            if local_id:
-                try:
-                    refresh_account(settings.paths, settings, local_id)
-                except Exception:
-                    pass
-        result = {
-            "created": created,
-            "updated": updated,
-            "failed": len(results),
-            "failures": results,
-        }
-        response = _html(
-            request,
-            "admin_import.html",
-            {
-                "csrf_token": auth.csrf_token,
-                "kind_labels": IMPORT_KIND_LABELS,
-                "mode_labels": PARSE_MODE_LABELS,
-                "kind_value": "",
-                "mode_value": "",
-                "preview": None,
-                "staged_id": "",
-                "confirmation_token": "",
-                "duplicate_labels": (),
-                "invalid_labels": (),
-                "result": None,
-                "oauth_session": {},
-                "oauth_error": "",
-                "active_tab": "token",
-                "password_batch_result": result,
-            },
-        )
-        return _slide_session(response, token)
+        if not PASSWORD_LOGIN_JOB.start(settings.paths, settings, entries, formatted_failures):
+            return _fixed(409, "已有批量登录任务运行中")
+        return _slide_session(_redirect("/admin/accounts/import?pw_job=1"), token)
 
     # Legacy single-account mode; preserve the original fixed error and redirect behavior.
     try:
@@ -2275,6 +2446,7 @@ def password_login_account(
 def password_relogin_account(
     request: Request,
     account_id: str,
+    return_to: str = Form(""),
     csrf: str = Form(""),
 ) -> Response:
     """用已保存的邮箱/密码/TOTP 重新登录并替换 token（手动按钮，绕过冷却）。"""
@@ -2297,14 +2469,18 @@ def password_relogin_account(
                     settings.paths, settings, account_id, automatic=False
                 )
             except ReloginError as exc:
+                if return_to:
+                    code = getattr(exc, "code", "")
+                    safe_code = code if code in ADMIN_ERROR_LABELS else "relogin_failed"
+                    return _slide_session(_redirect_accounts(return_to, err=safe_code), token)
                 return _login_error_response(exc)
             except Exception:
-                return _fixed(502, "登录失败")
+                return _slide_session(_redirect_accounts(return_to, err="relogin_failed"), token) if return_to else _fixed(502, "登录失败")
     except AdminError:
         return _fixed(500, "服务器错误")
     except Exception:
         return _fixed(500, "服务器错误")
-    return _slide_session(_redirect(ACCOUNTS_PATH), token)
+    return _slide_session(_redirect_accounts(return_to, notice="relogin_ok"), token)
 
 
 @router.post("/admin/accounts/import/remote")
