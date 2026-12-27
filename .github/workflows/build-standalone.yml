@@ -14,39 +14,32 @@ permissions:
   contents: write
 
 jobs:
-  standalone:
+  standalone-amd64:
     name: 构建 Linux amd64 独立程序
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      - name: 设置 Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: 安装依赖
-        run: pip install -e . "pyinstaller>=6.10,<7"
-
-      - name: 编译单文件程序
-        run: >-
-          pyinstaller --onefile --name chatgpt2api-lite --paths .
-          --add-data "app/templates:app/templates"
-          --add-data "app/static:app/static"
-          --add-data "app/migrations:app/migrations"
-          --collect-submodules app --collect-submodules uvicorn
-          --collect-all curl_cffi --collect-all certifi
-          --hidden-import uvloop --hidden-import httptools
-          --hidden-import websockets --hidden-import multipart
-          app/standalone.py
-
-      - name: 冒烟检查
+      - name: 在 Debian 12 容器中编译并冒烟检查
         run: |
-          printf '{"public_base_url":"https://example.test"}\n' > /tmp/standalone-config.json
-          ./dist/chatgpt2api-lite --check --config /tmp/standalone-config.json
+          docker run --rm -v "$PWD:/work" -w /work python:3.12-bookworm bash -euc '
+            command -v objdump >/dev/null || (apt-get update && apt-get install -y --no-install-recommends binutils)
+            pip install -e . "pyinstaller>=6.10,<7"
+            pyinstaller --onefile --name chatgpt2api-lite --paths . \
+              --add-data "app/templates:app/templates" \
+              --add-data "app/static:app/static" \
+              --add-data "app/migrations:app/migrations" \
+              --collect-submodules app --collect-submodules uvicorn \
+              --collect-all curl_cffi --collect-all certifi \
+              --hidden-import uvloop --hidden-import httptools \
+              --hidden-import websockets --hidden-import multipart \
+              app/standalone.py
+            printf '\''{"public_base_url":"https://example.test"}\n'\'' > /tmp/standalone-config.json
+            ./dist/chatgpt2api-lite --check --config /tmp/standalone-config.json
+          '
 
-      - name: 打包 artifact
+      - name: 打包 amd64 程序
         run: |
           mkdir -p standalone-bundle
           cp dist/chatgpt2api-lite standalone-bundle/
@@ -69,3 +62,45 @@ jobs:
           else
             gh release create "$TAG" chatgpt2api-lite-linux-amd64.tar.gz --target "$GITHUB_SHA" --title "$TAG" --notes "$NOTES"
           fi
+
+  standalone-arm64:
+    name: 构建 Linux arm64 独立程序
+    needs: standalone-amd64
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 在 Debian 12 容器中编译并冒烟检查
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work python:3.12-bookworm bash -euc '
+            command -v objdump >/dev/null || (apt-get update && apt-get install -y --no-install-recommends binutils)
+            pip install -e . "pyinstaller>=6.10,<7"
+            pyinstaller --onefile --name chatgpt2api-lite --paths . \
+              --add-data "app/templates:app/templates" \
+              --add-data "app/static:app/static" \
+              --add-data "app/migrations:app/migrations" \
+              --collect-submodules app --collect-submodules uvicorn \
+              --collect-all curl_cffi --collect-all certifi \
+              --hidden-import uvloop --hidden-import httptools \
+              --hidden-import websockets --hidden-import multipart \
+              app/standalone.py
+            printf '\''{"public_base_url":"https://example.test"}\n'\'' > /tmp/standalone-config.json
+            ./dist/chatgpt2api-lite --check --config /tmp/standalone-config.json
+          '
+
+      - name: 打包 arm64 程序
+        run: |
+          mkdir -p standalone-bundle
+          cp dist/chatgpt2api-lite standalone-bundle/
+          cp deploy/standalone/config.example.json standalone-bundle/config.json
+          tar -C standalone-bundle -czf chatgpt2api-lite-linux-arm64.tar.gz .
+
+      - name: 上传到 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="$(printf '%s' "$INPUT_TAG" | xargs)"
+          TAG="${TAG:-latest}"
+          gh release upload "$TAG" chatgpt2api-lite-linux-arm64.tar.gz --clobber
